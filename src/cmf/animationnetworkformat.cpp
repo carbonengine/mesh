@@ -319,7 +319,33 @@ std::string ValidateStateMachine( const can::StateMachineNode& stateMachine )
 	return {};
 }
 
-std::string ValidateNode( const can::NetworkData& data, const can::Graph& graph, const can::Node& node )
+std::string ValidateNetworkReference( const can::NetworkData& data, const can::NetworkReferenceNode& reference, size_t networkCount )
+{
+	if( reference.assetIndex != can::NO_INDEX && reference.assetIndex >= data.assets.size() )
+	{
+		return "invalid asset index";
+	}
+	if( reference.embeddedNetwork != can::NO_INDEX && reference.embeddedNetwork >= networkCount )
+	{
+		return "invalid embedded network index";
+	}
+	if( reference.assetIndex != can::NO_INDEX && reference.embeddedNetwork != can::NO_INDEX )
+	{
+		return "the network is both external and embedded";
+	}
+	std::set<std::string_view> names;
+	for( const auto& input : reference.inputs )
+	{
+		const auto name = ToStdStringView( input.name );
+		if( name.empty() || !names.insert( name ).second )
+		{
+			return "reference input names must be unique and not empty";
+		}
+	}
+	return {};
+}
+
+std::string ValidateNode( const can::NetworkData& data, size_t networkCount, const can::Graph& graph, const can::Node& node )
 {
 	if( node.type == can::NodeType::Parameter && GetNodeData<can::ParameterNode>( graph, node ).parameterIndex >= data.parameters.size() )
 	{
@@ -344,6 +370,14 @@ std::string ValidateNode( const can::NetworkData& data, const can::Graph& graph,
 	if( node.type == can::NodeType::StateMachine )
 	{
 		auto error = ValidateStateMachine( GetNodeData<can::StateMachineNode>( graph, node ) );
+		if( !error.empty() )
+		{
+			return error;
+		}
+	}
+	if( node.type == can::NodeType::NetworkReference )
+	{
+		auto error = ValidateNetworkReference( data, GetNodeData<can::NetworkReferenceNode>( graph, node ), networkCount );
 		if( !error.empty() )
 		{
 			return error;
@@ -428,7 +462,44 @@ std::string LocateError( uint32_t graph, uint32_t node, const std::string& error
 	return "Graph " + std::to_string( graph ) + " node " + std::to_string( node ) + ": " + error;
 }
 
-std::string ValidateNetworkData( const can::NetworkData& data )
+// Checks that no asset is referenced both as a CAN file (by NetworkReference nodes) and as a CMF file
+std::string ValidateAssetKinds( const can::NetworkData& data )
+{
+	std::vector<bool> network( data.assets.size(), false );
+	std::vector<bool> cmf( data.assets.size(), false );
+	if( data.skeletonAsset != can::NO_INDEX )
+	{
+		cmf[data.skeletonAsset] = true;
+	}
+	for( const auto& graph : data.graphs )
+	{
+		for( const auto& sample : graph.animationSampleNodes )
+		{
+			if( sample.assetIndex != can::NO_INDEX )
+			{
+				cmf[sample.assetIndex] = true;
+			}
+		}
+		for( const auto& reference : graph.networkReferenceNodes )
+		{
+			if( reference.assetIndex != can::NO_INDEX )
+			{
+				network[reference.assetIndex] = true;
+			}
+		}
+	}
+	for( size_t i = 0; i < data.assets.size(); ++i )
+	{
+		if( network[i] && cmf[i] )
+		{
+			return "Asset " + std::to_string( i ) + " is referenced both as a network and as a CMF file";
+		}
+	}
+	return {};
+}
+
+// Validates one network of a file; networkCount is the number of networks in the file
+std::string ValidateNetworkData( const can::NetworkData& data, size_t networkCount )
 {
 	auto error = ValidateAssets( data );
 	for( uint32_t i = 0; i < data.graphs.size() && error.empty(); ++i )
@@ -464,7 +535,7 @@ std::string ValidateNetworkData( const can::NetworkData& data )
 		const auto& graph = data.graphs[i];
 		for( uint32_t n = 0; n < graph.nodes.size() && error.empty(); ++n )
 		{
-			error = ValidateNode( data, graph, graph.nodes[n] );
+			error = ValidateNode( data, networkCount, graph, graph.nodes[n] );
 			if( !error.empty() )
 			{
 				error = LocateError( i, n, error );
@@ -475,9 +546,70 @@ std::string ValidateNetworkData( const can::NetworkData& data )
 			error = ValidateEdges( data, graph );
 		}
 	}
+	if( error.empty() )
+	{
+		error = ValidateAssetKinds( data );
+	}
 	return error;
 }
 
+// Checks that references between the networks of a file don't form a cycle. The networks must be valid.
+std::string ValidateEmbeddedReferences( const can::Networks& networks )
+{
+	const auto count = networks.networks.size();
+	std::vector<std::vector<uint32_t>> targets( count );
+	for( size_t i = 0; i < count; ++i )
+	{
+		for( const auto& graph : networks.networks[i].graphs )
+		{
+			for( const auto& reference : graph.networkReferenceNodes )
+			{
+				if( reference.embeddedNetwork != can::NO_INDEX )
+				{
+					targets[i].push_back( reference.embeddedNetwork );
+				}
+			}
+		}
+	}
+	// Depth-first search; a network reached again while it is on the stack closes a cycle
+	enum class Mark : uint8_t
+	{
+		New,
+		Active,
+		Done,
+	};
+	std::vector<Mark> marks( count, Mark::New );
+	for( uint32_t start = 0; start < count; ++start )
+	{
+		if( marks[start] != Mark::New )
+		{
+			continue;
+		}
+		std::vector<std::pair<uint32_t, size_t>> stack = { { start, 0 } };
+		marks[start] = Mark::Active;
+		while( !stack.empty() )
+		{
+			auto& [network, next] = stack.back();
+			if( next == targets[network].size() )
+			{
+				marks[network] = Mark::Done;
+				stack.pop_back();
+				continue;
+			}
+			const auto target = targets[network][next++];
+			if( marks[target] == Mark::Active )
+			{
+				return "Network references form a cycle";
+			}
+			if( marks[target] == Mark::New )
+			{
+				marks[target] = Mark::Active;
+				stack.emplace_back( target, 0 );
+			}
+		}
+	}
+	return {};
+}
 }
 
 NodeTypeInfo GetNodeTypeInfo( can::NodeType type )
@@ -516,6 +648,8 @@ NodeTypeInfo GetNodeTypeInfo( can::NodeType type )
 		return MakeInfo( "Expression", SocketLayout::Expression, can::SocketType::Float, "value", true );
 	case can::NodeType::StateMachine:
 		return MakeInfo( "StateMachine", SocketLayout::Fixed, can::SocketType::Pose, "pose", true );
+	case can::NodeType::NetworkReference:
+		return MakeInfo( "NetworkReference", SocketLayout::NetworkReference, can::SocketType::Pose, "pose", true );
 	}
 	return MakeInfo( "Unknown", SocketLayout::Fixed, can::SocketType::Pose, "", false );
 }
@@ -547,6 +681,8 @@ uint32_t GetInputCount( const NodeShape& shape )
 		return info.inputCount + shape.poseInputCount;
 	case SocketLayout::Expression:
 		return shape.expressionInputCount;
+	case SocketLayout::NetworkReference:
+		return shape.referenceInputCount;
 	case SocketLayout::Subgraph:
 		return 0;
 	}
@@ -570,6 +706,7 @@ can::SocketType GetInputType( const NodeShape& shape, uint32_t socket )
 	case SocketLayout::Switch:
 		return socket < info.inputCount ? info.inputs[socket].type : can::SocketType::Pose;
 	case SocketLayout::Expression:
+	case SocketLayout::NetworkReference:
 	case SocketLayout::Subgraph:
 		return can::SocketType::Float;
 	}
@@ -593,6 +730,7 @@ std::string GetInputName( const NodeShape& shape, uint32_t socket )
 	case SocketLayout::Switch:
 		return socket < info.inputCount ? info.inputs[socket].name : "pose" + std::to_string( socket - info.inputCount );
 	case SocketLayout::Expression:
+	case SocketLayout::NetworkReference:
 	case SocketLayout::Subgraph:
 		return {};
 	}
@@ -649,6 +787,8 @@ size_t GetNodeTableSize( const can::Graph& graph, can::NodeType type )
 		return graph.expressionNodes.size();
 	case can::NodeType::StateMachine:
 		return graph.stateMachineNodes.size();
+	case can::NodeType::NetworkReference:
+		return graph.networkReferenceNodes.size();
 	case can::NodeType::RestPose:
 	case can::NodeType::Blend:
 	case can::NodeType::AdditiveBlend:
@@ -671,6 +811,9 @@ NodeShape GetShape( const can::Graph& graph, const can::Node& node )
 		break;
 	case SocketLayout::Expression:
 		shape.expressionInputCount = static_cast<uint32_t>( GetNodeData<can::ExpressionNode>( graph, node ).inputNames.size() );
+		break;
+	case SocketLayout::NetworkReference:
+		shape.referenceInputCount = static_cast<uint32_t>( GetNodeData<can::NetworkReferenceNode>( graph, node ).inputs.size() );
 		break;
 	case SocketLayout::Fixed:
 	case SocketLayout::Subgraph:
@@ -737,6 +880,8 @@ std::string GetInputName( const can::NetworkData& data, const can::Graph& graph,
 	}
 	case SocketLayout::Expression:
 		return ToStdString( GetNodeData<can::ExpressionNode>( graph, node ).inputNames[socket] );
+	case SocketLayout::NetworkReference:
+		return ToStdString( GetNodeData<can::NetworkReferenceNode>( graph, node ).inputs[socket].name );
 	case SocketLayout::Interface: {
 		const auto& name = GetNodeData<can::InterfaceNode>( graph, node ).name;
 		return name.empty() ? GetInputName( GetShape( graph, node ), socket ) : ToStdString( name );
@@ -755,15 +900,39 @@ ValidationResult ValidateCanFile( const void* data, size_t size )
 	if( error.empty() )
 	{
 		const auto& section = GetHeader( bytes ).sections[0];
-		const auto& networkData = GetNetworkData( bytes );
-		error = AreSpanPointersValid( networkData, &networkData, section.size );
-		if( error.empty() )
+		if( section.size < sizeof( can::Networks ) )
 		{
-			error = ValidateNetworkData( networkData );
+			error = "Network section is too small";
 		}
 		else
 		{
-			error = "Invalid network data: " + error;
+			const auto& networks = GetNetworks( bytes );
+			error = AreSpanPointersValid( networks, &networks, section.size );
+			if( !error.empty() )
+			{
+				error = "Invalid network data: " + error;
+			}
+			else if( networks.networks.empty() )
+			{
+				error = "The file has no network";
+			}
+			for( uint32_t i = 0; i < networks.networks.size() && error.empty(); ++i )
+			{
+				const auto& network = networks.networks[i];
+				error = ValidateNetworkData( network, networks.networks.size() );
+				if( error.empty() && i > 0 && !network.skeleton.empty() )
+				{
+					error = "Embedded networks must not embed a skeleton";
+				}
+				if( !error.empty() && i > 0 )
+				{
+					error.insert( 0, "Embedded network " + std::to_string( i ) + ": " );
+				}
+			}
+			if( error.empty() )
+			{
+				error = ValidateEmbeddedReferences( networks );
+			}
 		}
 	}
 	if( error.empty() )
@@ -781,10 +950,15 @@ ValidationResult ValidateCanFile( const void* data, size_t size )
 	return { error.empty(), error };
 }
 
-const can::NetworkData& GetNetworkData( const void* file )
+const can::Networks& GetNetworks( const void* file )
 {
 	const auto* bytes = static_cast<const uint8_t*>( file );
-	return *reinterpret_cast<const can::NetworkData*>( bytes + GetHeader( file ).sections[0].offset ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): the section holds a NetworkData structure
+	return *reinterpret_cast<const can::Networks*>( bytes + GetHeader( file ).sections[0].offset ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): the section holds a Networks structure
+}
+
+const can::NetworkData& GetNetworkData( const void* file )
+{
+	return GetNetworks( file ).networks[0];
 }
 
 const cmf::Metadata* GetMetadata( const void* file )

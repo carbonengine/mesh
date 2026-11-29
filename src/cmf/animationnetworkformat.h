@@ -28,6 +28,8 @@ struct NodeShape
 	uint32_t poseInputCount = 0;
 	/** Number of inputs of Expression nodes. */
 	uint32_t expressionInputCount = 0;
+	/** Number of inputs of NetworkReference nodes. */
+	uint32_t referenceInputCount = 0;
 };
 
 constexpr uint32_t SAMPLE_TIME_INPUT = 0;
@@ -57,6 +59,8 @@ enum class SocketLayout : uint8_t
 	Expression,
 	/** Subgraph: the sockets are the interface of the contained graph. */
 	Subgraph,
+	/** NetworkReference: one Float input per referenced parameter and a Pose output. */
+	NetworkReference,
 };
 
 /** How the value of a Float socket is interpreted (mirrors AnimationValueKind). Not stored in files. */
@@ -177,10 +181,14 @@ const Span<T>& GetNodeTable( const can::Graph& graph ) // NOLINT(readability-ide
 	{
 		return graph.expressionNodes;
 	}
+	else if constexpr( std::is_same_v<T, can::StateMachineNode> )
+	{
+		return graph.stateMachineNodes;
+	}
 	else
 	{
-		static_assert( std::is_same_v<T, can::StateMachineNode>, "Unknown node data type" );
-		return graph.stateMachineNodes;
+		static_assert( std::is_same_v<T, can::NetworkReferenceNode>, "Unknown node data type" );
+		return graph.networkReferenceNodes;
 	}
 }
 
@@ -211,11 +219,15 @@ can::SocketType GetOutputType( const can::NetworkData& data, const can::Graph& g
 std::string GetInputName( const can::NetworkData& data, const can::Graph& graph, const can::Node& node, uint32_t socket );
 
 /** Checks that a CAN file is well formed: header, sections, CRC, span bounds, metadata, embedded skeleton and animations, all indices,
-* socket types, one edge per input and no cycles. Networks that are well formed may still be incomplete (for example,
+* socket types, one edge per input and no cycles, also between embedded networks. References to external networks are
+* not followed. Networks that are well formed may still be incomplete (for example,
 * have unconnected inputs); those problems are reported by AnimationNetwork::GetErrors. */
 ValidationResult ValidateCanFile( const void* data, size_t size );
 
-/** Returns the network data of a validated CAN file. */
+/** Returns the root network and the embedded networks of a validated CAN file. */
+const can::Networks& GetNetworks( const void* file );
+
+/** Returns the root network of a validated CAN file. */
 const can::NetworkData& GetNetworkData( const void* file );
 
 /** Returns the metadata of a validated CAN file, or nullptr if the file has no Metadata section. */

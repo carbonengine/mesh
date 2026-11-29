@@ -13,9 +13,9 @@
 /** @file
 * Data structures of the CAN (Carbon Animation Network) binary file format.
 *
-* A CAN file consists of a Header, a Network section holding a NetworkData structure and an optional Metadata section
-* holding a cmf::Metadata structure. Skeletons and animations
-* embedded in the network are stored in NetworkData as CMF structures. Like CMF, all structures are stored as-is, with Span members encoded as self-relative offsets
+* A CAN file consists of a Header, a Network section holding a Networks structure and an optional Metadata section
+* holding a cmf::Metadata structure. Networks holds the root network and the networks embedded in the file, each one a
+* NetworkData structure. Skeletons and animations embedded in a network are stored in its NetworkData as CMF structures. Like CMF, all structures are stored as-is, with Span members encoded as self-relative offsets
 * (see PointersToOffsets), so the data can be used directly from the loaded file buffer.
 */
 
@@ -64,6 +64,7 @@ enum class SocketType : uint8_t
 * | Subgraph         | one per SubgraphInput node of the subgraph                        | one per Output node of the subgraph  |
 * | Expression       | one Float input per expression input name                         | value (Float)                        |
 * | StateMachine     | -                                                                 | pose (Pose)                          |
+* | NetworkReference | one Float input per referenced parameter (ReferenceInput)         | pose (Pose)                          |
 *
 * When adding a node type, the compiler reports every switch statement that needs a new case: switch statements
 * over node types have no default case, and the library is built with missing enum cases reported as errors
@@ -90,6 +91,7 @@ enum class NodeType : uint8_t
 	Subgraph,
 	Expression,
 	StateMachine,
+	NetworkReference,
 };
 
 /** @brief Returns true if the value is one of the NodeType enumerators.
@@ -115,13 +117,14 @@ constexpr bool IsDefinedNodeType( NodeType type )
 	case NodeType::Subgraph:
 	case NodeType::Expression:
 	case NodeType::StateMachine:
+	case NodeType::NetworkReference:
 		return true;
 	}
 	return false;
 }
 
 /** @brief All node types in enum order. The value of each node type is its index in the array. */
-constexpr std::array<NodeType, 14> NODE_TYPES = {
+constexpr std::array<NodeType, 15> NODE_TYPES = {
 	NodeType::Output,
 	NodeType::SubgraphInput,
 	NodeType::Parameter,
@@ -136,6 +139,7 @@ constexpr std::array<NodeType, 14> NODE_TYPES = {
 	NodeType::Subgraph,
 	NodeType::Expression,
 	NodeType::StateMachine,
+	NodeType::NetworkReference,
 };
 
 namespace detail
@@ -488,6 +492,56 @@ struct StateMachineNode
 	}
 };
 
+/** ReferenceInput flag: the input uses its constant in Node::inputConstants when it is not connected, instead of the
+* default value of the referenced parameter. */
+constexpr uint32_t REFERENCE_INPUT_OVERRIDDEN = 1;
+
+/** @brief A Float input of a NetworkReference node: a control parameter of the referenced network. */
+struct ReferenceInput
+{
+	/** Name of the parameter in the referenced network. Inputs are matched to parameters by name when the referenced
+	* network is loaded, so the referenced network may have changed since the file was saved. */
+	String name;
+	/** Combination of REFERENCE_INPUT_* flags. */
+	uint32_t flags = 0;
+	/** Reserved, always 0. Keeps the structure free of implicit padding. */
+	uint32_t reserved = 0;
+
+	static constexpr std::string_view TypeName = "ReferenceInput";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, name, "name" );
+		visitor( *this, flags, "flags" );
+	}
+};
+
+/** @brief Data of NetworkReference nodes: the node plays the root graph of another network.
+*
+* The referenced network is either an external CAN file, loaded through the asset loader, or a network embedded in
+* the same file. Its control parameters are fed by the node inputs; its skeleton is ignored, the network is evaluated
+* with the skeleton of the root network.
+*/
+struct NetworkReferenceNode
+{
+	/** Index in NetworkData::assets of the external CAN file, or NO_INDEX. */
+	uint32_t assetIndex = NO_INDEX;
+	/** Index in Networks::networks of the embedded network, or NO_INDEX. Indices are relative to the file that contains
+	* the node. At most one of assetIndex and embeddedNetwork is set; if neither is, the node has no network. */
+	uint32_t embeddedNetwork = NO_INDEX;
+	/** One Float input per referenced parameter, in input socket order. */
+	Span<ReferenceInput> inputs;
+
+	static constexpr std::string_view TypeName = "NetworkReferenceNode";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, assetIndex, "assetIndex" );
+		visitor( *this, embeddedNetwork, "embeddedNetwork" );
+		visitor( *this, inputs, "inputs" );
+	}
+};
+
 /** @brief A graph of nodes: the root graph, the contents of a Subgraph node or a state of a StateMachine node. */
 struct Graph
 {
@@ -509,6 +563,7 @@ struct Graph
 	Span<SubgraphNode> subgraphNodes;
 	Span<ExpressionNode> expressionNodes;
 	Span<StateMachineNode> stateMachineNodes;
+	Span<NetworkReferenceNode> networkReferenceNodes;
 
 	static constexpr std::string_view TypeName = "Graph";
 	template <typename T>
@@ -528,6 +583,7 @@ struct Graph
 		visitor( *this, subgraphNodes, "subgraphNodes" );
 		visitor( *this, expressionNodes, "expressionNodes" );
 		visitor( *this, stateMachineNodes, "stateMachineNodes" );
+		visitor( *this, networkReferenceNodes, "networkReferenceNodes" );
 	}
 };
 
@@ -552,7 +608,8 @@ struct Parameter
 	}
 };
 
-/** @brief External CMF file referenced by the network, loaded through the asset loader. */
+/** @brief External file referenced by the network, loaded through the asset loader: a CMF file with the skeleton or
+* animations, or a CAN file referenced by NetworkReference nodes. */
 struct Asset
 {
 	/** Asset path, resolved by the asset loader. */
@@ -566,7 +623,7 @@ struct Asset
 	}
 };
 
-/** @brief Root structure of the Network section. */
+/** @brief An animation network: the root network of a file or a network embedded in it. */
 struct NetworkData
 {
 	/** Index in assets of the external CMF file containing the skeleton, or NO_INDEX. At most one of skeletonAsset and
@@ -577,7 +634,7 @@ struct NetworkData
 	/** Skeleton name in the external file; empty selects the first skeleton. For an embedded skeleton, the name it was
 	* referenced by, kept for diagnostics. */
 	String skeletonName;
-	/** External CMF files referenced by the network; each path appears once. */
+	/** External files referenced by the network; each path appears once. */
 	Span<Asset> assets;
 	/** Embedded skeleton: empty, or a single skeleton. */
 	Span<cmf::v1::Skeleton> skeleton;
@@ -602,14 +659,30 @@ struct NetworkData
 	}
 };
 
+/** @brief Root structure of the Network section: the root network and the networks embedded in the file. */
+struct Networks
+{
+	/** networks[0] is the root network; the rest are embedded networks referenced by
+	* NetworkReferenceNode::embeddedNetwork. Embedded networks have no embedded skeleton. */
+	Span<NetworkData> networks;
+
+	static constexpr std::string_view TypeName = "Networks";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, networks, "networks" );
+	}
+};
+
 static_assert( sizeof( Node ) == offsetof( Node, inputConstants ) + sizeof( Span<float> ), "Node must not have implicit padding" );
 static_assert( sizeof( NamedBoneWeight ) == offsetof( NamedBoneWeight, reserved ) + sizeof( uint32_t ), "NamedBoneWeight must not have implicit padding" );
 static_assert( sizeof( StateMachineState ) == offsetof( StateMachineState, name ) + sizeof( String ), "StateMachineState must not have implicit padding" );
 static_assert( sizeof( StateMachineTransition ) == offsetof( StateMachineTransition, expression ) + sizeof( String ), "StateMachineTransition must not have implicit padding" );
+static_assert( sizeof( ReferenceInput ) == offsetof( ReferenceInput, reserved ) + sizeof( uint32_t ), "ReferenceInput must not have implicit padding" );
 
 enum class SectionType : uint8_t
 {
-	/** Contains NetworkData. Always the first section of a CAN file. */
+	/** Contains Networks. Always the first section of a CAN file. */
 	Network,
 	/** Contains cmf::Metadata with key-value pairs that describe the file. Optional; if present, it is the last
 	* section of the file. */

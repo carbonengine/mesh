@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <set>
 #include <sstream>
 
 // ImGui uses C-style variadic functions for formatted text
@@ -189,6 +190,37 @@ std::optional<std::string> BrowseReference( AppContext& context, const char* tit
 		return std::nullopt;
 	}
 	return context.resolver->MakeReference( std::filesystem::u8path( *path ) );
+}
+
+/** Returns the paths of the external networks referenced by the NetworkReference nodes of a network. */
+std::vector<std::string> GetExternalNetworks( const cmf::can::NetworkData& data )
+{
+	std::vector<std::string> paths;
+	for( const auto& graph : data.graphs )
+	{
+		for( const auto& reference : graph.networkReferenceNodes )
+		{
+			if( reference.assetIndex != cmf::can::NO_INDEX )
+			{
+				paths.push_back( cmf::ToStdString( data.assets[reference.assetIndex].path ) );
+			}
+		}
+	}
+	return paths;
+}
+
+/** Returns the network document (.cane) next to an exported network, if there is one. */
+std::optional<std::filesystem::path> FindSourceDocument( AppContext& context, const std::string& reference )
+{
+	const auto path = context.resolver->Resolve( reference );
+	if( !path )
+	{
+		return std::nullopt;
+	}
+	auto document = *path;
+	document.replace_extension( Document::FILE_EXTENSION );
+	std::error_code error;
+	return std::filesystem::is_regular_file( document, error ) ? std::optional<std::filesystem::path>( document ) : std::nullopt;
 }
 
 void SectionHeader( const char* text )
@@ -489,6 +521,97 @@ void PropertiesPanel::DrawSettings( AppContext& context, cmf::AnimationGraphBuil
 	else if( const auto* stateMachine = std::get_if<cmf::AnimationStateMachineSettings>( &settings ) )
 	{
 		DrawStateMachine( context, graph, node, *stateMachine );
+	}
+	else if( const auto* reference = std::get_if<cmf::AnimationNetworkReferenceSettings>( &settings ) )
+	{
+		DrawNetworkReference( context, graph, node, *reference );
+	}
+}
+
+void PropertiesPanel::DrawNetworkReference( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationNetworkReferenceSettings& settings )
+{
+	auto& session = *context.session;
+	// A new network gets inputs for its parameters; the inputs of a network that isn't loaded are kept
+	const auto setNetwork = [&context, &graph, node]( const std::string& reference ) {
+		ReportResult( context, graph.SetNetworkReference( node, reference ) );
+		if( graph.GetNetwork().GetReferencedNetwork( reference ) != nullptr )
+		{
+			ReportResult( context, graph.RefreshReferenceInputs( node ) );
+		}
+	};
+	ImGui::TextUnformatted( "Network file" );
+	std::string reference;
+	ImGui::SetNextItemWidth( -ImGui::GetFrameHeight() * BROWSE_BUTTON_SPACE );
+	if( CommitText( m_text, "network", "##network", settings.networkPath, reference ) )
+	{
+		const ScopedEdit edit( session );
+		setNetwork( reference );
+	}
+	ImGui::SameLine();
+	if( ImGui::Button( "Browse" ) )
+	{
+		if( const auto path = dialogs::OpenCan( "Select Network File" ) )
+		{
+			const ScopedEdit edit( session );
+			setNetwork( context.resolver->MakeReference( std::filesystem::u8path( *path ) ) );
+		}
+	}
+	if( const auto* error = context.loader->GetError( settings.networkPath ) )
+	{
+		ImGui::TextColored( ERROR_TEXT, "%s", error->c_str() );
+	}
+	const auto* network = graph.GetNetwork().GetReferencedNetwork( settings.networkPath );
+	ImGui::BeginDisabled( network == nullptr );
+	if( ImGui::Button( "Refresh Inputs" ) )
+	{
+		const ScopedEdit edit( session );
+		ReportResult( context, graph.RefreshReferenceInputs( node ) );
+	}
+	ImGui::EndDisabled();
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+	{
+		ImGui::SetTooltip( "Matches the inputs to the parameters of the network. Edges, constants and overrides are kept by name." );
+	}
+	if( const auto source = FindSourceDocument( context, settings.networkPath ) )
+	{
+		ImGui::SameLine();
+		// Opening a document doesn't edit this one, so it is available in read-only views too
+		ImGui::EndDisabled();
+		if( ImGui::Button( "Open Source Document" ) )
+		{
+			context.openRequest = source->u8string();
+		}
+		ImGui::BeginDisabled( !session.CanEdit() );
+	}
+
+	if( settings.inputs.empty() )
+	{
+		return;
+	}
+	ImGui::Spacing();
+	ImGui::TextColored( HINT_TEXT, "Inputs that are not connected or overridden use the default value of the parameter." );
+	for( uint32_t socket = 0; socket < settings.inputs.size(); ++socket )
+	{
+		const auto& input = settings.inputs[socket];
+		ImGui::PushID( static_cast<int>( socket ) );
+		bool overridden = input.overridden;
+		const auto label = "Override " + input.name;
+		if( ImGui::Checkbox( label.c_str(), &overridden ) )
+		{
+			const ScopedEdit edit( session );
+			ReportResult( context, graph.SetReferenceInputOverridden( { node, socket }, overridden ) );
+		}
+		if( !overridden && network != nullptr )
+		{
+			const auto& parameters = network->parameters;
+			const auto* parameter = std::find_if( parameters.begin(), parameters.end(), [&input]( const cmf::can::Parameter& candidate ) { return cmf::ToStdString( candidate.name ) == input.name; } );
+			if( parameter != parameters.end() )
+			{
+				ImGui::SameLine();
+				ImGui::TextDisabled( "(default %g)", static_cast<double>( parameter->defaultValue ) );
+			}
+		}
+		ImGui::PopID();
 	}
 }
 
@@ -971,9 +1094,14 @@ void PropertiesPanel::DrawInputConstants( AppContext& context, cmf::AnimationGra
 		}
 		ImGui::PushID( static_cast<int>( socket ) );
 		const auto name = graph.GetInputName( input );
+		const auto* reference = graph.GetSettings<cmf::AnimationNetworkReferenceSettings>( node );
 		if( graph.GetConnection( input ) )
 		{
 			ImGui::TextDisabled( "%s: connected", name.c_str() );
+		}
+		else if( reference != nullptr && !reference->inputs[socket].overridden )
+		{
+			ImGui::TextDisabled( "%s: default of the network", name.c_str() );
 		}
 		else
 		{
@@ -1202,14 +1330,55 @@ void AssetsPanel::Draw( AppContext& context )
 	}
 	if( ImGui::Button( "Embed File..." ) )
 	{
-		if( const auto path = dialogs::OpenCmf( "Embed CMF File" ) )
+		if( const auto path = dialogs::OpenEmbeddable( "Embed File" ) )
 		{
 			const ScopedEdit edit( session );
 			ReportResult( context, document.EmbedAsset( context.resolver->MakeReference( std::filesystem::u8path( *path ) ) ) );
 		}
 	}
+	DrawNestedNetworks( context );
 }
 
+void AssetsPanel::DrawNestedNetworks( AppContext& context )
+{
+	// External networks referenced by embedded networks can be embedded too; each one is listed once
+	auto& document = *context.document;
+	const auto& network = document.GetNetwork();
+	std::set<std::string> nested;
+	for( const auto& reference : document.GetEmbeddedAssets() )
+	{
+		const auto* data = network.GetReferencedNetwork( reference );
+		if( data == nullptr )
+		{
+			continue;
+		}
+		for( const auto& path : GetExternalNetworks( *data ) )
+		{
+			if( document.GetEmbeddedAssets().count( path ) == 0 )
+			{
+				nested.insert( path );
+			}
+		}
+	}
+	if( nested.empty() )
+	{
+		return;
+	}
+	ImGui::Spacing();
+	ImGui::TextColored( HINT_TEXT, "Embedded networks reference these networks, which are loaded at runtime:" );
+	for( const auto& path : nested )
+	{
+		ImGui::PushID( path.c_str() );
+		if( ImGui::SmallButton( "Embed" ) )
+		{
+			const ScopedEdit edit( *context.session );
+			ReportResult( context, document.EmbedAsset( path ) );
+		}
+		ImGui::SameLine();
+		ImGui::TextUnformatted( path.c_str() );
+		ImGui::PopID();
+	}
+}
 }
 
 // NOLINTEND(cppcoreguidelines-pro-type-vararg)

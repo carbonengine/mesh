@@ -9,16 +9,30 @@
 
 namespace canedit
 {
+namespace
+{
 
-std::shared_ptr<const CmfFile> CmfFile::Load( const std::filesystem::path& path, std::string& error )
+bool ReadFile( const std::filesystem::path& path, std::vector<uint8_t>& bytes, std::string& error )
 {
 	std::ifstream stream( path, std::ios::binary );
 	if( !stream )
 	{
 		error = "Cannot open '" + path.u8string() + "'";
+		return false;
+	}
+	bytes.assign( std::istreambuf_iterator<char>( stream ), std::istreambuf_iterator<char>() );
+	return true;
+}
+
+}
+
+std::shared_ptr<const CmfFile> CmfFile::Load( const std::filesystem::path& path, std::string& error )
+{
+	std::vector<uint8_t> bytes;
+	if( !ReadFile( path, bytes, error ) )
+	{
 		return nullptr;
 	}
-	std::vector<uint8_t> bytes( ( std::istreambuf_iterator<char>( stream ) ), std::istreambuf_iterator<char>() );
 	auto file = FromBytes( std::move( bytes ), error );
 	if( !file )
 	{
@@ -100,14 +114,59 @@ void FileAssetLoader::Release( std::string_view path )
 	}
 }
 
+void FileAssetLoader::RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded )
+{
+	auto it = m_networkEntries.find( path );
+	if( it == m_networkEntries.end() )
+	{
+		it = m_networkEntries.emplace( std::string( path ), NetworkEntry{} ).first;
+	}
+	auto& entry = it->second;
+	if( !entry.loaded && entry.references == 0 )
+	{
+		std::string error;
+		const auto physical = m_resolver->Resolve( path, &error );
+		entry.loaded = physical && ReadFile( *physical, entry.bytes, error );
+		entry.error = entry.loaded ? std::string() : error;
+	}
+	++entry.references;
+	if( entry.loaded )
+	{
+		onLoaded( entry.bytes.data(), entry.bytes.size() );
+	}
+	else
+	{
+		onLoaded( nullptr, 0 );
+	}
+}
+
+void FileAssetLoader::ReleaseNetwork( std::string_view path )
+{
+	auto it = m_networkEntries.find( path );
+	if( it == m_networkEntries.end() || it->second.references == 0 )
+	{
+		return;
+	}
+	if( --it->second.references == 0 && !it->second.loaded )
+	{
+		// Failed loads are retried when the network is requested again
+		m_networkEntries.erase( it );
+	}
+}
+
 const std::string* FileAssetLoader::GetError( std::string_view path ) const
 {
 	const auto it = m_entries.find( path );
-	if( it == m_entries.end() || it->second.references == 0 || it->second.file )
+	if( it != m_entries.end() && it->second.references > 0 && !it->second.file )
 	{
-		return nullptr;
+		return &it->second.error;
 	}
-	return &it->second.error;
+	const auto network = m_networkEntries.find( path );
+	if( network != m_networkEntries.end() && network->second.references > 0 && !network->second.loaded )
+	{
+		return &network->second.error;
+	}
+	return nullptr;
 }
 
 std::vector<std::pair<std::string, std::string>> FileAssetLoader::GetErrors() const
@@ -120,13 +179,21 @@ std::vector<std::pair<std::string, std::string>> FileAssetLoader::GetErrors() co
 			errors.emplace_back( path, entry.error );
 		}
 	}
+	for( const auto& [path, entry] : m_networkEntries )
+	{
+		if( entry.references > 0 && !entry.loaded )
+		{
+			errors.emplace_back( path, entry.error );
+		}
+	}
 	return errors;
 }
 
 bool FileAssetLoader::IsLoaded( std::string_view path ) const
 {
 	const auto it = m_entries.find( path );
-	return it != m_entries.end() && it->second.file != nullptr;
+	const auto network = m_networkEntries.find( path );
+	return ( it != m_entries.end() && it->second.file != nullptr ) || ( network != m_networkEntries.end() && network->second.loaded );
 }
 
 std::shared_ptr<const CmfFile> FileAssetLoader::LoadUnmanaged( std::string_view path, std::string& error ) const
@@ -145,12 +212,17 @@ void FileAssetLoader::Flush()
 	{
 		it = it->second.references == 0 ? m_entries.erase( it ) : std::next( it );
 	}
+	for( auto it = m_networkEntries.begin(); it != m_networkEntries.end(); )
+	{
+		it = it->second.references == 0 ? m_networkEntries.erase( it ) : std::next( it );
+	}
 }
 
 uint32_t FileAssetLoader::GetReferenceCount( std::string_view path ) const
 {
 	const auto it = m_entries.find( path );
-	return it == m_entries.end() ? 0 : it->second.references;
+	const auto network = m_networkEntries.find( path );
+	return ( it == m_entries.end() ? 0 : it->second.references ) + ( network == m_networkEntries.end() ? 0 : network->second.references );
 }
 
 }

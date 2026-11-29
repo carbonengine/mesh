@@ -116,6 +116,28 @@ whether it resumes its previous state when it becomes active again.
 Copying a StateMachine node copies its states, their graphs and its transitions, together with the parameters its
 transition expressions use. States themselves can't be copied.
 
+Referencing Networks
+^^^^^^^^^^^^^^^^^^^^
+
+A NetworkReference node, in the **Structure** category of the palette, plays another network: an exported ``.can``
+file, for example a locomotion network shared by several characters (see :doc:`../cmf/animationNetwork` for how
+references behave). Select the file in the **Properties** panel with **Browse**, or type its reference. The node gets
+one input per control parameter of the referenced network.
+
+An input that is not connected feeds the default value of its parameter. Check **Override** next to the input to use
+the constant of the input instead; the **Inputs** section then edits the constant. When the referenced network is
+exported again with other parameters, the node keeps its inputs and shows a warning; **Refresh Inputs** matches them
+to the new parameters and keeps the connections, constants and overrides of the inputs that still exist.
+
+The network itself can't be edited from the node, because ``.can`` files only contain what the runtime needs. If its
+document is next to it, with the same name and the ``.cane`` extension, **Open Source Document** opens it, asking to
+save the current document first. After changing and exporting the referenced network, use **File > Reload Assets** to
+load it again.
+
+A network can't play itself, also not through other networks: references that form a cycle are errors. The export path
+of the document counts as the path of the network, so a referenced network that references the exported file is
+reported too.
+
 Keyboard and Mouse
 ^^^^^^^^^^^^^^^^^^
 
@@ -181,7 +203,8 @@ A network can be opened and edited while some of the files it references are mis
 the **Problems and Assets** panel and marked on the nodes.
 
 * Missing animations play the rest pose, missing bone masks weight all bones fully and unknown bones in BoneWeights
-  nodes are ignored, so the rest of the network still plays.
+  nodes are ignored, so the rest of the network still plays. Missing referenced networks, and referenced networks
+  with errors, play the rest pose too.
 * If the skeleton is missing, the network can't be evaluated or edited: fix the skeleton reference in the
   **Properties** panel (with no node selected) first. The preview shows the preview mesh in its rest pose.
 
@@ -201,10 +224,14 @@ directory of a prefix.
 Embedded Assets
 ---------------
 
-An embedded asset is a CMF file whose contents are packed into the exported ``.can`` file. References to its path
-then use the embedded copy instead of loading the file, which makes the exported network self-contained at the cost
-of a larger file. Only the skeleton and the animations the network uses from the file are exported; meshes and
-unused skeletons and animations are left out.
+An embedded asset is a CMF or CAN file whose contents are packed into the exported ``.can`` file. References to its
+path then use the embedded copy instead of loading the file, which makes the exported network self-contained at the
+cost of a larger file. Only the skeleton and the animations the network uses from a CMF file are exported; meshes and
+unused skeletons and animations are left out. A CAN file is exported with all its networks.
+
+An embedded network may reference other ``.can`` files. Those are loaded at runtime unless they are embedded too: the
+panel lists them under the embedded files, with an **Embed** button each. Networks that the referenced file embeds
+itself are always exported.
 
 **Embed File...** in the **Problems and Assets** panel marks a file as embedded. The document only stores its
 reference: the file is read when the document is opened, when **File > Reload Assets** is used and again when the

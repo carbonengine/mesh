@@ -17,6 +17,10 @@ std::optional<std::string> SaveNetwork( const std::string& defaultPath );
 std::optional<std::string> ExportNetwork( const std::string& defaultPath );
 /** Asks for a CMF file, for example a skeleton, animation or preview mesh. */
 std::optional<std::string> OpenCmf( const char* title );
+/** Asks for an exported animation network (.can), for example for a NetworkReference node. */
+std::optional<std::string> OpenCan( const char* title );
+/** Asks for a CMF or CAN file to embed. */
+std::optional<std::string> OpenEmbeddable( const char* title );
 
 /** Asks for a directory. */
 std::optional<std::string> SelectDirectory( const char* title, const std::string& defaultPath );

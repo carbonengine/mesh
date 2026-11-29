@@ -525,7 +525,14 @@ void Document::Read( std::string_view text, std::vector<std::string>& warnings, 
 	m_previewMeshes = CleanReferences( json.value( "previewMeshes", std::vector<std::string>() ) );
 	const auto exportPath = std::filesystem::u8path( json.value( "exportPath", "" ) );
 	m_exportPath = exportPath.is_relative() && !exportPath.empty() && !baseDirectory.empty() ? ( baseDirectory / exportPath ).lexically_normal() : exportPath;
+	UpdateOwnPath();
 	PlaceAllUnpositionedNodes();
+}
+
+void Document::UpdateOwnPath()
+{
+	// Referenced networks that reference the exported file form a cycle
+	m_network.SetOwnPath( m_exportPath.empty() ? std::string() : m_resolver->MakeReference( m_exportPath ) );
 }
 
 bool Document::Deserialize( std::string_view text, std::string& error, std::vector<std::string>* warnings, const std::filesystem::path& baseDirectory )
@@ -642,6 +649,7 @@ void Document::SetExportPath( const std::filesystem::path& path )
 	if( path != m_exportPath )
 	{
 		m_exportPath = path;
+		UpdateOwnPath();
 		++m_editorRevision;
 	}
 }

@@ -52,6 +52,28 @@ void DiagnoseSample( const cmf::AnimationNetworkBuilder& network, const cmf::Ani
 	}
 }
 
+void DiagnoseReference( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationNetworkReferenceSettings& reference, NodeIssues& issues )
+{
+	if( reference.networkPath.empty() )
+	{
+		issues.warnings.emplace_back( "No network is set; the node plays the rest pose" );
+		return;
+	}
+	const auto& network = graph.GetNetwork();
+	if( network.GetReferencedNetwork( reference.networkPath ) == nullptr )
+	{
+		if( !network.HasPendingAssets() )
+		{
+			const auto error = network.GetReferencedNetworkError( reference.networkPath );
+			issues.warnings.push_back( "'" + reference.networkPath + "' failed to load" + ( error.empty() ? std::string() : " (" + error + ")" ) + "; the node plays the rest pose" );
+		}
+		return;
+	}
+	if( graph.AreReferenceInputsOutOfDate( node ) )
+	{
+		issues.warnings.emplace_back( "The inputs don't match the parameters of the network; use Refresh Inputs" );
+	}
+}
 }
 
 const std::vector<NodeCategory>& GetNodeCategories()
@@ -62,7 +84,7 @@ const std::vector<NodeCategory>& GetNodeCategories()
 		{ "Blending", IM_COL32( 160, 70, 60, 255 ), { Type::Blend, Type::AdditiveBlend, Type::Switch, Type::RandomSwitch } },
 		{ "Values", IM_COL32( 60, 120, 70, 255 ), { Type::Parameter, Type::Expression } },
 		{ "Bone Weights", IM_COL32( 60, 90, 150, 255 ), { Type::NamedBoneWeights, Type::BoneWeights } },
-		{ "Structure", IM_COL32( 110, 70, 140, 255 ), { Type::Subgraph, Type::StateMachine } },
+		{ "Structure", IM_COL32( 110, 70, 140, 255 ), { Type::Subgraph, Type::StateMachine, Type::NetworkReference } },
 	};
 	return categories;
 }
@@ -139,6 +161,8 @@ const char* GetNodeDescription( cmf::AnimationNodeType type )
 		return "Computes a value from its inputs, for example 'min( speed / 4, 1 )'.";
 	case Type::StateMachine:
 		return "Plays one of its states, each a nested graph, and switches between them along transitions. Double-click to open it.";
+	case Type::NetworkReference:
+		return "Plays another network, from an exported .can file. Its inputs feed the parameters of that network.";
 	}
 	return "";
 }
@@ -190,6 +214,15 @@ std::string GetNodeSummary( const cmf::AnimationGraphBuilder& graph, cmf::Animat
 	if( const auto* interfaceSettings = std::get_if<cmf::AnimationInterfaceSettings>( &data->settings ) )
 	{
 		return interfaceSettings->name;
+	}
+	if( const auto* reference = std::get_if<cmf::AnimationNetworkReferenceSettings>( &data->settings ) )
+	{
+		if( reference->networkPath.empty() )
+		{
+			return "<no network>";
+		}
+		const auto slash = reference->networkPath.find_last_of( "/\\:" );
+		return slash == std::string::npos ? reference->networkPath : reference->networkPath.substr( slash + 1 );
 	}
 	if( const auto* stateMachine = std::get_if<cmf::AnimationStateMachineSettings>( &data->settings ) )
 	{
@@ -325,6 +358,10 @@ NodeIssues DiagnoseNode( const cmf::AnimationGraphBuilder& graph, cmf::Animation
 		{
 			issues.errors.emplace_back( "No parameter is selected" );
 		}
+	}
+	else if( const auto* reference = std::get_if<cmf::AnimationNetworkReferenceSettings>( &data->settings ) )
+	{
+		DiagnoseReference( graph, node, *reference, issues );
 	}
 	else if( const auto* stateMachine = std::get_if<cmf::AnimationStateMachineSettings>( &data->settings ) )
 	{

@@ -312,6 +312,13 @@ void Application::Run()
 		m_preview->BeginFrame();
 		ImGuiLayer::BeginFrame();
 		DrawUi();
+		if( !m_context.openRequest.empty() )
+		{
+			// The document can't be replaced while the panels draw it
+			const auto path = std::move( m_context.openRequest );
+			m_context.openRequest.clear();
+			OpenFile( path );
+		}
 		// An edit can't stay open once nothing is being edited, for example when the edited item disappeared
 		while( m_session->IsEditing() && !ImGui::IsAnyItemActive() && !m_canvas->IsInteracting() && !m_stateCanvas->IsInteracting() && !ImGui::IsMouseDown( ImGuiMouseButton_Left ) )
 		{

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <numeric>
 
 namespace cmf::detail
@@ -14,16 +15,35 @@ namespace cmf::detail
 namespace
 {
 
-/** A node in the flattened network: a node of one of the graphs. */
+/** A node in the flattened network: a node of one of the graphs of the network played in a scope. */
 struct NodeRef
 {
+	/** Index in Compiler::m_scopes. */
+	uint32_t scope = 0;
 	uint32_t graph = can::NO_INDEX;
 	uint32_t node = can::NO_INDEX;
 
 	bool operator==( const NodeRef& other ) const
 	{
-		return graph == other.graph && node == other.node;
+		return scope == other.scope && graph == other.graph && node == other.node;
 	}
+};
+
+/** An instance of a network in the flattened network: the root network, or a network played by a NetworkReference
+* node. Every NetworkReference node gets its own scope, so that its nodes have their own state. */
+struct Scope // NOLINT(bugprone-exception-escape): the implicit move constructor of std::map is not noexcept in some standard libraries
+{
+	/** Index of the network in the networks loaded by the AnimationNetwork. */
+	uint32_t network = 0;
+	const can::NetworkData* data = nullptr;
+	/** The NetworkReference node playing the network, or a scope of can::NO_INDEX for the root scope. */
+	NodeRef reference = { can::NO_INDEX, can::NO_INDEX, can::NO_INDEX };
+	/** For each node, the index of its pose operation, float slot or bone weight array, depending on its type. */
+	std::vector<std::vector<uint32_t>> results;
+	/** For each subgraph, the Subgraph node that contains it (graph and node index). */
+	std::vector<std::pair<uint32_t, uint32_t>> parents;
+	/** Scope of each NetworkReference node (graph and node index) whose network is played. */
+	std::map<std::pair<uint32_t, uint32_t>, uint32_t> children;
 };
 
 /** Where the value of an input socket comes from after inlining subgraphs. */
@@ -42,6 +62,9 @@ struct Source
 	Kind kind = Kind::None;
 	NodeRef node;
 	float constant = 0.f;
+	/** The constant is the value of a parameter of a referenced network. Like the parameters of the root network, it
+	* counts as a connected value, for example for the time input of AnimationSample nodes. */
+	bool parameter = false;
 };
 
 /** Collects the operations and data of the network before they are copied into the memory block. */
@@ -53,30 +76,18 @@ public:
 		m_data( network.GetData() ),
 		m_skeleton( network.GetSkeleton() ),
 		m_boneCount( static_cast<uint32_t>( m_skeleton->bones.size() ) ),
+		m_parameterCount( static_cast<uint32_t>( m_data->parameters.size() ) ),
 		m_errors( &errors )
 	{
-		m_parents.resize( m_data->graphs.size() );
-		m_results.resize( m_data->graphs.size() );
-		for( uint32_t g = 0; g < m_data->graphs.size(); ++g )
-		{
-			const auto& graph = m_data->graphs[g];
-			m_results[g].assign( graph.nodes.size(), can::NO_INDEX );
-			for( uint32_t n = 0; n < graph.nodes.size(); ++n )
-			{
-				if( graph.nodes[n].type == can::NodeType::Subgraph )
-				{
-					m_parents[GetNodeData<can::SubgraphNode>( graph, graph.nodes[n] ).graphIndex] = { g, n };
-				}
-			}
-		}
+		AddScope( 0, { can::NO_INDEX, can::NO_INDEX, can::NO_INDEX } );
 	}
 
 	std::unique_ptr<CompiledNetwork> Compile()
 	{
 		const auto& root = m_data->graphs[0];
-		const auto output = ResolveInput( { 0, root.interfaceOutputs[0] }, 0 );
+		const auto output = ResolveInput( { 0, 0, root.interfaceOutputs[0] }, 0 );
 		VisitDependencies( output.node );
-		const auto firstExpressionSlot = static_cast<uint32_t>( m_data->parameters.size() + m_constants.size() );
+		const auto firstExpressionSlot = m_parameterCount + static_cast<uint32_t>( m_constants.size() );
 		ResolveExpressionSlots( firstExpressionSlot );
 		const auto firstStateTimeSlot = firstExpressionSlot + static_cast<uint32_t>( m_floatOps.size() );
 		for( uint32_t i = 0; i < m_stateMachines.size(); ++i )
@@ -95,15 +106,15 @@ public:
 
 private:
 	const AnimationNetwork* m_network;
+	/** The root network. */
 	const can::NetworkData* m_data;
 	const Skeleton* m_skeleton;
 	uint32_t m_boneCount;
+	/** Number of parameters of the root network; they occupy the first float slots. */
+	uint32_t m_parameterCount;
 	std::vector<std::string>* m_errors;
 
-	/** For each subgraph, the Subgraph node that contains it. */
-	std::vector<NodeRef> m_parents;
-	/** For each node, the index of its pose operation, float slot or bone weight array, depending on its type. */
-	std::vector<std::vector<uint32_t>> m_results;
+	std::vector<Scope> m_scopes;
 
 	std::vector<float> m_constants;
 	std::vector<NodeRef> m_expressionNodes;
@@ -124,11 +135,62 @@ private:
 	/** Expression text of each Expression transition in m_transitions, with the index of its state machine. */
 	std::vector<std::pair<uint32_t, std::string>> m_transitionExpressions;
 	std::vector<uint32_t> m_transitionExpressionTargets;
+	/** Variables of the transition expressions of each state machine: the parameters of its network and their float
+	* slots. */
+	std::vector<std::vector<std::pair<std::string, uint32_t>>> m_transitionVariables;
 	uint32_t m_poseSlotCount = 0;
+
+	// Adds the scope of a network and, recursively, the scopes of the networks its NetworkReference nodes play
+	uint32_t AddScope( uint32_t network, const NodeRef& reference ) // NOLINT(misc-no-recursion): references form no cycles in networks that compile
+	{
+		const auto index = static_cast<uint32_t>( m_scopes.size() );
+		const auto& data = NetworkAccess::GetData( *m_network, network );
+		Scope scope;
+		scope.network = network;
+		scope.data = &data;
+		scope.reference = reference;
+		scope.results.resize( data.graphs.size() );
+		scope.parents.resize( data.graphs.size(), { can::NO_INDEX, can::NO_INDEX } );
+		std::vector<std::pair<uint32_t, uint32_t>> references;
+		for( uint32_t g = 0; g < data.graphs.size(); ++g )
+		{
+			const auto& graph = data.graphs[g];
+			scope.results[g].assign( graph.nodes.size(), can::NO_INDEX );
+			for( uint32_t n = 0; n < graph.nodes.size(); ++n )
+			{
+				if( graph.nodes[n].type == can::NodeType::Subgraph )
+				{
+					scope.parents[GetNodeData<can::SubgraphNode>( graph, graph.nodes[n] ).graphIndex] = { g, n };
+				}
+				else if( graph.nodes[n].type == can::NodeType::NetworkReference )
+				{
+					references.emplace_back( g, n );
+				}
+			}
+		}
+		m_scopes.push_back( std::move( scope ) );
+		// The network has no reference cycles (they are errors), so the recursion ends
+		for( const auto& [g, n] : references )
+		{
+			const auto& graph = data.graphs[g];
+			const auto played = NetworkAccess::GetPlayedNetwork( *m_network, network, GetNodeData<can::NetworkReferenceNode>( graph, graph.nodes[n] ) );
+			if( played != can::NO_INDEX )
+			{
+				const auto child = AddScope( played, { index, g, n } );
+				m_scopes[index].children[{ g, n }] = child;
+			}
+		}
+		return index;
+	}
+
+	[[nodiscard]] const can::NetworkData& GetData( const NodeRef& ref ) const
+	{
+		return *m_scopes[ref.scope].data;
+	}
 
 	[[nodiscard]] const can::Graph& GetGraph( const NodeRef& ref ) const
 	{
-		return m_data->graphs[ref.graph];
+		return GetData( ref ).graphs[ref.graph];
 	}
 
 	[[nodiscard]] const can::Node& GetNode( const NodeRef& ref ) const
@@ -136,7 +198,23 @@ private:
 		return GetGraph( ref ).nodes[ref.node];
 	}
 
-	// Follows edges through SubgraphInput, Subgraph and Output nodes to the node producing the value of an input
+	[[nodiscard]] uint32_t& Result( const NodeRef& ref )
+	{
+		return m_scopes[ref.scope].results[ref.graph][ref.node];
+	}
+
+	[[nodiscard]] uint32_t Result( const NodeRef& ref ) const
+	{
+		return m_scopes[ref.scope].results[ref.graph][ref.node];
+	}
+
+	[[nodiscard]] static bool IsConnected( const can::Graph& graph, uint32_t node, uint32_t socket )
+	{
+		return std::any_of( graph.edges.begin(), graph.edges.end(), [node, socket]( const can::Edge& edge ) { return edge.to.node == node && edge.to.socket == socket; } );
+	}
+
+	// Follows edges through SubgraphInput, Subgraph, Output and NetworkReference nodes and the parameters of referenced
+	// networks to the node producing the value of an input
 	[[nodiscard]] Source ResolveInput( NodeRef node, uint32_t socket ) const
 	{
 		while( true )
@@ -146,27 +224,40 @@ private:
 			if( edge == graph.edges.end() )
 			{
 				const auto& target = GetNode( node );
-				if( GetInputType( *m_data, graph, target, socket ) != can::SocketType::Float )
+				if( GetInputType( GetData( node ), graph, target, socket ) != can::SocketType::Float )
 				{
 					return {};
 				}
 				return { Source::Kind::Constant, {}, target.inputConstants[socket] };
 			}
-			const NodeRef from = { node.graph, edge->from.node };
+			const NodeRef from = { node.scope, node.graph, edge->from.node };
 			const auto& fromNode = GetNode( from );
+			const auto& scope = m_scopes[node.scope];
 			if( fromNode.type == can::NodeType::SubgraphInput )
 			{
 				// Continue with the matching input of the Subgraph node in the parent graph
 				const auto& inputs = graph.interfaceInputs;
 				socket = static_cast<uint32_t>( std::find( inputs.begin(), inputs.end(), from.node ) - inputs.begin() );
-				node = m_parents[node.graph];
+				const auto& [parentGraph, parentNode] = scope.parents[node.graph];
+				node = { node.scope, parentGraph, parentNode };
 			}
 			else if( fromNode.type == can::NodeType::Subgraph )
 			{
 				// Continue with the Output node of the subgraph
 				const auto subgraphIndex = GetNodeData<can::SubgraphNode>( graph, fromNode ).graphIndex;
-				node = { subgraphIndex, m_data->graphs[subgraphIndex].interfaceOutputs[edge->from.socket] };
+				node = { node.scope, subgraphIndex, scope.data->graphs[subgraphIndex].interfaceOutputs[edge->from.socket] };
 				socket = 0;
+			}
+			else if( const auto child = scope.children.find( { from.graph, from.node } ); fromNode.type == can::NodeType::NetworkReference && child != scope.children.end() )
+			{
+				// Continue with the Output node of the root graph of the played network
+				const auto& childData = *m_scopes[child->second].data;
+				node = { child->second, 0, childData.graphs[0].interfaceOutputs[0] };
+				socket = 0;
+			}
+			else if( fromNode.type == can::NodeType::Parameter && node.scope != 0 )
+			{
+				return ResolveParameter( node.scope, GetNodeData<can::ParameterNode>( graph, fromNode ).parameterIndex );
 			}
 			else
 			{
@@ -175,11 +266,45 @@ private:
 		}
 	}
 
+	// Returns the source of a parameter of a referenced network: the input of the NetworkReference node with the same
+	// name if it is connected or overridden, otherwise the default value of the parameter
+	[[nodiscard]] Source ResolveParameter( uint32_t scopeIndex, uint32_t parameterIndex ) const // NOLINT(misc-no-recursion): each step continues in the parent scope, which ends at the root
+	{
+		const auto& scope = m_scopes[scopeIndex];
+		const auto& parameter = scope.data->parameters[parameterIndex];
+		const auto& reference = scope.reference;
+		const auto& referenceGraph = GetGraph( reference );
+		const auto& referenceNode = GetNode( reference );
+		const auto& inputs = GetNodeData<can::NetworkReferenceNode>( referenceGraph, referenceNode ).inputs;
+		const auto name = ToStdStringView( parameter.name );
+		const auto* input = std::find_if( inputs.begin(), inputs.end(), [name]( const can::ReferenceInput& candidate ) { return ToStdStringView( candidate.name ) == name; } );
+		if( input != inputs.end() )
+		{
+			const auto socket = static_cast<uint32_t>( input - inputs.begin() );
+			if( IsConnected( referenceGraph, reference.node, socket ) )
+			{
+				auto source = ResolveInput( reference, socket );
+				source.parameter = source.parameter || source.kind == Source::Kind::Constant;
+				return source;
+			}
+			if( ( input->flags & can::REFERENCE_INPUT_OVERRIDDEN ) != 0 )
+			{
+				return { Source::Kind::Constant, {}, referenceNode.inputConstants[socket], true };
+			}
+		}
+		return { Source::Kind::Constant, {}, parameter.defaultValue, true };
+	}
+
 	// Number of inputs whose sources a node depends on
 	[[nodiscard]] uint32_t GetDependencyCount( const NodeRef& ref ) const
 	{
 		const auto& node = GetNode( ref );
-		return GetInputCount( *m_data, GetGraph( ref ), node );
+		// The inputs of NetworkReference nodes are read by the parameters of the played network instead
+		if( node.type == can::NodeType::NetworkReference )
+		{
+			return 0;
+		}
+		return GetInputCount( GetData( ref ), GetGraph( ref ), node );
 	}
 
 	// Visits the producers of the output and their dependencies; producers are processed after their dependencies
@@ -197,7 +322,7 @@ private:
 			if( frame.nextInput < GetDependencyCount( frame.node ) )
 			{
 				const auto source = ResolveInput( frame.node, frame.nextInput++ );
-				if( source.kind == Source::Kind::Node && m_results[source.node.graph][source.node.node] == can::NO_INDEX )
+				if( source.kind == Source::Kind::Node && Result( source.node ) == can::NO_INDEX )
 				{
 					stack.push_back( { source.node, 0 } );
 				}
@@ -205,35 +330,44 @@ private:
 			}
 			const auto node = frame.node;
 			stack.pop_back();
-			if( m_results[node.graph][node.node] == can::NO_INDEX )
+			if( Result( node ) == can::NO_INDEX )
 			{
-				m_results[node.graph][node.node] = AddProducer( node );
+				Result( node ) = AddProducer( node );
 			}
 		}
+	}
+
+	// Returns the float slot holding a value, compiling the node producing it if needed
+	uint32_t GetFloatSlot( const Source& source )
+	{
+		if( source.kind == Source::Kind::Node )
+		{
+			if( Result( source.node ) == can::NO_INDEX )
+			{
+				VisitDependencies( source.node );
+			}
+			return Result( source.node );
+		}
+		m_constants.push_back( source.constant );
+		return m_parameterCount + static_cast<uint32_t>( m_constants.size() - 1 );
 	}
 
 	// Returns the float slot holding the value of an input
 	uint32_t GetFloatSlot( const NodeRef& node, uint32_t socket )
 	{
-		const auto source = ResolveInput( node, socket );
-		if( source.kind == Source::Kind::Node )
-		{
-			return m_results[source.node.graph][source.node.node];
-		}
-		m_constants.push_back( source.constant );
-		return static_cast<uint32_t>( m_data->parameters.size() + m_constants.size() - 1 );
+		return GetFloatSlot( ResolveInput( node, socket ) );
 	}
 
 	[[nodiscard]] uint32_t GetPoseOp( const NodeRef& node, uint32_t socket ) const
 	{
 		const auto source = ResolveInput( node, socket );
-		return m_results[source.node.graph][source.node.node];
+		return Result( source.node );
 	}
 
 	[[nodiscard]] uint32_t GetBoneWeights( const NodeRef& node, uint32_t socket ) const
 	{
 		const auto source = ResolveInput( node, socket );
-		return source.kind == Source::Kind::Node ? m_results[source.node.graph][source.node.node] : can::NO_INDEX;
+		return source.kind == Source::Kind::Node ? Result( source.node ) : can::NO_INDEX;
 	}
 
 	/** Creates the operation or data of a node whose dependencies are processed and returns its result index: a
@@ -256,6 +390,8 @@ private:
 		case can::NodeType::AnimationSample:
 			return &Compiler::AddSampleOp;
 		case can::NodeType::RestPose:
+		case can::NodeType::NetworkReference:
+			// NetworkReference nodes whose network is played are followed by ResolveInput; the others play the rest pose
 			return &Compiler::AddRestPoseOp;
 		case can::NodeType::Blend:
 			return &Compiler::AddBlendOp;
@@ -284,7 +420,8 @@ private:
 
 	uint32_t AddParameter( const NodeRef& ref )
 	{
-		// Parameters occupy the first float slots
+		// Parameters of the root network occupy the first float slots; parameter nodes of referenced networks are
+		// followed by ResolveInput
 		return GetNodeData<can::ParameterNode>( GetGraph( ref ), GetNode( ref ) ).parameterIndex;
 	}
 
@@ -384,7 +521,7 @@ private:
 	uint32_t AddSampleOp( const NodeRef& ref )
 	{
 		const auto& data = GetNodeData<can::AnimationSampleNode>( GetGraph( ref ), GetNode( ref ) );
-		if( m_network->GetAnimation( data ) == nullptr )
+		if( GetAnimation( ref.scope, data ) == nullptr )
 		{
 			// Animations that are not set, failed to load or are missing play the rest pose
 			return AddRestPoseOp( ref );
@@ -484,19 +621,22 @@ private:
 		std::vector<uint32_t> statePoseOps;
 		for( const auto& state : data.states )
 		{
-			states.push_back( CompileState( state.graphIndex ) );
+			states.push_back( CompileState( ref.scope, state.graphIndex ) );
 			statePoseOps.push_back( states.back().poseOp );
 		}
+		auto variables = GetTransitionVariables( ref.scope, data );
 
 		const auto machineIndex = static_cast<uint32_t>( m_stateMachines.size() );
 		StateMachineInfo machine;
-		machine.graph = ref.graph;
-		machine.node = ref.node;
+		// State machines of referenced networks can't be identified by the graph and node index of the root network
+		machine.graph = ref.scope == 0 ? ref.graph : can::NO_INDEX;
+		machine.node = ref.scope == 0 ? ref.node : can::NO_INDEX;
 		machine.firstState = static_cast<uint32_t>( m_states.size() );
 		machine.stateCount = static_cast<uint32_t>( data.states.size() );
 		machine.startState = data.startState;
 		machine.resumeOnActivate = ( data.flags & can::STATE_MACHINE_RESUME_ON_ACTIVATE ) != 0;
 		m_stateMachines.push_back( machine );
+		m_transitionVariables.push_back( std::move( variables ) );
 		m_states.insert( m_states.end(), states.begin(), states.end() );
 		// Transitions are grouped by their source state
 		for( uint32_t s = 0; s < data.states.size(); ++s )
@@ -533,17 +673,36 @@ private:
 		return PushPoseOp( op );
 	}
 
-	StateInfo CompileState( uint32_t graphIndex )
+	// Returns the variables of the transition expressions of a state machine: the parameters of the network of the
+	// scope, bound to their float slots
+	std::vector<std::pair<std::string, uint32_t>> GetTransitionVariables( uint32_t scope, const can::StateMachineNode& data )
 	{
-		const auto& stateGraph = m_data->graphs[graphIndex];
+		std::vector<std::pair<std::string, uint32_t>> variables;
+		const bool hasExpressions = std::any_of( data.transitions.begin(), data.transitions.end(), []( const can::StateMachineTransition& transition ) { return transition.condition == can::TransitionCondition::Expression; } );
+		if( !hasExpressions )
+		{
+			return variables;
+		}
+		const auto& parameters = m_scopes[scope].data->parameters;
+		for( uint32_t i = 0; i < parameters.size(); ++i )
+		{
+			const auto slot = scope == 0 ? i : GetFloatSlot( ResolveParameter( scope, i ) );
+			variables.emplace_back( ToStdString( parameters[i].name ), slot );
+		}
+		return variables;
+	}
+
+	StateInfo CompileState( uint32_t scope, uint32_t graphIndex )
+	{
+		const auto& stateGraph = m_scopes[scope].data->graphs[graphIndex];
 		StateInfo state;
 		state.firstSample = static_cast<uint32_t>( m_samples.size() );
-		const auto output = ResolveInput( { graphIndex, stateGraph.interfaceOutputs[0] }, 0 );
-		if( m_results[output.node.graph][output.node.node] == can::NO_INDEX )
+		const auto output = ResolveInput( { scope, graphIndex, stateGraph.interfaceOutputs[0] }, 0 );
+		if( Result( output.node ) == can::NO_INDEX )
 		{
 			VisitDependencies( output.node );
 		}
-		state.poseOp = m_results[output.node.graph][output.node.node];
+		state.poseOp = Result( output.node );
 		state.sampleCount = static_cast<uint32_t>( m_samples.size() ) - state.firstSample;
 
 		// The state finishes with its animation if its output comes directly from a non-looping sample that uses its
@@ -566,17 +725,14 @@ private:
 		for( size_t e = 0; e < m_transitionExpressions.size(); ++e )
 		{
 			const auto& [machineIndex, text] = m_transitionExpressions[e];
-			// The parser needs null terminated names; names is reserved so that the pointers stay valid
-			std::vector<std::string> names;
+			const auto& parameters = m_transitionVariables[machineIndex];
 			std::vector<CcpParser::Variable> variables;
-			names.reserve( m_data->parameters.size() );
-			variables.reserve( m_data->parameters.size() + 1 );
+			variables.reserve( parameters.size() + 1 );
 			bool stateTimeHidden = false;
-			for( uint32_t i = 0; i < m_data->parameters.size(); ++i )
+			for( const auto& [name, slot] : parameters )
 			{
-				names.push_back( ToStdString( m_data->parameters[i].name ) );
-				stateTimeHidden = stateTimeHidden || names.back() == STATE_TIME_VARIABLE;
-				variables.push_back( { names.back().c_str(), 0, static_cast<CcpParser::OffsetType>( i * sizeof( float ) ) } );
+				stateTimeHidden = stateTimeHidden || name == STATE_TIME_VARIABLE;
+				variables.push_back( { name.c_str(), 0, static_cast<CcpParser::OffsetType>( slot * sizeof( float ) ) } );
 			}
 			if( !stateTimeHidden )
 			{
@@ -601,11 +757,12 @@ private:
 	uint32_t AddSample( const NodeRef& ref )
 	{
 		const auto& data = GetNodeData<can::AnimationSampleNode>( GetGraph( ref ), GetNode( ref ) );
-		const auto& animation = *m_network->GetAnimation( data );
+		const auto& animation = *GetAnimation( ref.scope, data );
 
 		SampleInfo sample;
 		sample.duration = animation.duration;
-		sample.timeConnected = ResolveInput( ref, SAMPLE_TIME_INPUT ).kind == Source::Kind::Node;
+		const auto time = ResolveInput( ref, SAMPLE_TIME_INPUT );
+		sample.timeConnected = time.kind == Source::Kind::Node || time.parameter;
 		sample.timeSlot = GetFloatSlot( ref, SAMPLE_TIME_INPUT );
 		sample.loopSlot = GetFloatSlot( ref, SAMPLE_LOOP_INPUT );
 		sample.speedSlot = GetFloatSlot( ref, SAMPLE_SPEED_INPUT );
@@ -634,6 +791,11 @@ private:
 		sample.quaternionCurveCount = static_cast<uint32_t>( m_quaternionCurves.size() ) - sample.firstQuaternionCurve;
 		m_samples.push_back( sample );
 		return static_cast<uint32_t>( m_samples.size() - 1 );
+	}
+
+	[[nodiscard]] const Animation* GetAnimation( uint32_t scope, const can::AnimationSampleNode& data ) const
+	{
+		return NetworkAccess::GetAnimation( *m_network, m_scopes[scope].network, data );
 	}
 
 
@@ -711,7 +873,7 @@ private:
 		compiled.skeleton = m_skeleton;
 		compiled.boneCount = m_boneCount;
 		compiled.parameters = m_data->parameters.data();
-		compiled.parameterCount = static_cast<uint32_t>( m_data->parameters.size() );
+		compiled.parameterCount = m_parameterCount;
 		compiled.constantCount = static_cast<uint32_t>( m_constants.size() );
 		compiled.floatSlotCount = compiled.parameterCount + compiled.constantCount + static_cast<uint32_t>( m_floatOps.size() + m_stateMachines.size() );
 		for( const auto& program : m_programs )
@@ -800,11 +962,76 @@ private:
 		{
 			std::for_each( inputs.begin(), inputs.end(), resolve );
 		}
+		for( auto& variables : m_transitionVariables )
+		{
+			for( auto& variable : variables )
+			{
+				resolve( variable.second );
+			}
+		}
 	}
 
 	static constexpr uint32_t EXPRESSION_SLOT_FLAG = 0x80000000;
 };
 
+}
+
+void CollectExpressionErrors( const can::NetworkData& data, const std::string& prefix, std::vector<std::string>& errors )
+{
+	// Variables are bound to dummy offsets; only the syntax and the variable names are checked
+	const auto check = [&errors, &prefix]( const std::string& text, const std::vector<std::string>& names ) {
+		std::vector<CcpParser::Variable> variables;
+		variables.reserve( names.size() );
+		for( const auto& name : names )
+		{
+			variables.push_back( { name.c_str(), 0, 0 } );
+		}
+		std::array<CcpParser::VariableView, 1> variableViews;
+		variableViews[0] = variables;
+		CcpParser::Externals externals;
+		externals.variables.data = variableViews.data();
+		externals.variables.count = variableViews.size();
+		CcpParser::Program program;
+		const auto result = CcpParser::Parse( text.c_str(), externals, program );
+		if( !result )
+		{
+			errors.push_back( prefix + "invalid expression '" + text + "': " + CcpParser::ToString( result, text.c_str() ) );
+		}
+	};
+	std::vector<std::string> parameterNames;
+	for( const auto& parameter : data.parameters )
+	{
+		parameterNames.push_back( ToStdString( parameter.name ) );
+	}
+	if( std::find( parameterNames.begin(), parameterNames.end(), STATE_TIME_VARIABLE ) == parameterNames.end() )
+	{
+		parameterNames.emplace_back( STATE_TIME_VARIABLE );
+	}
+	for( const auto& graph : data.graphs )
+	{
+		for( const auto& expression : graph.expressionNodes )
+		{
+			std::vector<std::string> names;
+			for( const auto& name : expression.inputNames )
+			{
+				names.push_back( ToStdString( name ) );
+			}
+			if( !expression.expression.empty() )
+			{
+				check( ToStdString( expression.expression ), names );
+			}
+		}
+		for( const auto& stateMachine : graph.stateMachineNodes )
+		{
+			for( const auto& transition : stateMachine.transitions )
+			{
+				if( transition.condition == can::TransitionCondition::Expression && !transition.expression.empty() )
+				{
+					check( ToStdString( transition.expression ), parameterNames );
+				}
+			}
+		}
+	}
 }
 
 InstanceLayout ComputeInstanceLayout( const CompiledNetwork& compiled )

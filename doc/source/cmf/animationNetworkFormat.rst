@@ -14,7 +14,7 @@ File Structure
 A CAN file consists of:
 
 #. A ``Header`` with the section table.
-#. The Network section, holding a ``NetworkData`` structure. It is always the first section.
+#. The Network section, holding a ``Networks`` structure. It is always the first section.
 #. An optional Metadata section, holding a ``cmf::Metadata`` structure. If present, it is the last section.
 
 Sections start at offsets aligned to 8 bytes and are stored in the order of the section table.
@@ -48,10 +48,15 @@ Header
 Network Data
 ------------
 
-``NetworkData`` is the root structure of the Network section:
+``Networks`` is the root structure of the Network section. Its ``networks`` span holds the networks of the file, each
+a ``NetworkData`` structure: ``networks[0]`` is the root network, the one the file plays, and the others are networks
+embedded in the file for NetworkReference nodes (see `Embedded Networks`_).
 
-* ``assets``: the external CMF files the network references, loaded through the asset loader. Each asset has a path;
-  each path appears once.
+``NetworkData`` describes one network:
+
+* ``assets``: the external files the network references, loaded through the asset loader: CMF files with the skeleton
+  and animations, and CAN files referenced by NetworkReference nodes. Each asset has a path; each path appears once.
+  An asset is either a CMF file or a CAN file, never both. Assets that no node uses are not loaded.
 * ``skeletonAsset`` and ``skeletonName``: the external asset containing the skeleton and its name; an empty name
   selects the first skeleton. ``skeletonAsset`` is ``NO_INDEX`` (``0xffffffff``) if the skeleton is embedded.
 * ``skeleton``: the embedded skeleton, a ``cmf::Skeleton``, or empty if the skeleton is external. For an embedded
@@ -61,6 +66,9 @@ Network Data
 * ``graphs``: the graphs of the network. ``graphs[0]`` is the root graph; the others are subgraphs and state graphs,
   each referenced by exactly one Subgraph node or one state of a StateMachine node.
 
+The skeleton of an embedded network or of a network in an external CAN file isn't used: referenced networks are played
+with the skeleton of the root network. Its reference is kept to report networks made for a different skeleton.
+
 Embedded Skeletons and Animations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -69,6 +77,22 @@ the rest of the network. Only what the network uses is stored: the skeleton of t
 AnimationSample nodes sample, each animation once. Meshes and other skeletons and animations of the embedded CMF
 files are left out. References to embedded data are resolved when the network is saved, so embedded data is
 referenced by index rather than by name.
+
+Embedded Networks
+^^^^^^^^^^^^^^^^^
+
+A NetworkReference node references its network in one of two ways:
+
+* ``assetIndex``: an external CAN file in ``assets``, loaded through the asset loader.
+* ``embeddedNetwork``: a network of the same file, an index in ``Networks::networks``. Indices are relative to the
+  file that contains the node, so the embedded networks of an external CAN file reference the networks of that file.
+
+At most one of them is set; a node with neither has no network and plays the rest pose. Embedded networks are stored
+as complete ``NetworkData`` structures, without an embedded skeleton. References between the networks of a file must
+not form a cycle; references through external files are checked when the network is loaded. When
+``AnimationNetworkBuilder`` embeds a CAN file, it stores all networks of the file and changes their references to
+embedded indices; an embedded network keeps entries in its ``assets`` table for references that became embedded,
+which are then unused.
 
 Editor Data
 -----------
@@ -132,6 +156,9 @@ A ``Graph`` contains:
     * - StateMachine
       - ``stateMachineNodes``
       - Start state, flags, states and transitions
+    * - NetworkReference
+      - ``networkReferenceNodes``
+      - External asset index or embedded network index, inputs
 
 A ``StateMachineNode`` stores:
 
@@ -143,6 +170,11 @@ A ``StateMachineNode`` stores:
 * ``transitions``: one ``StateMachineTransition`` per transition, with the indices of its source and destination
   states, its condition (``Expression``, ``AnimationFinished`` or ``Timeout``), the blend duration and the timeout in
   seconds, and the expression text.
+
+A ``NetworkReferenceNode`` stores, besides the referenced network, one ``ReferenceInput`` per input socket: the name
+of the parameter of the referenced network that the input feeds, and the flag ``REFERENCE_INPUT_OVERRIDDEN`` if the
+input uses its constant instead of the default value of the parameter when it is not connected. Inputs are matched to
+parameters by name when the network is loaded.
 
 Expressions, including the ones of transitions, are stored as text and compiled when the network is loaded, so files
 don't depend on the bytecode of the expression parser.
@@ -168,10 +200,13 @@ Validation
 * That the first section is the Network section, that the only other section, if any, is the Metadata section,
   and that the sections lie within the file in table order without overlapping.
 * That the spans of the metadata lie within the Metadata section and that its keys are non-empty and unique.
-* That all spans are aligned and lie within the Network section, and that the embedded skeleton and animations are
-  valid.
-* That all indices are in range: assets, embedded animations, parameters, graphs and node data. Each node data entry
-  belongs to one node. The skeleton and each AnimationSample node are either external or embedded, not both.
+* That the file has a root network, that all spans are aligned and lie within the Network section, and that the
+  embedded skeleton and animations are valid. Only the root network may embed a skeleton.
+* That all indices are in range: assets, embedded animations, embedded networks, parameters, graphs and node data.
+  Each node data entry belongs to one node. The skeleton, each AnimationSample node and each NetworkReference node
+  are either external or embedded, not both. No asset is used both as a CMF file and as a CAN file.
+* That the input names of NetworkReference nodes are unique and not empty, and that the references between the
+  networks of the file form no cycle.
 * That node and socket types are valid, that every node has one constant per input socket and that Switch nodes
   have pose inputs.
 * That the start state and the transitions of StateMachine nodes reference existing states, that transition
@@ -179,6 +214,10 @@ Validation
 * That subgraphs and state graphs form a tree below the root graph.
 * That edges connect existing sockets of the same type, that every input has at most one incoming edge and that
   the edges of each graph form no cycle.
+
+All networks of the file are checked. External CAN files referenced by NetworkReference nodes are checked the same
+way when they are loaded; a file that fails the checks is reported as a warning of the node, which plays the rest
+pose.
 
 Well-formed files may still describe incomplete networks, for example with unconnected pose inputs. Such networks
 load, but are not ready for evaluation; ``GetErrors`` describes the problems. Problems the network works around,

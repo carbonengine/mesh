@@ -35,7 +35,8 @@ private:
 	const cmf::Data* m_data = nullptr;
 };
 
-/** Loads network assets from files, resolving references with a PathResolver.
+/** Loads network assets from files, resolving references with a PathResolver: CMF files with skeletons and
+* animations, and CAN files with referenced networks. CAN files are returned as read; networks validate them.
 *
 * Loading is synchronous. Files are cached while they are referenced, so that the network being edited and its
 * preview share them. Failures are remembered per reference until the reference is no longer used or Reload is
@@ -48,6 +49,8 @@ public:
 
 	void RequestLoad( std::string_view path, Callback onLoaded ) override;
 	void Release( std::string_view path ) override;
+	void RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded ) override;
+	void ReleaseNetwork( std::string_view path ) override;
 
 	/** Returns the load error of a referenced asset, or nullptr if it loaded (or isn't referenced). */
 	[[nodiscard]] const std::string* GetError( std::string_view path ) const;
@@ -73,8 +76,18 @@ private:
 		uint32_t references = 0;
 	};
 
+	struct NetworkEntry
+	{
+		/** Contents of the CAN file; empty if it couldn't be read. */
+		std::vector<uint8_t> bytes;
+		bool loaded = false;
+		std::string error;
+		uint32_t references = 0;
+	};
+
 	const PathResolver* m_resolver;
 	std::map<std::string, Entry, std::less<>> m_entries;
+	std::map<std::string, NetworkEntry, std::less<>> m_networkEntries;
 };
 
 }

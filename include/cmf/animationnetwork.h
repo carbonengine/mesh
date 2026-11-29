@@ -7,6 +7,7 @@
 #include "utils.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -20,6 +21,9 @@ namespace cmf
 namespace detail
 {
 struct CompiledNetwork; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
+struct LoadedNetwork; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
+struct LoadedNetworkFile; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
+struct NetworkAccess; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
 }
 
 class AnimationNetworkInstance; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase class
@@ -46,6 +50,8 @@ enum class AnimationSocketLayout : uint8_t
 	Expression,
 	/** Subgraph nodes: the sockets are the interface of the contained graph. */
 	Subgraph,
+	/** NetworkReference nodes: one Float input per parameter of the referenced network and a Pose output. */
+	NetworkReference,
 };
 
 /** @brief How the value of a Float socket is interpreted.
@@ -100,20 +106,24 @@ struct AnimationNodeTypeInfo
 /** @brief Returns the description of a node type. The type must be defined (see can::IsDefinedNodeType). */
 [[nodiscard]] CARBON_MESH_EXPORT AnimationNodeTypeInfo GetAnimationNodeTypeInfo( AnimationNodeType type );
 
-/** @brief Resolves asset paths referenced by an animation network to loaded CMF data.
+/** @brief Resolves asset paths referenced by an animation network to loaded data: CMF files with skeletons and
+* animations, and CAN files with the networks referenced by NetworkReference nodes.
 *
-* Threading contract: networks call RequestLoad and Release from a single thread, and the loader must invoke the
-* onLoaded callback on that same thread. The callback may be invoked before RequestLoad returns (for example, when
+* Threading contract: networks call the request and release functions from a single thread, and the loader must invoke
+* the onLoaded callbacks on that same thread. A callback may be invoked before the request returns (for example, when
 * the asset is already cached) or at any later time. Because of this contract networks don't use any synchronization.
 *
-* The loader owns the loaded data. Data passed to a callback must stay valid until Release is called for the path.
-* The loader must outlive all networks that use it.
+* The loader owns the loaded data. Data passed to a callback must stay valid until the matching release function is
+* called for the path. The loader must outlive all networks that use it.
 */
 class AnimationAssetLoader
 {
 public:
 	/** Callback receiving the loaded data, or nullptr if loading failed. */
 	using Callback = std::function<void( const cmf::Data* )>;
+	/** Callback receiving the contents of a CAN file, or nullptr and 0 if loading failed. The data must be aligned to
+	* 8 bytes. */
+	using NetworkCallback = std::function<void( const uint8_t* data, size_t size )>;
 
 	AnimationAssetLoader() = default;
 	AnimationAssetLoader( const AnimationAssetLoader& ) = default;
@@ -133,6 +143,22 @@ public:
 	* @param path Asset path previously passed to RequestLoad.
 	*/
 	virtual void Release( std::string_view path ) = 0;
+
+	/** @brief Starts loading a CAN file referenced by a NetworkReference node.
+	*
+	* The default implementation reports a failure, so loaders that don't support network references play the rest
+	* pose for them. The network validates the file contents.
+	* @param path Asset path; it does not have to be a file system path.
+	* @param onLoaded Callback invoked exactly once on the calling thread, possibly before this function returns.
+	*/
+	CARBON_MESH_EXPORT virtual void RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded );
+
+	/** @brief Tells the loader that the network no longer needs the file requested with RequestLoadNetwork.
+	* ReleaseNetwork is called once for every RequestLoadNetwork, also when loading is still in progress or failed.
+	* The default implementation does nothing.
+	* @param path Asset path previously passed to RequestLoadNetwork.
+	*/
+	CARBON_MESH_EXPORT virtual void ReleaseNetwork( std::string_view path );
 };
 
 /** @brief A read-only animation network loaded from a CAN file.
@@ -142,8 +168,9 @@ public:
 * in the CAN format.
 *
 * External assets are loaded through the AnimationAssetLoader passed to the constructor; embedded assets are read
-* from the file. Loading may complete asynchronously; IsReady returns true once all assets are loaded and the
-* network has no errors. The network does not evaluate itself: create an AnimationNetworkInstance per animated
+* from the file. Networks referenced by NetworkReference nodes are loaded the same way, together with their own
+* assets. Loading may complete asynchronously; IsReady returns true once all assets are loaded and the network has no
+* errors. The network does not evaluate itself: create an AnimationNetworkInstance per animated
 * object for that.
 */
 class AnimationNetwork
@@ -164,21 +191,22 @@ public:
 	*/
 	CARBON_MESH_EXPORT ValidationResult Load( std::vector<uint8_t> file );
 
-	/** @brief Returns the network description, or nullptr if no network is loaded. */
+	/** @brief Returns the description of the root network of the file, or nullptr if no network is loaded. */
 	[[nodiscard]] CARBON_MESH_EXPORT const can::NetworkData* GetData() const;
 
 	/** @brief Returns the metadata stored in the file, or nullptr if no network is loaded or the file has no
 	* metadata. */
 	[[nodiscard]] CARBON_MESH_EXPORT const cmf::Metadata* GetMetadata() const;
 
-	/** @brief Returns the loaded data of an external asset in can::NetworkData::assets, or nullptr if it isn't loaded. */
+	/** @brief Returns the loaded data of an external CMF asset in can::NetworkData::assets of the root network, or
+	* nullptr if it isn't loaded or is a CAN file. */
 	[[nodiscard]] CARBON_MESH_EXPORT const cmf::Data* GetAssetData( uint32_t assetIndex ) const;
 
 	/** @brief Returns the skeleton: the embedded one, or the external one if it is loaded and found. Returns nullptr
 	* otherwise. */
 	[[nodiscard]] CARBON_MESH_EXPORT const Skeleton* GetSkeleton() const;
 
-	/** @brief Returns the animation sampled by an AnimationSample node of the loaded network: the embedded one, or the
+	/** @brief Returns the animation sampled by an AnimationSample node of the root network: the embedded one, or the
 	* external one if its asset is loaded and the animation is found. Returns nullptr otherwise. */
 	[[nodiscard]] CARBON_MESH_EXPORT const Animation* GetAnimation( const can::AnimationSampleNode& node ) const;
 
@@ -191,7 +219,8 @@ public:
 
 	/** @brief Returns descriptions of problems the network works around when it is evaluated: animations that are
 	* not set, failed to load or are missing play the rest pose, missing bone masks weight all bones fully and weights
-	* of unknown bones are ignored. */
+	* of unknown bones are ignored. Referenced networks that are not set, failed to load or have errors play the rest
+	* pose; their problems are reported as warnings of the NetworkReference node. */
 	[[nodiscard]] CARBON_MESH_EXPORT std::vector<std::string> GetWarnings() const;
 
 	/** @brief Returns true if a network is loaded, all its assets are loaded and it has no errors (it may have
@@ -200,36 +229,42 @@ public:
 	[[nodiscard]] CARBON_MESH_EXPORT bool IsReady() const;
 
 private:
-	enum class AssetState : uint8_t
-	{
-		Pending,
-		Loaded,
-		Failed,
-	};
-
-	struct AssetEntry
-	{
-		const cmf::Data* data = nullptr;
-		AssetState state = AssetState::Pending;
-	};
+	struct Problems; // NOLINT(readability-identifier-naming): nested struct name follows ClassCase
 
 	friend class AnimationNetworkInstance;
+	friend struct detail::NetworkAccess;
 
 	void Unload();
 	void CompileIfReady();
-	void OnAssetLoaded( uint32_t loadId, uint32_t assetIndex, const cmf::Data* data );
+	void AddFileNetworks( uint32_t fileIndex, const can::Networks& networks );
+	void RequestAssets( uint32_t networkIndex );
+	void OnAssetLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cmf::Data* data );
+	void OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, const uint8_t* data, size_t size );
+	[[nodiscard]] const cmf::Data* GetAssetData( uint32_t networkIndex, uint32_t assetIndex ) const;
+	[[nodiscard]] const Animation* GetAnimation( uint32_t networkIndex, const can::AnimationSampleNode& node ) const;
+	[[nodiscard]] uint32_t GetReferencedNetwork( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;
+	[[nodiscard]] std::string GetReferencedNetworkName( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;
+	[[nodiscard]] bool IsPlayable( uint32_t networkIndex ) const;
 	void CollectProblems( std::vector<std::string>* errors, std::vector<std::string>* warnings ) const;
-	void ValidateNode( const can::Graph& graph, const can::Node& node, const Skeleton* skeleton, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
-	void ValidateAnimationSample( const can::AnimationSampleNode& node, const std::string& prefix, std::vector<std::string>& warnings ) const;
+	void CollectNetworkProblems( uint32_t networkIndex, std::vector<uint32_t>& stack, Problems& problems ) const;
+	void ValidateNode( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
+	void ValidateAnimationSample( uint32_t networkIndex, const can::AnimationSampleNode& node, const std::string& prefix, std::vector<std::string>& warnings ) const;
+	void ValidateNetworkReference( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
 
 	AnimationAssetLoader* m_loader = nullptr;
 	/** Expires when the network is destroyed, so that late loader callbacks are ignored. */
 	std::shared_ptr<bool> m_aliveToken;
 	/** Identifies the current Load call, so that callbacks for a previously loaded file are ignored. */
 	uint32_t m_loadId = 0;
+	/** Nonzero while assets are requested, so that callbacks invoked during the requests don't compile the network
+	* before all requests are made. */
+	uint32_t m_requestDepth = 0;
 	std::vector<uint8_t> m_file;
 	const can::NetworkData* m_data = nullptr;
-	std::vector<AssetEntry> m_assets;
+	/** The networks of the loaded file (the root network first) followed by the networks of the referenced files. */
+	std::vector<detail::LoadedNetwork> m_networks;
+	/** The loaded file followed by the referenced CAN files, each path once. */
+	std::vector<detail::LoadedNetworkFile> m_files;
 	/** Evaluation data shared by all instances; created when the network becomes ready. */
 	std::unique_ptr<detail::CompiledNetwork> m_compiled;
 	/** Problems found while preparing the network for evaluation. */

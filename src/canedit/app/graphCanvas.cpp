@@ -168,9 +168,20 @@ bool IsCompatible( cmf::AnimationNodeType type, cmf::AnimationSocketType socketT
 	return false;
 }
 
+// True for unconnected NetworkReference inputs that use the default value of their parameter instead of their constant
+bool UsesReferencedDefault( const cmf::AnimationGraphBuilder& graph, cmf::AnimationSocketRef input )
+{
+	const auto* reference = graph.GetSettings<cmf::AnimationNetworkReferenceSettings>( input.node );
+	return reference != nullptr && input.socket < reference->inputs.size() && !reference->inputs[input.socket].overridden;
+}
+
 std::string FormatInputLabel( const cmf::AnimationGraphBuilder& graph, cmf::AnimationSocketRef input )
 {
 	auto label = graph.GetInputName( input );
+	if( graph.GetInputType( input ) == cmf::AnimationSocketType::Float && !graph.GetConnection( input ) && UsesReferencedDefault( graph, input ) )
+	{
+		return label + " = default";
+	}
 	if( graph.GetInputType( input ) == cmf::AnimationSocketType::Float && !graph.GetConnection( input ) )
 	{
 		const float constant = graph.GetNode( input.node )->inputConstants[input.socket];

@@ -49,7 +49,48 @@ detail::NodeShape GetShape( const AnimationNode& node )
 	{
 		shape.expressionInputCount = static_cast<uint32_t>( settings->inputNames.size() );
 	}
+	else if( const auto* settings = std::get_if<AnimationNetworkReferenceSettings>( &node.settings ) )
+	{
+		shape.referenceInputCount = static_cast<uint32_t>( settings->inputs.size() );
+	}
 	return shape;
+}
+
+// True if the file starts with the CAN file signature
+bool IsCanFile( const std::vector<uint8_t>& file )
+{
+	uint32_t signature = 0;
+	if( file.size() < sizeof( signature ) )
+	{
+		return false;
+	}
+	std::memcpy( &signature, file.data(), sizeof( signature ) );
+	return signature == can::FILE_SIGNATURE;
+}
+
+// Returns the paths of the external CAN files referenced by the networks of a file
+std::vector<std::string> GetNetworkDependencies( const can::Networks& networks )
+{
+	std::vector<std::string> paths;
+	for( const auto& network : networks.networks )
+	{
+		for( const auto& graph : network.graphs )
+		{
+			for( const auto& reference : graph.networkReferenceNodes )
+			{
+				if( reference.assetIndex != can::NO_INDEX )
+				{
+					paths.push_back( ToStdString( network.assets[reference.assetIndex].path ) );
+				}
+			}
+		}
+	}
+	return paths;
+}
+
+bool HasParameter( const can::NetworkData& data, std::string_view name )
+{
+	return std::any_of( data.parameters.begin(), data.parameters.end(), [name]( const can::Parameter& parameter ) { return ToStdStringView( parameter.name ) == name; } );
 }
 
 void ValidateRandomWeights( const AnimationRandomSwitchSettings& settings, const std::string& prefix, std::vector<std::string>& errors )
@@ -92,6 +133,8 @@ AnimationNodeSettings CreateSettings( AnimationNodeType type )
 		return AnimationExpressionSettings{};
 	case AnimationNodeType::StateMachine:
 		return AnimationStateMachineSettings{};
+	case AnimationNodeType::NetworkReference:
+		return AnimationNetworkReferenceSettings{};
 	case AnimationNodeType::RestPose:
 	case AnimationNodeType::Blend:
 	case AnimationNodeType::AdditiveBlend:
@@ -106,6 +149,13 @@ const std::string* GetSampleAssetPath( const AnimationNode& node )
 {
 	const auto* settings = std::get_if<AnimationSampleSettings>( &node.settings );
 	return settings && !settings->assetPath.empty() ? &settings->assetPath : nullptr;
+}
+
+// Returns the network path of a NetworkReference node, or nullptr for other nodes
+const std::string* GetNetworkPath( const AnimationNode& node )
+{
+	const auto* settings = std::get_if<AnimationNetworkReferenceSettings>( &node.settings );
+	return settings && !settings->networkPath.empty() ? &settings->networkPath : nullptr;
 }
 
 const AnimationInterfaceSettings& GetInterface( const AnimationNode& node )
@@ -359,6 +409,10 @@ bool AnimationGraphBuilder::RemoveNode( AnimationNodeId node )
 	{
 		m_network->ReleaseAsset( *assetPath );
 	}
+	if( const auto* networkPath = GetNetworkPath( slot->node ) )
+	{
+		m_network->ReleaseNetwork( *networkPath );
+	}
 	ForEachChildGraph( *slot, []( AnimationGraphBuilder& graph ) { graph.ReleaseAssets(); } );
 
 	for( const bool input : { true, false } )
@@ -519,6 +573,8 @@ std::string AnimationGraphBuilder::GetInputName( AnimationSocketRef input ) cons
 	}
 	case detail::SocketLayout::Expression:
 		return std::get<AnimationExpressionSettings>( node.settings ).inputNames[input.socket];
+	case detail::SocketLayout::NetworkReference:
+		return std::get<AnimationNetworkReferenceSettings>( node.settings ).inputs[input.socket].name;
 	case detail::SocketLayout::Fixed:
 	case detail::SocketLayout::Switch:
 		return detail::GetInputName( GetShape( node ), input.socket );
@@ -555,6 +611,7 @@ std::string AnimationGraphBuilder::GetOutputName( AnimationSocketRef output ) co
 	case detail::SocketLayout::Fixed:
 	case detail::SocketLayout::Switch:
 	case detail::SocketLayout::Expression:
+	case detail::SocketLayout::NetworkReference:
 		return detail::GetOutputName( slot->node.type );
 	}
 	return {};
@@ -691,6 +748,151 @@ ValidationResult AnimationGraphBuilder::SetAnimation( AnimationNodeId node, std:
 	settings.animationName = animationName;
 	MarkModified();
 	return Ok();
+}
+
+ValidationResult AnimationGraphBuilder::SetNetworkReference( AnimationNodeId node, std::string_view networkPath )
+{
+	ValidationResult result;
+	auto* slot = FindSlot( node, AnimationNodeType::NetworkReference, result );
+	if( !slot )
+	{
+		return result;
+	}
+	auto& settings = std::get<AnimationNetworkReferenceSettings>( slot->node.settings );
+	if( settings.networkPath != networkPath )
+	{
+		// Acquire first so that a network shared with the old path isn't released and requested again
+		std::string newPath( networkPath );
+		if( !newPath.empty() )
+		{
+			m_network->AcquireNetwork( newPath );
+		}
+		if( !settings.networkPath.empty() )
+		{
+			m_network->ReleaseNetwork( settings.networkPath );
+		}
+		settings.networkPath = std::move( newPath );
+	}
+	MarkModified();
+	return Ok();
+}
+
+ValidationResult AnimationGraphBuilder::SetReferenceInputs( AnimationNodeId node, std::vector<AnimationReferenceInput> inputs )
+{
+	ValidationResult result;
+	auto* slot = FindSlot( node, AnimationNodeType::NetworkReference, result );
+	if( !slot )
+	{
+		return result;
+	}
+	std::set<std::string_view> uniqueNames;
+	for( const auto& input : inputs )
+	{
+		if( input.name.empty() || !uniqueNames.insert( input.name ).second )
+		{
+			return Error( "Reference input names must be unique and not empty" );
+		}
+	}
+	auto& settings = std::get<AnimationNetworkReferenceSettings>( slot->node.settings );
+	const auto* network = m_network->GetReferencedNetwork( settings.networkPath );
+	// Inputs keep their edges and constants by name
+	std::vector<uint32_t> newSockets( settings.inputs.size(), can::NO_INDEX );
+	std::vector<float> constants( inputs.size(), 0.f );
+	for( uint32_t i = 0; i < inputs.size(); ++i )
+	{
+		const auto old = std::find_if( settings.inputs.begin(), settings.inputs.end(), [&inputs, i]( const AnimationReferenceInput& input ) { return input.name == inputs[i].name; } );
+		if( old != settings.inputs.end() )
+		{
+			const auto oldSocket = static_cast<uint32_t>( old - settings.inputs.begin() );
+			newSockets[oldSocket] = i;
+			constants[i] = slot->node.inputConstants[oldSocket];
+		}
+		else if( network != nullptr )
+		{
+			const auto& parameters = network->parameters;
+			const auto* parameter = std::find_if( parameters.begin(), parameters.end(), [&inputs, i]( const can::Parameter& candidate ) { return ToStdStringView( candidate.name ) == inputs[i].name; } );
+			constants[i] = parameter != parameters.end() ? parameter->defaultValue : 0.f;
+		}
+	}
+	RemoveEdgesIf( [node, &newSockets]( const AnimationEdge& edge ) { return edge.to.node == node && newSockets[edge.to.socket] == can::NO_INDEX; } );
+	for( auto& edge : m_edges )
+	{
+		if( edge.to.node == node )
+		{
+			edge.to.socket = newSockets[edge.to.socket];
+		}
+	}
+	settings.inputs = std::move( inputs );
+	slot->node.inputConstants = std::move( constants );
+	MarkModified();
+	return Ok();
+}
+
+ValidationResult AnimationGraphBuilder::RefreshReferenceInputs( AnimationNodeId node )
+{
+	ValidationResult result;
+	auto* slot = FindSlot( node, AnimationNodeType::NetworkReference, result );
+	if( !slot )
+	{
+		return result;
+	}
+	const auto& settings = std::get<AnimationNetworkReferenceSettings>( slot->node.settings );
+	const auto* network = m_network->GetReferencedNetwork( settings.networkPath );
+	if( network == nullptr )
+	{
+		return Error( "The referenced network is not loaded" );
+	}
+	std::vector<AnimationReferenceInput> inputs;
+	for( const auto& parameter : network->parameters )
+	{
+		AnimationReferenceInput input;
+		input.name = ToStdString( parameter.name );
+		const auto old = std::find_if( settings.inputs.begin(), settings.inputs.end(), [&input]( const AnimationReferenceInput& candidate ) { return candidate.name == input.name; } );
+		input.overridden = old != settings.inputs.end() && old->overridden;
+		inputs.push_back( std::move( input ) );
+	}
+	return SetReferenceInputs( node, std::move( inputs ) );
+}
+
+ValidationResult AnimationGraphBuilder::SetReferenceInputOverridden( AnimationSocketRef input, bool overridden )
+{
+	ValidationResult result;
+	auto* slot = FindSlot( input.node, AnimationNodeType::NetworkReference, result );
+	if( !slot )
+	{
+		return result;
+	}
+	auto& settings = std::get<AnimationNetworkReferenceSettings>( slot->node.settings );
+	if( input.socket >= settings.inputs.size() )
+	{
+		return Error( "Input socket " + std::to_string( input.socket ) + " doesn't exist" );
+	}
+	settings.inputs[input.socket].overridden = overridden;
+	MarkModified();
+	return Ok();
+}
+
+bool AnimationGraphBuilder::AreReferenceInputsOutOfDate( AnimationNodeId node ) const
+{
+	const auto* settings = GetSettings<AnimationNetworkReferenceSettings>( node );
+	const auto* network = settings ? m_network->GetReferencedNetwork( settings->networkPath ) : nullptr;
+	if( network == nullptr )
+	{
+		return false;
+	}
+	const auto& parameters = network->parameters;
+	if( parameters.size() != settings->inputs.size() )
+	{
+		return true;
+	}
+	for( size_t i = 0; i < parameters.size(); ++i )
+	{
+		if( ToStdStringView( parameters[i].name ) != settings->inputs[i].name )
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 ValidationResult AnimationGraphBuilder::SetPoseInputCount( AnimationNodeId node, uint32_t count )
@@ -1118,6 +1320,10 @@ void AnimationGraphBuilder::ReleaseAssets()
 			{
 				m_network->ReleaseAsset( *assetPath );
 			}
+			if( const auto* networkPath = GetNetworkPath( node ) )
+			{
+				m_network->ReleaseNetwork( *networkPath );
+			}
 		}
 	} );
 }
@@ -1146,6 +1352,13 @@ AnimationNetworkBuilder::~AnimationNetworkBuilder()
 		if( !entry.embedded )
 		{
 			m_loader->Release( path );
+		}
+	}
+	for( const auto& [path, entry] : m_networks )
+	{
+		if( entry.requested )
+		{
+			m_loader->ReleaseNetwork( path );
 		}
 	}
 }
@@ -1191,6 +1404,10 @@ ValidationResult AnimationNetworkBuilder::EmbedAsset( std::string_view assetPath
 	{
 		return Error( "Asset path must not be empty" );
 	}
+	if( IsCanFile( cmfFile ) )
+	{
+		return EmbedNetwork( std::string( assetPath ), std::move( cmfFile ) );
+	}
 	ValidationOptions options;
 	options.validateCrc = true;
 	options.validateHeader = true;
@@ -1226,6 +1443,63 @@ ValidationResult AnimationNetworkBuilder::EmbedAsset( std::string_view assetPath
 		entry.state = AssetState::Loaded;
 		entry.data = m_embeddedAssets[path].data;
 	}
+	auto network = m_networks.find( path );
+	if( network != m_networks.end() )
+	{
+		// The path is referenced as a network too; the embedded CMF file replaces the loaded one
+		if( network->second.requested )
+		{
+			m_loader->ReleaseNetwork( path );
+			network->second.requested = false;
+		}
+		LoadNetwork( path, network->second );
+		UpdateReferencedNetworks();
+	}
+	MarkModified();
+	return Ok();
+}
+
+ValidationResult AnimationNetworkBuilder::EmbedNetwork( const std::string& assetPath, std::vector<uint8_t> file )
+{
+	auto result = detail::ValidateCanFile( file.data(), file.size() );
+	if( !result )
+	{
+		return Error( "Invalid CAN file: " + result.error );
+	}
+	EmbeddedAsset asset;
+	asset.loaded = file;
+	asset.file = std::move( file );
+	// The serializer copies the embedded networks, which needs pointers instead of offsets
+	auto& networks = const_cast<can::Networks&>( detail::GetNetworks( asset.loaded.data() ) ); // NOLINT(cppcoreguidelines-pro-type-const-cast): the copy is owned by the builder and converted in place
+	OffsetsToPointers( networks );
+	asset.networks = &networks;
+	m_embeddedAssets[assetPath] = std::move( asset );
+
+	auto it = m_assets.find( assetPath );
+	if( it != m_assets.end() )
+	{
+		// The path is referenced as a CMF file too, which it isn't anymore
+		auto& entry = it->second;
+		if( !entry.embedded )
+		{
+			m_loader->Release( assetPath );
+			entry.embedded = true;
+		}
+		entry.requestId = m_nextRequestId++;
+		entry.state = AssetState::Failed;
+		entry.data = nullptr;
+	}
+	auto network = m_networks.find( assetPath );
+	if( network != m_networks.end() )
+	{
+		if( network->second.requested )
+		{
+			m_loader->ReleaseNetwork( assetPath );
+			network->second.requested = false;
+		}
+		LoadNetwork( assetPath, network->second );
+	}
+	UpdateReferencedNetworks();
 	MarkModified();
 	return Ok();
 }
@@ -1238,6 +1512,7 @@ bool AnimationNetworkBuilder::RemoveEmbeddedAsset( std::string_view assetPath )
 		return false;
 	}
 	const std::string path( assetPath );
+	m_embeddedAssets.erase( path );
 	auto it = m_assets.find( path );
 	if( it != m_assets.end() )
 	{
@@ -1245,7 +1520,12 @@ bool AnimationNetworkBuilder::RemoveEmbeddedAsset( std::string_view assetPath )
 		it->second.data = nullptr;
 		RequestFromLoader( path, it->second );
 	}
-	m_embeddedAssets.erase( path );
+	auto network = m_networks.find( path );
+	if( network != m_networks.end() )
+	{
+		LoadNetwork( path, network->second );
+		UpdateReferencedNetworks();
+	}
 	MarkModified();
 	return true;
 }
@@ -1265,6 +1545,20 @@ const std::vector<uint8_t>* AnimationNetworkBuilder::GetEmbeddedAsset( std::stri
 {
 	auto it = m_embeddedAssets.find( assetPath );
 	return it == m_embeddedAssets.end() ? nullptr : &it->second.file;
+}
+
+void AnimationNetworkBuilder::SetOwnPath( std::string_view assetPath )
+{
+	if( m_ownPath != assetPath )
+	{
+		m_ownPath = assetPath;
+		MarkModified();
+	}
+}
+
+const std::string& AnimationNetworkBuilder::GetOwnPath() const
+{
+	return m_ownPath;
 }
 
 uint32_t AnimationNetworkBuilder::AddParameter( const AnimationParameter& parameter )
@@ -1381,7 +1675,8 @@ const AnimationGraphBuilder& AnimationNetworkBuilder::GetRootGraph() const
 
 bool AnimationNetworkBuilder::HasPendingAssets() const
 {
-	return std::any_of( m_assets.begin(), m_assets.end(), []( const auto& asset ) { return asset.second.state == AssetState::Pending; } );
+	const auto pending = []( const auto& asset ) { return asset.second.state == AssetState::Pending; };
+	return std::any_of( m_assets.begin(), m_assets.end(), pending ) || std::any_of( m_networks.begin(), m_networks.end(), pending );
 }
 
 std::vector<std::string> AnimationNetworkBuilder::GetErrors() const
@@ -1475,6 +1770,22 @@ const cmf::Data* AnimationNetworkBuilder::GetAssetData( std::string_view assetPa
 	return it->second.data;
 }
 
+const can::NetworkData* AnimationNetworkBuilder::GetReferencedNetwork( std::string_view networkPath ) const
+{
+	auto it = m_networks.find( networkPath );
+	if( it == m_networks.end() || it->second.state != AssetState::Loaded )
+	{
+		return nullptr;
+	}
+	return it->second.networks->networks.data();
+}
+
+std::string AnimationNetworkBuilder::GetReferencedNetworkError( std::string_view networkPath ) const
+{
+	auto it = m_networks.find( networkPath );
+	return it == m_networks.end() ? std::string() : it->second.error;
+}
+
 uint64_t AnimationNetworkBuilder::GetGeneration() const
 {
 	return m_generation;
@@ -1494,11 +1805,206 @@ void AnimationNetworkBuilder::AcquireAsset( const std::string& assetPath )
 	if( embedded != m_embeddedAssets.end() )
 	{
 		entry.embedded = true;
-		entry.state = AssetState::Loaded;
+		// An embedded CAN file is not a CMF file
+		entry.state = embedded->second.data ? AssetState::Loaded : AssetState::Failed;
 		entry.data = embedded->second.data;
 		return;
 	}
 	RequestFromLoader( assetPath, entry );
+}
+
+void AnimationNetworkBuilder::AcquireNetwork( const std::string& networkPath )
+{
+	auto [it, added] = m_networks.try_emplace( networkPath );
+	// The reference is counted before loading, so that a callback invoked during the request keeps the entry
+	++it->second.referenceCount;
+	if( added )
+	{
+		LoadNetwork( networkPath, it->second );
+	}
+	UpdateReferencedNetworks();
+}
+
+void AnimationNetworkBuilder::ReleaseNetwork( const std::string& networkPath )
+{
+	auto it = m_networks.find( networkPath );
+	if( it == m_networks.end() || it->second.referenceCount == 0 )
+	{
+		return;
+	}
+	--it->second.referenceCount;
+	UpdateReferencedNetworks();
+}
+
+void AnimationNetworkBuilder::LoadNetwork( const std::string& networkPath, NetworkEntry& entry )
+{
+	entry.error.clear();
+	entry.networks = nullptr;
+	entry.requestId = m_nextRequestId++;
+	auto embedded = m_embeddedAssets.find( networkPath );
+	if( embedded != m_embeddedAssets.end() )
+	{
+		entry.embedded = true;
+		entry.networks = embedded->second.networks;
+		entry.state = entry.networks ? AssetState::Loaded : AssetState::Failed;
+		if( !entry.networks )
+		{
+			entry.error = "the embedded file is not a CAN file";
+		}
+		return;
+	}
+	entry.embedded = false;
+	entry.state = AssetState::Pending;
+	entry.requested = true;
+	std::weak_ptr<bool> alive = m_aliveToken;
+	const auto requestId = entry.requestId;
+	// The callback may run before RequestLoadNetwork returns, so the entry must be fully set up at this point
+	m_loader->RequestLoadNetwork( networkPath, [this, alive = std::move( alive ), requestId]( const uint8_t* data, size_t size ) {
+		if( !alive.expired() )
+		{
+			OnNetworkLoaded( requestId, data, size );
+		}
+	} );
+}
+
+void AnimationNetworkBuilder::OnNetworkLoaded( uint32_t requestId, const uint8_t* data, size_t size )
+{
+	auto it = std::find_if( m_networks.begin(), m_networks.end(), [requestId]( const auto& network ) { return network.second.requestId == requestId; } );
+	if( it == m_networks.end() || it->second.embedded )
+	{
+		// The request was released or superseded
+		return;
+	}
+	auto& entry = it->second;
+	if( data == nullptr )
+	{
+		entry.state = AssetState::Failed;
+	}
+	else if( auto result = detail::ValidateCanFile( data, size ); !result )
+	{
+		entry.state = AssetState::Failed;
+		entry.error = result.error;
+	}
+	else
+	{
+		entry.state = AssetState::Loaded;
+		entry.networks = &detail::GetNetworks( data );
+	}
+	UpdateReferencedNetworks();
+	MarkModified();
+}
+
+void AnimationNetworkBuilder::UpdateReferencedNetworks()
+{
+	if( m_updatingNetworks )
+	{
+		return;
+	}
+	m_updatingNetworks = true;
+	// The needed files are the ones referenced by nodes and, recursively, by the networks of loaded needed files.
+	// Loading a new file may complete immediately and add dependencies, so the search repeats until nothing is added.
+	std::set<std::string, std::less<>> needed;
+	bool added = true;
+	while( added )
+	{
+		added = false;
+		needed.clear();
+		std::vector<std::string> stack;
+		for( const auto& [path, entry] : m_networks )
+		{
+			if( entry.referenceCount > 0 )
+			{
+				stack.push_back( path );
+			}
+		}
+		while( !stack.empty() )
+		{
+			auto path = std::move( stack.back() );
+			stack.pop_back();
+			if( !needed.insert( path ).second )
+			{
+				continue;
+			}
+			auto it = m_networks.find( path );
+			if( it == m_networks.end() )
+			{
+				auto& entry = m_networks[path];
+				LoadNetwork( path, entry );
+				added = true;
+				continue;
+			}
+			if( it->second.state == AssetState::Loaded )
+			{
+				auto dependencies = GetNetworkDependencies( *it->second.networks );
+				stack.insert( stack.end(), dependencies.begin(), dependencies.end() );
+			}
+		}
+	}
+	for( auto it = m_networks.begin(); it != m_networks.end(); )
+	{
+		if( needed.count( it->first ) != 0 )
+		{
+			++it;
+			continue;
+		}
+		if( it->second.requested )
+		{
+			m_loader->ReleaseNetwork( it->first );
+		}
+		it = m_networks.erase( it );
+	}
+	m_updatingNetworks = false;
+}
+
+std::vector<std::string> AnimationNetworkBuilder::FindReferenceCycle( const std::string& networkPath ) const
+{
+	// Depth-first search through the loaded files; the chain is the path from networkPath to the current file
+	struct Frame
+	{
+		std::string path;
+		std::vector<std::string> dependencies;
+		size_t next = 0;
+	};
+	const auto getDependencies = [this]( const std::string& path ) {
+		auto it = m_networks.find( path );
+		return it != m_networks.end() && it->second.state == AssetState::Loaded ? GetNetworkDependencies( *it->second.networks ) : std::vector<std::string>();
+	};
+	if( networkPath == m_ownPath )
+	{
+		return { m_ownPath, networkPath };
+	}
+	std::set<std::string> done;
+	std::vector<Frame> stack;
+	stack.push_back( { networkPath, getDependencies( networkPath ), 0 } );
+	while( !stack.empty() )
+	{
+		auto& frame = stack.back();
+		if( frame.next == frame.dependencies.size() )
+		{
+			done.insert( frame.path );
+			stack.pop_back();
+			continue;
+		}
+		const auto dependency = frame.dependencies[frame.next++];
+		const auto onStack = std::any_of( stack.begin(), stack.end(), [&dependency]( const Frame& other ) { return other.path == dependency; } );
+		if( onStack || dependency == m_ownPath )
+		{
+			std::vector<std::string> chain;
+			chain.reserve( stack.size() + 1 );
+			for( const auto& other : stack )
+			{
+				chain.push_back( other.path );
+			}
+			chain.push_back( dependency );
+			return chain;
+		}
+		if( done.count( dependency ) == 0 )
+		{
+			auto dependencies = getDependencies( dependency );
+			stack.push_back( { dependency, std::move( dependencies ), 0 } );
+		}
+	}
+	return {};
 }
 
 void AnimationNetworkBuilder::ReleaseAsset( const std::string& assetPath )
@@ -1605,6 +2111,63 @@ void AnimationNetworkBuilder::ValidateNode( const AnimationGraphBuilder& graph, 
 	{
 		ValidateStateMachine( graph, id, *stateMachine, prefix, errors );
 	}
+	else if( const auto* reference = std::get_if<AnimationNetworkReferenceSettings>( &node.settings ) )
+	{
+		ValidateNetworkReference( graph, id, *reference, prefix, errors, warnings );
+	}
+}
+
+void AnimationNetworkBuilder::ValidateNetworkReference( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationNetworkReferenceSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
+{
+	const auto& path = settings.networkPath;
+	if( path.empty() )
+	{
+		warnings.push_back( prefix + "no network is set" );
+		return;
+	}
+	const auto& entry = m_networks.find( path )->second;
+	if( entry.state == AssetState::Failed )
+	{
+		warnings.push_back( prefix + "failed to load network '" + path + "'" + ( entry.error.empty() ? std::string() : ": " + entry.error ) );
+		return;
+	}
+	if( entry.state != AssetState::Loaded )
+	{
+		return;
+	}
+	const auto cycle = FindReferenceCycle( path );
+	if( !cycle.empty() )
+	{
+		std::string chain;
+		for( const auto& step : cycle )
+		{
+			chain += ( chain.empty() ? "'" : " -> '" ) + step + "'";
+		}
+		errors.push_back( prefix + "network references form a cycle: " + chain );
+	}
+	const auto& network = entry.networks->networks[0];
+	// An embedded skeleton is only known by name
+	const auto targetPath = network.skeletonAsset == can::NO_INDEX ? std::string_view() : ToStdStringView( network.assets[network.skeletonAsset].path );
+	const bool sameSkeleton = ToStdStringView( network.skeletonName ) == m_skeletonName && ( targetPath.empty() || m_skeletonPath.empty() || targetPath == m_skeletonPath );
+	if( !sameSkeleton )
+	{
+		warnings.push_back( prefix + "network '" + path + "' uses a different skeleton" );
+	}
+	for( uint32_t socket = 0; socket < settings.inputs.size(); ++socket )
+	{
+		const auto& input = settings.inputs[socket];
+		const bool used = input.overridden || graph.GetConnection( { id, socket } ).has_value();
+		if( used && !HasParameter( network, input.name ) )
+		{
+			auto warning = prefix;
+			warning.append( "input '" ).append( input.name ).append( "' doesn't match a parameter of network '" ).append( path ).append( "' and is ignored" );
+			warnings.push_back( std::move( warning ) );
+		}
+	}
+	if( graph.AreReferenceInputsOutOfDate( id ) )
+	{
+		warnings.push_back( prefix + "the inputs don't match the parameters of network '" + path + "'" );
+	}
 }
 
 void AnimationNetworkBuilder::ValidateStateMachine( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationStateMachineSettings& settings, const std::string& prefix, std::vector<std::string>& errors ) const
@@ -1666,7 +2229,7 @@ void AnimationNetworkBuilder::ValidateAnimationSample( const AnimationSampleSett
 		return;
 	}
 	const auto& entry = m_assets.find( settings.assetPath )->second;
-	if( entry.state == AssetState::Failed )
+	if( entry.state == AssetState::Failed || ( entry.state == AssetState::Loaded && entry.data == nullptr ) )
 	{
 		warnings.push_back( prefix + "failed to load animation asset '" + settings.assetPath + "'" );
 	}
@@ -1809,6 +2372,12 @@ private:
 	/** Index in m_animations of each stored animation, keyed by the animation in its embedded asset. */
 	std::map<const cmf::Animation*, uint32_t> m_animationIndices;
 	std::vector<can::Graph> m_graphs;
+	/** Embedded networks; m_networks[i] is stored at index i + 1 of Networks::networks. */
+	std::vector<can::NetworkData> m_networks;
+	/** Index in Networks::networks of the root network of each embedded CAN file. */
+	std::map<std::string, uint32_t, std::less<>> m_networkIndices;
+	/** Embedded CAN files being copied, to detect reference cycles. */
+	std::set<std::string, std::less<>> m_copyingNetworks;
 	/** First problem found while writing. */
 	std::string m_error;
 
@@ -1856,7 +2425,7 @@ private:
 			m_data.skeletonAsset = GetAssetIndex( path );
 			return;
 		}
-		const auto* skeleton = detail::FindSkeleton( *embedded->second.data, name );
+		const auto* skeleton = embedded->second.data ? detail::FindSkeleton( *embedded->second.data, name ) : nullptr;
 		if( skeleton == nullptr )
 		{
 			SetMissingError( "skeleton", path, name );
@@ -1868,7 +2437,7 @@ private:
 	// Returns the index in m_animations of an animation of an embedded asset, adding it on first use
 	uint32_t GetEmbeddedAnimationIndex( const std::string& path, const EmbeddedAsset& asset, const std::string& name )
 	{
-		const auto* animation = detail::FindAnimation( *asset.data, name );
+		const auto* animation = asset.data ? detail::FindAnimation( *asset.data, name ) : nullptr;
 		if( animation == nullptr )
 		{
 			SetMissingError( "animation", path, name );
@@ -2079,6 +2648,113 @@ private:
 		return AddNodeData( graph.expressionNodes, data );
 	}
 
+	uint32_t WriteSettings( const AnimationNetworkReferenceSettings& settings, can::Graph& graph )
+	{
+		can::NetworkReferenceNode data;
+		data.inputs = m_allocator.AllocateSpan<can::ReferenceInput>( settings.inputs.size() );
+		for( size_t i = 0; i < settings.inputs.size(); ++i )
+		{
+			data.inputs[i].name = m_allocator.AllocateString( settings.inputs[i].name );
+			data.inputs[i].flags = settings.inputs[i].overridden ? can::REFERENCE_INPUT_OVERRIDDEN : 0;
+		}
+		if( IsEmbeddedNetwork( settings.networkPath ) )
+		{
+			data.embeddedNetwork = GetEmbeddedNetworkIndex( settings.networkPath );
+		}
+		else
+		{
+			data.assetIndex = GetAssetIndex( settings.networkPath );
+		}
+		return AddNodeData( graph.networkReferenceNodes, data );
+	}
+
+	[[nodiscard]] bool IsEmbeddedNetwork( std::string_view path ) const
+	{
+		const auto embedded = m_builder->m_embeddedAssets.find( path );
+		return embedded != m_builder->m_embeddedAssets.end() && embedded->second.networks != nullptr;
+	}
+
+	// Returns the index in Networks::networks of the root network of an embedded CAN file, copying its networks on
+	// first use. Files with the same contents are stored once.
+	uint32_t GetEmbeddedNetworkIndex( const std::string& path ) // NOLINT(misc-no-recursion): embedded files that are being copied end the recursion
+	{
+		if( m_copyingNetworks.count( path ) != 0 )
+		{
+			if( m_error.empty() )
+			{
+				m_error = "Embedded network references form a cycle through '" + path + "'";
+			}
+			return can::NO_INDEX;
+		}
+		const auto existing = m_networkIndices.find( path );
+		if( existing != m_networkIndices.end() )
+		{
+			return existing->second;
+		}
+		const auto& asset = m_builder->m_embeddedAssets.find( path )->second;
+		for( const auto& [otherPath, index] : m_networkIndices )
+		{
+			if( m_builder->m_embeddedAssets.find( otherPath )->second.file == asset.file )
+			{
+				m_networkIndices.emplace( path, index );
+				return index;
+			}
+		}
+		const auto& networks = asset.networks->networks;
+		const auto base = static_cast<uint32_t>( m_networks.size() + 1 );
+		m_networks.resize( m_networks.size() + networks.size() );
+		m_networkIndices.emplace( path, base );
+		m_copyingNetworks.insert( path );
+		for( uint32_t i = 0; i < networks.size(); ++i )
+		{
+			// Copying may embed further files, which appends to m_networks
+			auto copy = CopyEmbeddedNetwork( networks[i], base );
+			m_networks[base - 1 + i] = copy;
+		}
+		m_copyingNetworks.erase( path );
+		return base;
+	}
+
+	// Copies a network of an embedded CAN file whose first network is stored at index base. References to the other
+	// networks of the file are shifted by base, and references to embedded CAN files become embedded references.
+	can::NetworkData CopyEmbeddedNetwork( const can::NetworkData& source, uint32_t base ) // NOLINT(misc-no-recursion): see GetEmbeddedNetworkIndex
+	{
+		auto result = source;
+		// Embedded networks are played with the skeleton of the root network; skeletonName is kept for diagnostics
+		result.skeleton = {};
+		std::vector<can::Graph> graphs( source.graphs.begin(), source.graphs.end() );
+		for( auto& graph : graphs )
+		{
+			if( graph.networkReferenceNodes.empty() )
+			{
+				continue;
+			}
+			std::vector<can::NetworkReferenceNode> references( graph.networkReferenceNodes.begin(), graph.networkReferenceNodes.end() );
+			for( auto& reference : references )
+			{
+				if( reference.embeddedNetwork != can::NO_INDEX )
+				{
+					reference.embeddedNetwork += base;
+					continue;
+				}
+				if( reference.assetIndex == can::NO_INDEX )
+				{
+					continue;
+				}
+				const auto path = ToStdString( source.assets[reference.assetIndex].path );
+				if( IsEmbeddedNetwork( path ) )
+				{
+					// The asset entry stays in the table unused; networks only load the assets their nodes use
+					reference.embeddedNetwork = GetEmbeddedNetworkIndex( path );
+					reference.assetIndex = can::NO_INDEX;
+				}
+			}
+			Modify( graph.networkReferenceNodes, m_allocator ) = references;
+		}
+		Modify( result.graphs, m_allocator ) = graphs;
+		return result;
+	}
+
 	// StateMachine data needs the indices of the state graphs, so WriteGraph adds it (see WriteStateMachine)
 	static uint32_t WriteSettings( const AnimationStateMachineSettings& /*settings*/, can::Graph& /*graph*/ )
 	{
@@ -2133,8 +2809,12 @@ private:
 
 	std::vector<uint8_t> WriteFile()
 	{
-		auto network = Flatten( m_data );
-		PointersToOffsets( *reinterpret_cast<can::NetworkData*>( network.data.get() ) ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): Flatten returns the flattened root structure
+		std::vector<can::NetworkData> allNetworks = { m_data };
+		allNetworks.insert( allNetworks.end(), m_networks.begin(), m_networks.end() );
+		can::Networks networks;
+		Modify( networks.networks, m_allocator ) = allNetworks;
+		auto network = Flatten( networks );
+		PointersToOffsets( *reinterpret_cast<can::Networks*>( network.data.get() ) ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): Flatten returns the flattened root structure
 
 		FlattenedBuffer metadata;
 		if( !m_builder->m_metadata.empty() )
@@ -2203,7 +2883,10 @@ void AnimationNetworkBuilder::Clear()
 	m_rootGraph = std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *this, nullptr, {}, false ) ); // NOLINT(modernize-make-unique): the constructor is private
 	m_parameters.clear();
 	m_metadata.clear();
+	// The networks referenced by the nodes were released with the nodes; the embedded ones go now
 	m_embeddedAssets.clear();
+	UpdateReferencedNetworks();
+	m_ownPath.clear();
 	MarkModified();
 }
 

@@ -239,6 +239,8 @@ private:
 	/** Embeds an asset from the contents read before or from its file; records an error on failure. */
 	bool LoadEmbeddedAsset( const std::string& reference );
 	void PlaceAllUnpositionedNodes();
+	/** Tells the network the reference of the export path, so that references back to it are reported as cycles. */
+	void UpdateOwnPath();
 
 	cmf::AnimationAssetLoader* m_loader;
 	const PathResolver* m_resolver;

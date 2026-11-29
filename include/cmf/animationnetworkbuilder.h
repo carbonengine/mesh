@@ -165,6 +165,30 @@ struct AnimationExpressionSettings
 	std::vector<std::string> inputNames;
 };
 
+/** @brief A Float input of a NetworkReference node, feeding a control parameter of the referenced network. */
+struct AnimationReferenceInput
+{
+	/** Name of the parameter in the referenced network. */
+	std::string name;
+	/** When the input is not connected, use its constant instead of the default value of the parameter. */
+	bool overridden = false;
+
+	bool operator==( const AnimationReferenceInput& other ) const
+	{
+		return name == other.name && overridden == other.overridden;
+	}
+};
+
+/** @brief Settings of NetworkReference nodes. */
+struct AnimationNetworkReferenceSettings
+{
+	/** Asset path of the CAN file with the referenced network, resolved by the network's asset loader or the
+	* embedded assets. */
+	std::string networkPath;
+	/** One Float input per parameter of the referenced network, in input socket order. */
+	std::vector<AnimationReferenceInput> inputs;
+};
+
 /** @brief Kind of condition that activates a state machine transition. */
 using AnimationTransitionCondition = can::TransitionCondition;
 
@@ -204,7 +228,7 @@ struct AnimationStateMachineSettings
 /** @brief Type specific node settings. Node types without settings (RestPose, Blend, AdditiveBlend, Subgraph) hold
 * std::monostate; the graph of a Subgraph node is accessed with AnimationGraphBuilder::GetSubgraph and the state graphs
 * of a StateMachine node with AnimationGraphBuilder::GetStateGraph. */
-using AnimationNodeSettings = std::variant<std::monostate, AnimationInterfaceSettings, AnimationParameterSettings, AnimationSampleSettings, AnimationSwitchSettings, AnimationRandomSwitchSettings, AnimationNamedBoneWeightsSettings, AnimationBoneWeightsSettings, AnimationExpressionSettings, AnimationStateMachineSettings>;
+using AnimationNodeSettings = std::variant<std::monostate, AnimationInterfaceSettings, AnimationParameterSettings, AnimationSampleSettings, AnimationSwitchSettings, AnimationRandomSwitchSettings, AnimationNamedBoneWeightsSettings, AnimationBoneWeightsSettings, AnimationExpressionSettings, AnimationStateMachineSettings, AnimationNetworkReferenceSettings>;
 
 /** @brief An animation network node. */
 struct AnimationNode
@@ -300,7 +324,7 @@ public:
 	/** @brief Returns the name of an input socket, or an empty string if it doesn't exist. */
 	[[nodiscard]] CARBON_MESH_EXPORT std::string GetInputName( AnimationSocketRef input ) const;
 	/** @brief Returns the kind of value of a Float input socket. Inputs that are not listed in AnimationNodeTypeInfo
-	* (Expression inputs, Subgraph and Output interface sockets) and missing sockets are Number. */
+	* (Expression and NetworkReference inputs, Subgraph and Output interface sockets) and missing sockets are Number. */
 	[[nodiscard]] CARBON_MESH_EXPORT AnimationValueKind GetInputValueKind( AnimationSocketRef input ) const;
 	/** @brief Returns the name of an output socket, or an empty string if it doesn't exist. */
 	[[nodiscard]] CARBON_MESH_EXPORT std::string GetOutputName( AnimationSocketRef output ) const;
@@ -331,6 +355,32 @@ public:
 	* @param animationName Name of the animation in the file; empty selects the first animation.
 	*/
 	CARBON_MESH_EXPORT ValidationResult SetAnimation( AnimationNodeId node, std::string_view assetPath, std::string_view animationName );
+
+	/** @brief Sets the network played by a NetworkReference node. The inputs of the node are left unchanged; call
+	* RefreshReferenceInputs once the network is loaded to match them to its parameters.
+	* @param networkPath Path of the CAN file, resolved by the network's asset loader or the embedded assets.
+	*/
+	CARBON_MESH_EXPORT ValidationResult SetNetworkReference( AnimationNodeId node, std::string_view networkPath );
+
+	/** @brief Sets the inputs of a NetworkReference node. Edges and constants of inputs that keep their name move with
+	* them; edges to inputs that are no longer listed are removed. New inputs get the default value of the referenced
+	* parameter as constant, if the network is loaded. Fails if the names are not unique or empty.
+	*/
+	CARBON_MESH_EXPORT ValidationResult SetReferenceInputs( AnimationNodeId node, std::vector<AnimationReferenceInput> inputs );
+
+	/** @brief Matches the inputs of a NetworkReference node to the parameters of the referenced network: one input per
+	* parameter, in parameter order (see SetReferenceInputs). Inputs keep their overridden flag by name. Fails if the
+	* network is not loaded.
+	*/
+	CARBON_MESH_EXPORT ValidationResult RefreshReferenceInputs( AnimationNodeId node );
+
+	/** @brief Sets whether an input of a NetworkReference node uses its constant instead of the default value of the
+	* referenced parameter when it is not connected. */
+	CARBON_MESH_EXPORT ValidationResult SetReferenceInputOverridden( AnimationSocketRef input, bool overridden );
+
+	/** @brief Returns true if the referenced network of a NetworkReference node is loaded and the inputs of the node
+	* don't match its parameters (see RefreshReferenceInputs). */
+	[[nodiscard]] CARBON_MESH_EXPORT bool AreReferenceInputsOutOfDate( AnimationNodeId node ) const;
 
 	/** @brief Sets the number of pose inputs of a Switch or RandomSwitch node. Edges to removed inputs are removed. */
 	CARBON_MESH_EXPORT ValidationResult SetPoseInputCount( AnimationNodeId node, uint32_t count );
@@ -487,8 +537,9 @@ struct AnimationGraphLayout
 *
 * Assets referenced by path are loaded through the AnimationAssetLoader passed to the constructor unless an
 * embedded asset with the same path exists (see EmbedAsset); they are needed to validate the network against the
-* skeleton and animations. Loading may complete asynchronously; IsReady returns true once all referenced assets are
-* loaded and the network has no errors.
+* skeleton and animations. Networks referenced by NetworkReference nodes are loaded the same way, together with the
+* networks they reference, to find their parameters and reference cycles. Loading may complete asynchronously; IsReady
+* returns true once all referenced assets are loaded and the network has no errors.
 */
 class AnimationNetworkBuilder
 {
@@ -516,21 +567,30 @@ public:
 	/** @brief Returns the skeleton if it is loaded and found, otherwise nullptr. */
 	[[nodiscard]] CARBON_MESH_EXPORT const Skeleton* GetSkeleton() const;
 
-	/** @brief Embeds a CMF file into the network. References to the path resolve to the embedded data instead of
-	* going through the asset loader. Save stores only the skeleton and the animations the network references from the
-	* file; meshes and the other skeletons and animations are left out.
+	/** @brief Embeds a CMF or CAN file into the network. References to the path resolve to the embedded data instead of
+	* going through the asset loader.
+	*
+	* For CMF files, Save stores only the skeleton and the animations the network references from the file; meshes and
+	* the other skeletons and animations are left out. For CAN files, Save stores the networks of the file. References
+	* of embedded networks to other CAN files are embedded too if those files are embedded under their path.
 	* @param assetPath Path under which the asset is referenced.
-	* @param cmfFile Contents of a CMF file. The file is validated.
+	* @param file Contents of a CMF or CAN file. The file is validated.
 	*/
-	CARBON_MESH_EXPORT ValidationResult EmbedAsset( std::string_view assetPath, std::vector<uint8_t> cmfFile );
+	CARBON_MESH_EXPORT ValidationResult EmbedAsset( std::string_view assetPath, std::vector<uint8_t> file );
 	/** @brief Removes an embedded asset; references to its path go through the asset loader afterwards.
 	* @return false if no asset is embedded under the path.
 	*/
 	CARBON_MESH_EXPORT bool RemoveEmbeddedAsset( std::string_view assetPath );
 	/** @brief Returns the paths of all embedded assets. */
 	[[nodiscard]] CARBON_MESH_EXPORT std::vector<std::string> GetEmbeddedAssetPaths() const;
-	/** @brief Returns the contents of an embedded CMF file, or nullptr. */
+	/** @brief Returns the contents of an embedded CMF or CAN file, or nullptr. */
 	[[nodiscard]] CARBON_MESH_EXPORT const std::vector<uint8_t>* GetEmbeddedAsset( std::string_view assetPath ) const;
+
+	/** @brief Sets the asset path the network is saved under, so that references to it from the networks it references
+	* are reported as cycles. Empty by default. */
+	CARBON_MESH_EXPORT void SetOwnPath( std::string_view assetPath );
+	/** @brief Returns the asset path set with SetOwnPath. */
+	[[nodiscard]] CARBON_MESH_EXPORT const std::string& GetOwnPath() const;
 
 	/** @brief Adds a control parameter.
 	* @return Index of the new parameter, or INVALID_PARAMETER if the name is empty or already used.
@@ -576,6 +636,13 @@ public:
 
 	/** @brief Returns the loaded data of a referenced asset, or nullptr if it isn't referenced, loaded or failed. */
 	[[nodiscard]] CARBON_MESH_EXPORT const cmf::Data* GetAssetData( std::string_view assetPath ) const;
+
+	/** @brief Returns the root network of a CAN file referenced by a NetworkReference node (directly or through other
+	* referenced networks), or nullptr if it isn't referenced, loaded or failed to load. */
+	[[nodiscard]] CARBON_MESH_EXPORT const can::NetworkData* GetReferencedNetwork( std::string_view networkPath ) const;
+
+	/** @brief Returns why a referenced CAN file failed to load, or an empty string. */
+	[[nodiscard]] CARBON_MESH_EXPORT std::string GetReferencedNetworkError( std::string_view networkPath ) const;
 
 	/** @brief Saves the network in the CAN format.
 	*
@@ -633,15 +700,41 @@ private:
 	{
 		/** Original file contents, returned by GetEmbeddedAsset. */
 		std::vector<uint8_t> file;
-		/** Copy of the file with offsets converted to pointers; data points into it. */
+		/** Copy of the file with offsets converted to pointers; data or networks points into it. */
 		std::vector<uint8_t> loaded;
+		/** Contents of a CMF file, or nullptr. */
 		const cmf::Data* data = nullptr;
+		/** Contents of a CAN file, or nullptr. */
+		const can::Networks* networks = nullptr;
+	};
+
+	/** A CAN file referenced by a NetworkReference node, or by a network referenced by one. */
+	struct NetworkEntry
+	{
+		AssetState state = AssetState::Pending;
+		const can::Networks* networks = nullptr;
+		/** Why loading failed, if known. */
+		std::string error;
+		/** Number of NetworkReference nodes of this network referencing the file. */
+		uint32_t referenceCount = 0;
+		uint32_t requestId = 0;
+		bool embedded = false;
+		/** The file was requested from the loader and must be released. */
+		bool requested = false;
 	};
 
 	void AcquireAsset( const std::string& assetPath );
 	void ReleaseAsset( const std::string& assetPath );
 	void RequestFromLoader( const std::string& assetPath, AssetEntry& entry );
 	void OnAssetLoaded( uint32_t requestId, const cmf::Data* data );
+	ValidationResult EmbedNetwork( const std::string& assetPath, std::vector<uint8_t> file );
+	void AcquireNetwork( const std::string& networkPath );
+	void ReleaseNetwork( const std::string& networkPath );
+	void LoadNetwork( const std::string& networkPath, NetworkEntry& entry );
+	void OnNetworkLoaded( uint32_t requestId, const uint8_t* data, size_t size );
+	void UpdateReferencedNetworks();
+	[[nodiscard]] std::vector<std::string> FindReferenceCycle( const std::string& networkPath ) const;
+	void ValidateNetworkReference( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationNetworkReferenceSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
 	void CollectProblems( std::vector<std::string>* errors, std::vector<std::string>* warnings ) const;
 	void ValidateNode( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
 	void ValidateStateMachine( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationStateMachineSettings& settings, const std::string& prefix, std::vector<std::string>& errors ) const;
@@ -655,6 +748,11 @@ private:
 	std::shared_ptr<bool> m_aliveToken;
 	std::map<std::string, AssetEntry, std::less<>> m_assets;
 	std::map<std::string, EmbeddedAsset, std::less<>> m_embeddedAssets;
+	/** CAN files referenced directly by NetworkReference nodes, or indirectly by the networks they reference. */
+	std::map<std::string, NetworkEntry, std::less<>> m_networks;
+	/** True while UpdateReferencedNetworks runs, so that loader callbacks don't start it again. */
+	bool m_updatingNetworks = false;
+	std::string m_ownPath;
 	uint32_t m_nextRequestId = 1;
 	std::string m_skeletonPath;
 	std::string m_skeletonName;

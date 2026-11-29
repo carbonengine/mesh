@@ -164,6 +164,36 @@ public:
 		m_releases.emplace_back( path );
 	}
 
+	/** Registers the contents of a CAN file. */
+	void AddNetwork( const std::string& path, std::vector<uint8_t> file )
+	{
+		m_networks[path] = std::move( file );
+	}
+
+	void RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded ) override
+	{
+		m_networkRequests.emplace_back( path );
+		if( m_deferred )
+		{
+			m_pendingNetworks.emplace_back( std::string( path ), std::move( onLoaded ) );
+		}
+		else
+		{
+			CallNetworkCallback( path, onLoaded );
+		}
+	}
+
+	void ReleaseNetwork( std::string_view path ) override
+	{
+		m_networkReleases.emplace_back( path );
+	}
+
+	/** Paths passed to RequestLoadNetwork, in call order. */
+	[[nodiscard]] const std::vector<std::string>& GetNetworkRequests() const
+	{
+		return m_networkRequests;
+	}
+
 	/** Completes all deferred requests. */
 	void Complete()
 	{
@@ -173,12 +203,24 @@ public:
 		{
 			callback( Find( path ) );
 		}
+		auto pendingNetworks = std::move( m_pendingNetworks );
+		m_pendingNetworks.clear();
+		for( auto& [path, callback] : pendingNetworks )
+		{
+			CallNetworkCallback( path, callback );
+		}
 	}
 
 	/** Returns the number of times a path was requested minus the number of times it was released. */
 	[[nodiscard]] int64_t GetReferenceBalance( const std::string& path ) const
 	{
 		return std::count( m_requests.begin(), m_requests.end(), path ) - std::count( m_releases.begin(), m_releases.end(), path );
+	}
+
+	/** Returns the number of times a CAN file was requested minus the number of times it was released. */
+	[[nodiscard]] int64_t GetNetworkReferenceBalance( const std::string& path ) const
+	{
+		return std::count( m_networkRequests.begin(), m_networkRequests.end(), path ) - std::count( m_networkReleases.begin(), m_networkReleases.end(), path );
 	}
 
 private:
@@ -188,11 +230,28 @@ private:
 		return it == m_assets.end() ? nullptr : it->second;
 	}
 
+	void CallNetworkCallback( std::string_view path, const NetworkCallback& callback ) const
+	{
+		auto it = m_networks.find( std::string( path ) );
+		if( it == m_networks.end() )
+		{
+			callback( nullptr, 0 );
+		}
+		else
+		{
+			callback( it->second.data(), it->second.size() );
+		}
+	}
+
 	bool m_deferred = false;
 	std::vector<std::string> m_requests;
 	std::vector<std::string> m_releases;
+	std::vector<std::string> m_networkRequests;
+	std::vector<std::string> m_networkReleases;
 	std::map<std::string, const cmf::Data*> m_assets;
+	std::map<std::string, std::vector<uint8_t>> m_networks;
 	std::vector<std::pair<std::string, Callback>> m_pending;
+	std::vector<std::pair<std::string, NetworkCallback>> m_pendingNetworks;
 };
 
 constexpr const char* ASSET_PATH = "assets/character.cmf";

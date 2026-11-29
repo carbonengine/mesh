@@ -175,6 +175,16 @@ Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::Anim
 		json["startState"] = stateMachine->startState;
 		json["resume"] = stateMachine->resumeOnActivate;
 	}
+	else if( const auto* reference = std::get_if<cmf::AnimationNetworkReferenceSettings>( &settings ) )
+	{
+		json["network"] = reference->networkPath;
+		auto& inputs = json["inputs"];
+		inputs = Json::array();
+		for( const auto& input : reference->inputs )
+		{
+			inputs.push_back( { { "name", input.name }, { "overridden", input.overridden } } );
+		}
+	}
 	return json;
 }
 
@@ -563,6 +573,17 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 	case cmf::AnimationNodeType::StateMachine:
 		// The settings refer to the states, which are created by ReadStateMachine
 		break;
+	case cmf::AnimationNodeType::NetworkReference: {
+		Check( graph.SetNetworkReference( id, json.value( "network", "" ) ) );
+		// The stored inputs are kept even if the referenced network changed, so that edges to them are restored
+		std::vector<cmf::AnimationReferenceInput> inputs;
+		for( const auto& input : json.value( "inputs", Json::array() ) )
+		{
+			inputs.push_back( { input.value( "name", "" ), input.value( "overridden", false ) } );
+		}
+		Check( graph.SetReferenceInputs( id, std::move( inputs ) ) );
+		break;
+	}
 	}
 }
 

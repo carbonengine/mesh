@@ -5,6 +5,7 @@ set(CANEDIT_TEST_SOURCES
     documenttest.cpp
     loadertest.cpp
     main.cpp
+    referencetest.cpp
     sessiontest.cpp
     settingstest.cpp
     statemachinetest.cpp

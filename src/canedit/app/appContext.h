@@ -43,6 +43,8 @@ struct AppContext
 	std::string status;
 	bool statusIsError = false;
 	double statusTime = 0.0;
+	/** Network document the application opens after the current frame, asking to save unsaved changes first. */
+	std::string openRequest;
 };
 
 /** Turns activation of the last ImGui item into an edit of the session, so that changing a value by dragging or

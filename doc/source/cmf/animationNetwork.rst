@@ -115,12 +115,40 @@ on top of that blend, so several states can fade out at the same time. A state t
 below it, which then stop being evaluated. At most eight states are blended; the oldest one is dropped if a ninth
 transition starts.
 
+Network References
+^^^^^^^^^^^^^^^^^^
+
+A NetworkReference node plays another network: the root graph of a CAN file. This lets several networks share a
+part, for example a locomotion network used by many characters, which is authored and exported once. The referenced
+network is either an external CAN file, loaded through the asset loader when the network loads, or a network embedded
+in the same file (see `Embedding Assets`_). Referenced networks can reference further networks, but references must
+not form a cycle.
+
+The node has one Pose output, the output of the referenced network, and one Float input for each control parameter of
+the referenced network. The input feeds the parameter of the same name: when it is connected, the parameter takes
+the connected value; when it isn't, the parameter keeps its default value, unless the input is **overridden**, in
+which case it uses the constant of the input. The node stores the names of its inputs, and they are matched to the
+parameters by name when the network loads, so a referenced network can change after the referencing network was
+saved: parameters without an input keep their default value, and inputs without a parameter are ignored with a
+warning. Values passed to a referenced network are not clamped to the range of its parameters.
+
+The skeleton of the referenced network is ignored: referenced networks are evaluated with the skeleton of the root
+network, and their animations are matched to it by bone name like any other animation. A referenced network that
+references a different skeleton is reported as a warning.
+
+Every NetworkReference node plays its own copy of the network: two nodes that reference the same file have their own
+playheads, random choices and state machine states. Like subgraphs, referenced networks have no runtime cost of their
+own, because they are inlined when the network is prepared for evaluation. Their control parameters are not
+parameters of the root network: ``AnimationNetworkInstance::FindParameter`` only finds the parameters of the root
+network, and ``GetCurrentState`` only the state machines of the root network.
+
 Assets
 ^^^^^^
 
 The network references a CMF file with the skeleton it animates, and AnimationSample nodes reference CMF files with
-animations. Files are referenced by asset path. Paths are resolved by an asset loader that the application provides
-(see `The Asset Loader`_), unless a CMF file with the same path is embedded in the network (see `Embedding Assets`_).
+animations. NetworkReference nodes reference CAN files. Files are referenced by asset path. Paths are resolved by an
+asset loader that the application provides (see `The Asset Loader`_), unless a file with the same path is embedded in
+the network (see `Embedding Assets`_).
 
 Animation channels are matched to the bones of the network skeleton by bone name, so animations don't have to use
 the same bone order or contain all bones. Bones that an animation doesn't animate keep their rest pose.
@@ -192,6 +220,10 @@ Node Reference
       - \-
       - Pose
       - States (each a graph), transitions, start state, resume on activate
+    * - NetworkReference
+      - One Float per parameter of the referenced network
+      - Pose
+      - Network path, input names, overridden inputs
 
 The nodes behave as follows:
 
@@ -210,6 +242,8 @@ The nodes behave as follows:
   (loops or reaches its end) and, if enabled, when the node becomes active again after not contributing to the pose.
 * **NamedBoneWeights** and **BoneWeights** provide bone weights for blends.
 * **StateMachine** outputs the pose of its current state, blended with fading states, see `State Machines`_.
+* **NetworkReference** outputs the pose of the referenced network, see `Network References`_. A node whose network is
+  not set, failed to load or has errors plays the rest pose.
 
 Building Networks
 -----------------
@@ -327,6 +361,35 @@ its graph and its transitions; later states shift down. ``SetTransition`` and ``
 that don't parse, because renaming a parameter can also break an expression; ``GetErrors`` reports them, and
 ``ValidateTransition`` checks a transition beforehand, for example while the user types.
 
+Referencing Networks
+^^^^^^^^^^^^^^^^^^^^
+
+``SetNetworkReference`` sets the CAN file a NetworkReference node plays. The builder loads the file through the asset
+loader, together with the networks it references, to find its parameters and reference cycles.
+``RefreshReferenceInputs`` then creates one input per parameter of the referenced network; it fails while the network
+isn't loaded. The inputs are kept when the network path changes, so call it again after setting a new network:
+
+.. code-block:: cpp
+
+    const auto locomotion = graph.AddNode( cmf::AnimationNodeType::NetworkReference );
+    graph.SetNetworkReference( locomotion, "characters/locomotion.can" );
+    graph.RefreshReferenceInputs( locomotion ); // one input per parameter, for example "speed"
+    graph.Connect( { speedNode, 0 }, { locomotion, 0 } );
+
+    // Use a constant for the second input instead of the default value of the parameter
+    graph.SetInputConstant( { locomotion, 1 }, 0.5f );
+    graph.SetReferenceInputOverridden( { locomotion, 1 }, true );
+
+``SetReferenceInputs`` sets the inputs explicitly, for example when a tool restores a network from its own files.
+Edges, constants and overrides of inputs stay with the input name when the inputs change, and edges to removed inputs
+are removed. ``AreReferenceInputsOutOfDate`` tells whether the inputs still match the parameters of the referenced
+network, and ``GetReferencedNetwork`` returns the loaded network, for example to show the default values of its
+parameters.
+
+``GetErrors`` reports references that form a cycle. A network can't reference itself through other networks, but the
+builder doesn't know where the network is exported to; ``SetOwnPath`` tells it, so that a referenced network that
+references that path is reported too.
+
 CAN files are meant for playback and can't be loaded back into a builder: they only contain the parts of embedded
 files that the network uses. Tools keep the editable network in their own files and export CAN files from it; CanEdit,
 for example, saves ``.cane`` documents (see :doc:`../canedit/canedit`).
@@ -422,6 +485,18 @@ network. ``Save`` fails if the network references a skeleton or animation that t
     std::vector<uint8_t> file;
     const auto saved = builder.Save( file ); // Stores the first skeleton and the "idle" animation of the file
 
+``EmbedAsset`` also accepts CAN files. ``Save`` stores the networks of an embedded CAN file in the saved file, and
+NetworkReference nodes that reference its path play the embedded network. A referenced network may itself reference
+other CAN files: those references are embedded too if their paths are embedded in the builder, otherwise they stay
+external and are loaded through the asset loader at runtime. Networks that an embedded file embeds itself are always
+stored. Embedded CAN files with identical contents are stored once:
+
+.. code-block:: cpp
+
+    builder.EmbedAsset( "characters/locomotion.can", ReadFile( "characters/locomotion.can" ) );
+    // Also embed the networks locomotion.can references, so that the saved file is self-contained
+    builder.EmbedAsset( "characters/turns.can", ReadFile( "characters/turns.can" ) );
+
 Metadata
 ^^^^^^^^
 
@@ -464,7 +539,9 @@ Malformed files are rejected, see `Errors`_.
         // result.error describes the problem
     }
 
-Assets may load asynchronously. ``IsReady`` returns true once all assets are loaded and the network has no errors;
+Referenced networks are loaded the same way, together with their own assets. Assets may load asynchronously.
+``IsReady`` returns true once all assets, including the referenced networks and their assets, are loaded and the
+network has no errors;
 at that point the network prepares itself for evaluation. ``HasPendingAssets`` and ``GetErrors`` tell why a network
 isn't ready yet. A network with warnings is ready; ``GetWarnings`` lists what it works around.
 
@@ -506,8 +583,8 @@ an editor.
 The Asset Loader
 ----------------
 
-Applications implement ``cmf::AnimationAssetLoader`` to load the CMF files referenced by networks. The loader is
-passed to the constructors of ``AnimationNetworkBuilder`` and ``AnimationNetwork``:
+Applications implement ``cmf::AnimationAssetLoader`` to load the CMF and CAN files referenced by networks. The loader
+is passed to the constructors of ``AnimationNetworkBuilder`` and ``AnimationNetwork``:
 
 .. code-block:: cpp
 
@@ -523,18 +600,34 @@ passed to the constructors of ``AnimationNetworkBuilder`` and ``AnimationNetwork
         {
             // The network no longer needs the asset
         }
+
+        void RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded ) override
+        {
+            // Start loading a CAN file; call onLoaded( data, size ) with its contents, or onLoaded( nullptr, 0 )
+        }
+
+        void ReleaseNetwork( std::string_view path ) override
+        {
+            // The network no longer needs the CAN file
+        }
     };
+
+``RequestLoadNetwork`` and ``ReleaseNetwork`` are only needed for networks with NetworkReference nodes. Their default
+implementations report a failure, so a loader that doesn't implement them plays the rest pose for referenced
+networks. The network validates the contents of CAN files itself; the data must be aligned to 8 bytes, which
+``std::vector<uint8_t>`` buffers are.
 
 The contract between networks and the loader is:
 
-* **Threads**: networks call ``RequestLoad`` and ``Release`` from one thread, and the loader calls the callback on
-  that same thread. The callback may be called before ``RequestLoad`` returns, for example when the asset is cached,
+* **Threads**: networks call the request and release functions from one thread, and the loader calls the callbacks
+  on that same thread. A callback may be called before the request returns, for example when the asset is cached,
   or later, for example from the application's main loop when a background load completes. Networks don't use any
   synchronization.
-* **Ownership**: the loader owns the loaded data. Data passed to a callback must stay valid until ``Release`` is
-  called for the path.
-* **Release**: every ``RequestLoad`` is matched by exactly one ``Release``, also when loading is still in progress
-  or failed. Callbacks for released requests are ignored, so a loader may still deliver them.
+* **Ownership**: the loader owns the loaded data. Data passed to a callback must stay valid until ``Release`` (or
+  ``ReleaseNetwork`` for CAN files) is called for the path.
+* **Release**: every ``RequestLoad`` is matched by exactly one ``Release``, and every ``RequestLoadNetwork`` by exactly
+  one ``ReleaseNetwork``, also when loading is still in progress or failed. Callbacks for released requests are
+  ignored, so a loader may still deliver them.
 * **Lifetime**: the loader must outlive the networks that use it.
 
 Errors
@@ -544,13 +637,16 @@ Problems are reported in two ways:
 
 * **Malformed files** fail to load: files with a bad signature, version or CRC, sections or data outside the file,
   invalid indices or node types, edges between sockets of different types, inputs with more than one incoming edge,
-  cycles, or subgraphs that don't form a tree.
+  cycles, subgraphs that don't form a tree, or embedded networks that reference each other in a cycle.
 * **Incomplete networks** load, but aren't ready: ``GetErrors`` lists problems such as a missing skeleton, a missing
-  Output node, unconnected pose inputs, and invalid expressions or random weights.
+  Output node, unconnected pose inputs, invalid expressions or random weights, and network references that form a
+  cycle, also through external files.
 * **Missing assets** are worked around, so that networks can be evaluated while assets are missing or being
   authored: an AnimationSample node whose animation is not set, failed to load or doesn't exist plays the rest pose,
   a NamedBoneWeights node whose bone mask doesn't exist weights all bones fully, and BoneWeights entries of bones
-  that don't exist are ignored. ``GetWarnings`` lists these problems.
+  that don't exist are ignored. A NetworkReference node whose network is not set, failed to load or has errors plays
+  the rest pose; the problems of the referenced network are listed with the location of the node. ``GetWarnings``
+  lists these problems.
 
 Memory and Threads
 ------------------
@@ -573,9 +669,9 @@ Node types are defined in several places. Switch statements over node types have
 is built with unhandled enum values reported as errors (MSVC warning C4062, ``-Wswitch``), so the compiler lists
 the places that need a new case. A new node type needs:
 
-#. A value in ``cmf::can::NodeType`` (before ``Count``). If the node has settings, a structure for them and a
-   table for it in ``cmf::can::Graph``. This changes the file format: increase ``FILE_VERSION`` and update
-   :doc:`animationNetworkFormat`.
+#. A value in ``cmf::can::NodeType`` and an entry in ``cmf::can::NODE_TYPES``. If the node has settings, a structure
+   for them and a table for it in ``cmf::can::Graph``. This changes the file format: update
+   :doc:`animationNetworkFormat`, and increase ``FILE_VERSION`` once files of the current version are in use.
 #. An entry in ``GetNodeTypeInfo`` (``src/cmf/animationnetworkformat.cpp``) describing the name, sockets and default
    input values of the node.
 #. Builder support: a settings structure in the ``cmf::AnimationNodeSettings`` variant, setters in

@@ -333,6 +333,59 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	InstanceLayout instanceLayout;
 };
 
+/** State of an asset requested by an AnimationNetwork. */
+enum class LoadState : uint8_t
+{
+	/** Not requested: the asset is not used, or not used by this network (for example, the skeleton of a referenced
+	* network). */
+	Unused,
+	Pending,
+	Loaded,
+	Failed,
+};
+
+/** A network loaded by an AnimationNetwork: a network of the loaded file or of a referenced CAN file. */
+struct LoadedNetwork
+{
+	const can::NetworkData* data = nullptr;
+	/** Index in AnimationNetwork::m_files of the file containing the network. */
+	uint32_t file = 0;
+	/** Loaded CMF data and state of each entry in NetworkData::assets; CAN files have the Unused state. */
+	std::vector<const cmf::Data*> assetData;
+	std::vector<LoadState> assetStates;
+	/** For each entry in NetworkData::assets that is a CAN file, its index in AnimationNetwork::m_files, otherwise
+	* can::NO_INDEX. */
+	std::vector<uint32_t> assetFiles;
+};
+
+/** A CAN file loaded by an AnimationNetwork: the loaded file or a file referenced by a NetworkReference node. */
+struct LoadedNetworkFile
+{
+	/** Asset path; empty for the file passed to AnimationNetwork::Load. */
+	std::string path;
+	LoadState state = LoadState::Pending;
+	/** Why loading failed, if known. */
+	std::string error;
+	/** Index in AnimationNetwork::m_networks of the root network of the file once it is loaded, or can::NO_INDEX. */
+	uint32_t firstNetwork = can::NO_INDEX;
+};
+
+/** Gives the network compiler access to the networks loaded by an AnimationNetwork. Networks are identified by their
+* index in the loaded networks; 0 is the root network. */
+struct NetworkAccess
+{
+	static const can::NetworkData& GetData( const AnimationNetwork& network, uint32_t networkIndex );
+	/** Returns the animation of a sample node of a network, or nullptr. */
+	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AnimationSampleNode& node );
+	/** Returns the network played by a NetworkReference node, or can::NO_INDEX if it is not set, not loaded or can't be
+	* played because it has errors. */
+	static uint32_t GetPlayedNetwork( const AnimationNetwork& network, uint32_t networkIndex, const can::NetworkReferenceNode& node );
+};
+
+/** Checks the syntax of the expressions of a network: Expression nodes and transition expressions. Used for referenced
+* networks, which are only compiled as part of the root network. */
+void CollectExpressionErrors( const can::NetworkData& data, const std::string& prefix, std::vector<std::string>& errors );
+
 /** Builds the evaluation data of a network whose assets are loaded and that has no errors.
 * @param errors Receives descriptions of problems found while compiling, such as invalid expressions.
 * @return The compiled network, or nullptr if errors were found. */

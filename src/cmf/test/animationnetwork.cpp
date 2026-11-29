@@ -111,9 +111,14 @@ cmf::can::Header& GetHeader( std::vector<uint8_t>& file )
 	return *reinterpret_cast<cmf::can::Header*>( file.data() ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): test access to the file header
 }
 
+cmf::can::Networks& GetNetworks( std::vector<uint8_t>& file )
+{
+	return *reinterpret_cast<cmf::can::Networks*>( file.data() + GetHeader( file ).sections[0].offset ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): test access to the network section
+}
+
 cmf::can::NetworkData& GetNetworkData( std::vector<uint8_t>& file )
 {
-	return *reinterpret_cast<cmf::can::NetworkData*>( file.data() + GetHeader( file ).sections[0].offset ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): test access to the network section
+	return GetNetworks( file ).networks[0];
 }
 
 cmf::Metadata& GetMetadata( std::vector<uint8_t>& file )

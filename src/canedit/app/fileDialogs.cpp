@@ -71,6 +71,18 @@ std::optional<std::string> OpenCmf( const char* title )
 	return ToOptional( tinyfd_openFileDialog( title, nullptr, static_cast<int>( filter.size() ), filter.data(), "CMF Files (*.cmf)", 0 ) );
 }
 
+std::optional<std::string> OpenCan( const char* title )
+{
+	const std::array<const char*, 1> filter = { "*.can" };
+	return ToOptional( tinyfd_openFileDialog( title, nullptr, static_cast<int>( filter.size() ), filter.data(), "Animation Networks (*.can)", 0 ) );
+}
+
+std::optional<std::string> OpenEmbeddable( const char* title )
+{
+	const std::array<const char*, 2> filter = { "*.cmf", "*.can" };
+	return ToOptional( tinyfd_openFileDialog( title, nullptr, static_cast<int>( filter.size() ), filter.data(), "CMF Files and Animation Networks (*.cmf, *.can)", 0 ) );
+}
+
 
 std::optional<std::string> SelectDirectory( const char* title, const std::string& defaultPath )
 {
