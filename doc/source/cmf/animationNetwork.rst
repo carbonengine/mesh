@@ -359,15 +359,19 @@ Node Types
 ^^^^^^^^^^
 
 ``cmf::GetAnimationNodeTypeInfo`` describes a node type: its name, how its sockets are defined and the names, types
-and default constants of its fixed inputs. Tools use it to list node types without creating nodes:
+and default constants of its fixed inputs. ``cmf::ANIMATION_NODE_TYPES`` lists every node type, so tools can list
+node types without creating nodes:
 
 .. code-block:: cpp
 
-    for( uint32_t type = 0; type < static_cast<uint32_t>( cmf::AnimationNodeType::Count ); ++type )
+    for( const auto type : cmf::ANIMATION_NODE_TYPES )
     {
-        const auto info = cmf::GetAnimationNodeTypeInfo( static_cast<cmf::AnimationNodeType>( type ) );
+        const auto info = cmf::GetAnimationNodeTypeInfo( type );
         // info.name, info.inputs[0 .. info.inputCount), info.outputType, ...
     }
+
+To check a node type that comes from untrusted data, such as a value read from a file, use
+``cmf::can::IsDefinedNodeType``.
 
 Value Kinds
 ^^^^^^^^^^^

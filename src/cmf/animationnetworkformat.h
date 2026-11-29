@@ -94,14 +94,11 @@ struct NodeTypeInfo
 	bool hasData = false;
 };
 
-/** Returns the description of a node type. Not valid for NodeType::Count. */
+/** Returns the description of a node type. The type must be defined (see can::IsDefinedNodeType). */
 NodeTypeInfo GetNodeTypeInfo( can::NodeType type );
 
 /** Returns the name of a node type. */
 const char* GetNodeTypeName( can::NodeType type );
-
-/** Returns true if the value is a valid NodeType. */
-bool IsValidNodeType( can::NodeType type );
 
 /** Returns true if the value is a valid SocketType. */
 bool IsValidSocketType( can::SocketType type );

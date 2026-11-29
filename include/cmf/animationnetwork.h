@@ -6,6 +6,7 @@
 #include "cmf.h"
 #include "utils.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -25,6 +26,9 @@ class AnimationNetworkInstance; // NOLINT(readability-identifier-naming): forwar
 
 /** @brief Type of an animation network node. See can::v1::NodeType for the sockets of each type. */
 using AnimationNodeType = can::NodeType;
+
+/** @brief All animation network node types in enum order. */
+constexpr std::array<AnimationNodeType, can::NODE_TYPES.size()> ANIMATION_NODE_TYPES = can::NODE_TYPES;
 
 /** @brief Type of data that flows through an animation network edge. */
 using AnimationSocketType = can::SocketType;
@@ -93,7 +97,7 @@ struct AnimationNodeTypeInfo
 	bool hasSettings = false;
 };
 
-/** @brief Returns the description of a node type. Not valid for AnimationNodeType::Count. */
+/** @brief Returns the description of a node type. The type must be defined (see can::IsDefinedNodeType). */
 [[nodiscard]] CARBON_MESH_EXPORT AnimationNodeTypeInfo GetAnimationNodeTypeInfo( AnimationNodeType type );
 
 /** @brief Resolves asset paths referenced by an animation network to loaded CMF data.

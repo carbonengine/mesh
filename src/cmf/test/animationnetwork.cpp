@@ -694,6 +694,11 @@ TEST_F( RuntimeFixture, InvalidIndicesAreRejected )
 	EXPECT_EQ( network.Load( file ).error, "Graph 0: Node 0: invalid type" );
 
 	file = valid;
+	GetNetworkData( file ).graphs[0].nodes[0].type = static_cast<cmf::AnimationNodeType>( cmf::ANIMATION_NODE_TYPES.size() );
+	UpdateCrc( file );
+	EXPECT_EQ( network.Load( file ).error, "Graph 0: Node 0: invalid type" );
+
+	file = valid;
 	GetNetworkData( file ).graphs[0].nodes[0].dataIndex = badIndex;
 	UpdateCrc( file );
 	EXPECT_EQ( network.Load( file ).error, "Graph 0: Node 0: invalid node data index" );

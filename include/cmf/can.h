@@ -5,6 +5,7 @@
 #include "cmf.h"
 #include "span.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -65,7 +66,8 @@ enum class SocketType : uint8_t
 *
 * When adding a node type, the compiler reports every switch statement that needs a new case: switch statements
 * over node types have no default case, and the library is built with missing enum cases reported as errors
-* (MSVC C4062, clang/GCC -Wswitch).
+* (MSVC C4062, clang/GCC -Wswitch). After IsDefinedNodeType is updated, a static_assert fails until the new type is
+* also added to NODE_TYPES.
 *
 * Pose inputs must be connected. Float inputs that are not connected use a per-input constant value. BoneWeights
 * inputs are optional: when not connected, the blend applies to all bones uniformly. The time input of
@@ -87,9 +89,72 @@ enum class NodeType : uint8_t
 	Subgraph,
 	Expression,
 	StateMachine,
-	/** Number of node types; not a valid node type. */
-	Count,
 };
+
+/** @brief Returns true if the value is one of the NodeType enumerators.
+*
+* Use it to check node types read from untrusted data.
+*/
+constexpr bool IsDefinedNodeType( NodeType type )
+{
+	// No default case: the compiler reports a node type that is missing here
+	switch( type )
+	{
+	case NodeType::Output:
+	case NodeType::SubgraphInput:
+	case NodeType::Parameter:
+	case NodeType::AnimationSample:
+	case NodeType::RestPose:
+	case NodeType::Blend:
+	case NodeType::Switch:
+	case NodeType::RandomSwitch:
+	case NodeType::AdditiveBlend:
+	case NodeType::NamedBoneWeights:
+	case NodeType::BoneWeights:
+	case NodeType::Subgraph:
+	case NodeType::Expression:
+	case NodeType::StateMachine:
+		return true;
+	}
+	return false;
+}
+
+/** @brief All node types in enum order. The value of each node type is its index in the array. */
+constexpr std::array<NodeType, 14> NODE_TYPES = {
+	NodeType::Output,
+	NodeType::SubgraphInput,
+	NodeType::Parameter,
+	NodeType::AnimationSample,
+	NodeType::RestPose,
+	NodeType::Blend,
+	NodeType::Switch,
+	NodeType::RandomSwitch,
+	NodeType::AdditiveBlend,
+	NodeType::NamedBoneWeights,
+	NodeType::BoneWeights,
+	NodeType::Subgraph,
+	NodeType::Expression,
+	NodeType::StateMachine,
+};
+
+namespace detail
+{
+// True if NODE_TYPES lists the node types in enum order and there is no defined node type after the last one
+constexpr bool NodeTypesAreComplete()
+{
+	size_t index = 0;
+	for( const auto type : NODE_TYPES )
+	{
+		if( static_cast<size_t>( type ) != index++ || !IsDefinedNodeType( type ) )
+		{
+			return false;
+		}
+	}
+	return !IsDefinedNodeType( static_cast<NodeType>( NODE_TYPES.size() ) );
+}
+} // namespace detail
+
+static_assert( detail::NodeTypesAreComplete(), "NODE_TYPES must list every NodeType in enum order" );
 
 // NOLINTBEGIN(readability-identifier-naming,cppcoreguidelines-missing-std-forward): TypeName and EnumerateMembers follow the CMF reflection pattern used by cmf::EnumerateMembers
 

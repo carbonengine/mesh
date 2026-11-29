@@ -139,8 +139,6 @@ const char* GetNodeDescription( cmf::AnimationNodeType type )
 		return "Computes a value from its inputs, for example 'min( speed / 4, 1 )'.";
 	case Type::StateMachine:
 		return "Plays one of its states, each a nested graph, and switches between them along transitions. Double-click to open it.";
-	case Type::Count:
-		break;
 	}
 	return "";
 }

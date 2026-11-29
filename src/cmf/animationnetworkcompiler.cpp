@@ -270,7 +270,6 @@ private:
 		case can::NodeType::Output:
 		case can::NodeType::SubgraphInput:
 		case can::NodeType::Subgraph:
-		case can::NodeType::Count:
 			// Interface and Subgraph nodes are followed by ResolveInput and never produce values themselves
 			break;
 		}

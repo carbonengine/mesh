@@ -65,12 +65,12 @@ const can::InterfaceNode& GetInterfaceNode( const can::Graph& graph, uint32_t no
 // Checks that every node has a valid type and that nodes with type specific data reference their own table entry
 std::string ValidateNodeData( const can::Graph& graph )
 {
-	std::vector<std::vector<bool>> used( static_cast<size_t>( can::NodeType::Count ) );
+	std::vector<std::vector<bool>> used( can::NODE_TYPES.size() );
 	for( uint32_t n = 0; n < graph.nodes.size(); ++n )
 	{
 		const auto& node = graph.nodes[n];
 		const auto prefix = "Node " + std::to_string( n ) + ": ";
-		if( !IsValidNodeType( node.type ) )
+		if( !can::IsDefinedNodeType( node.type ) )
 		{
 			return prefix + "invalid type";
 		}
@@ -503,8 +503,6 @@ NodeTypeInfo GetNodeTypeInfo( can::NodeType type )
 		return MakeInfo( "Expression", SocketLayout::Expression, can::SocketType::Float, "value", true );
 	case can::NodeType::StateMachine:
 		return MakeInfo( "StateMachine", SocketLayout::Fixed, can::SocketType::Pose, "pose", true );
-	case can::NodeType::Count:
-		break;
 	}
 	return MakeInfo( "Unknown", SocketLayout::Fixed, can::SocketType::Pose, "", false );
 }
@@ -512,11 +510,6 @@ NodeTypeInfo GetNodeTypeInfo( can::NodeType type )
 const char* GetNodeTypeName( can::NodeType type )
 {
 	return GetNodeTypeInfo( type ).name;
-}
-
-bool IsValidNodeType( can::NodeType type )
-{
-	return static_cast<uint8_t>( type ) < static_cast<uint8_t>( can::NodeType::Count );
 }
 
 bool IsValidSocketType( can::SocketType type )
@@ -646,7 +639,6 @@ size_t GetNodeTableSize( const can::Graph& graph, can::NodeType type )
 	case can::NodeType::RestPose:
 	case can::NodeType::Blend:
 	case can::NodeType::AdditiveBlend:
-	case can::NodeType::Count:
 		return 0;
 	}
 	return 0;

@@ -328,7 +328,6 @@ void AnimationNetwork::ValidateNode( const can::Graph& graph, const can::Node& n
 	case can::NodeType::Switch:
 	case can::NodeType::AdditiveBlend:
 	case can::NodeType::Subgraph:
-	case can::NodeType::Count:
 		// Unconnected pose inputs are reported for all node types by GetErrors
 		break;
 	}

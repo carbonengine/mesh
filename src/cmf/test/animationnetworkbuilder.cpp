@@ -123,9 +123,8 @@ TEST_F( NetworkFixture, NodeTypeInfoDescribesTheSocketsOfNewNodes )
 	auto& root = network.GetRootGraph();
 	// A subgraph accepts every node type, including interface nodes
 	auto& graph = *root.GetSubgraph( root.AddNode( cmf::AnimationNodeType::Subgraph ) );
-	for( uint32_t t = 0; t < static_cast<uint32_t>( cmf::AnimationNodeType::Count ); ++t )
+	for( const auto type : cmf::ANIMATION_NODE_TYPES )
 	{
-		const auto type = static_cast<cmf::AnimationNodeType>( t );
 		const auto info = cmf::GetAnimationNodeTypeInfo( type );
 		SCOPED_TRACE( info.name );
 		const auto id = graph.AddNode( type );

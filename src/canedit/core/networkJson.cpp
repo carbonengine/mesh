@@ -44,9 +44,8 @@ cmf::AnimationSocketType SocketTypeFromName( const std::string& name )
 
 std::optional<cmf::AnimationNodeType> NodeTypeFromName( const std::string& name )
 {
-	for( uint32_t t = 0; t < static_cast<uint32_t>( cmf::AnimationNodeType::Count ); ++t )
+	for( const auto type : cmf::ANIMATION_NODE_TYPES )
 	{
-		const auto type = static_cast<cmf::AnimationNodeType>( t );
 		if( name == cmf::GetAnimationNodeTypeInfo( type ).name )
 		{
 			return type;
@@ -560,7 +559,6 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 	case cmf::AnimationNodeType::Blend:
 	case cmf::AnimationNodeType::AdditiveBlend:
 	case cmf::AnimationNodeType::Subgraph:
-	case cmf::AnimationNodeType::Count:
 		break;
 	case cmf::AnimationNodeType::StateMachine:
 		// The settings refer to the states, which are created by ReadStateMachine

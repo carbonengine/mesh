@@ -96,7 +96,6 @@ AnimationNodeSettings CreateSettings( AnimationNodeType type )
 	case AnimationNodeType::Blend:
 	case AnimationNodeType::AdditiveBlend:
 	case AnimationNodeType::Subgraph:
-	case AnimationNodeType::Count:
 		break;
 	}
 	return std::monostate{};
