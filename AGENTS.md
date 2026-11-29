@@ -92,7 +92,7 @@ Other conventions:
 
 ## Static analysis (clang-tidy)
 
-**Run clang-tidy on every C++ change before you call it done.** Your new or modified code must produce **no clang-tidy errors or warnings**, using the checks in `.clang-tidy`.
+**Run clang-tidy on every C++ change before you call it done.** Your new or modified code must produce **no clang-tidy errors or warnings**, using the checks in `.clang-tidy`. Run it once your change builds, and again after any later code edit; you don't need to run it after each intermediate edit.
 
 - Scope: the existing code already has many warnings (about 2,600 at the time of writing). You must fix every warning on lines you add or modify. Don't fix warnings in code you didn't touch unless that is the task, because it bloats the diff.
 - Fix the code rather than silencing the check. If a warning is a genuine false positive, use a check-specific `// NOLINT(<check-name>)` on that line and add a short reason.
