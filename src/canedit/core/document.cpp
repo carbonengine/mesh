@@ -455,6 +455,10 @@ std::string Document::Serialize( const std::filesystem::path& baseDirectory ) co
 	{
 		parameters.push_back( WriteParameterJson( parameter ) );
 	}
+	if( !m_network.GetMetadata().empty() )
+	{
+		json["metadata"] = m_network.GetMetadata();
+	}
 	json["embeddedAssets"] = m_embeddedAssets;
 	json["previewMeshes"] = m_previewMeshes;
 	auto exportPath = m_exportPath;
@@ -506,6 +510,14 @@ void Document::Read( std::string_view text, std::vector<std::string>& warnings, 
 		if( m_network.AddParameter( definition ) == cmf::AnimationNetworkBuilder::INVALID_PARAMETER )
 		{
 			warnings.push_back( "Parameter '" + definition.name + "' skipped: its name is empty or used twice" );
+		}
+	}
+	const auto metadata = json.value( "metadata", Json::object() );
+	for( const auto& [key, value] : metadata.items() )
+	{
+		if( !m_network.SetMetadata( key, value.get<std::string>() ) )
+		{
+			warnings.emplace_back( "Metadata entry with an empty key skipped" );
 		}
 	}
 	GraphJsonReader reader( *this, warnings, GraphJsonMode::Document );

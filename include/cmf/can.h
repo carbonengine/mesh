@@ -13,7 +13,8 @@
 /** @file
 * Data structures of the CAN (Carbon Animation Network) binary file format.
 *
-* A CAN file consists of a Header and a Network section holding a NetworkData structure. Skeletons and animations
+* A CAN file consists of a Header, a Network section holding a NetworkData structure and an optional Metadata section
+* holding a cmf::Metadata structure. Skeletons and animations
 * embedded in the network are stored in NetworkData as CMF structures. Like CMF, all structures are stored as-is, with Span members encoded as self-relative offsets
 * (see PointersToOffsets), so the data can be used directly from the loaded file buffer.
 */
@@ -608,8 +609,11 @@ static_assert( sizeof( StateMachineTransition ) == offsetof( StateMachineTransit
 
 enum class SectionType : uint8_t
 {
-	/** Contains NetworkData. The only section of a CAN file. */
+	/** Contains NetworkData. Always the first section of a CAN file. */
 	Network,
+	/** Contains cmf::Metadata with key-value pairs that describe the file. Optional; if present, it is the last
+	* section of the file. */
+	Metadata,
 };
 
 struct Section

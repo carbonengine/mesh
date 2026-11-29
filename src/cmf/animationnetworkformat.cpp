@@ -133,18 +133,31 @@ std::string ValidateHeader( const uint8_t* bytes, size_t size )
 	{
 		return "Invalid header: " + error;
 	}
-	if( header.sections.size() != 1 )
+	const auto& sections = header.sections;
+	if( sections.empty() || sections[0].type != can::SectionType::Network )
 	{
-		return "The file must have exactly one section";
+		return "The first section must be the Network section";
 	}
-	const auto& section = header.sections[0];
-	if( section.type != can::SectionType::Network )
+	if( sections.size() > 2 )
+	{
+		return "Too many sections";
+	}
+	if( sections.size() == 2 && sections[1].type != can::SectionType::Metadata )
 	{
 		return "Invalid section type";
 	}
-	if( section.offset % SECTION_ALIGNMENT != 0 || section.offset < header.headerSize || static_cast<size_t>( section.offset ) + section.size > size )
+	if( sections.size() == 2 && sections[1].size < sizeof( cmf::Metadata ) )
 	{
-		return "Invalid section bounds";
+		return "Metadata section is too small";
+	}
+	size_t lastEnd = header.headerSize;
+	for( const auto& section : sections )
+	{
+		if( section.offset % SECTION_ALIGNMENT != 0 || section.offset < lastEnd || static_cast<size_t>( section.offset ) + section.size > size )
+		{
+			return "Invalid section bounds";
+		}
+		lastEnd = static_cast<size_t>( section.offset ) + section.size;
 	}
 	return {};
 }
@@ -753,6 +766,18 @@ ValidationResult ValidateCanFile( const void* data, size_t size )
 			error = "Invalid network data: " + error;
 		}
 	}
+	if( error.empty() )
+	{
+		const auto* metadata = GetMetadata( bytes );
+		if( metadata != nullptr )
+		{
+			error = ValidateMetadata( *metadata, GetHeader( bytes ).sections[1].size );
+			if( !error.empty() )
+			{
+				error = "Invalid metadata: " + error;
+			}
+		}
+	}
 	return { error.empty(), error };
 }
 
@@ -760,6 +785,17 @@ const can::NetworkData& GetNetworkData( const void* file )
 {
 	const auto* bytes = static_cast<const uint8_t*>( file );
 	return *reinterpret_cast<const can::NetworkData*>( bytes + GetHeader( file ).sections[0].offset ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): the section holds a NetworkData structure
+}
+
+const cmf::Metadata* GetMetadata( const void* file )
+{
+	const auto& sections = GetHeader( file ).sections;
+	if( sections.size() < 2 )
+	{
+		return nullptr;
+	}
+	const auto* bytes = static_cast<const uint8_t*>( file );
+	return reinterpret_cast<const cmf::Metadata*>( bytes + sections[1].offset ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): the section holds a Metadata structure
 }
 
 const cmf::Skeleton* FindSkeleton( const cmf::Data& data, std::string_view name )

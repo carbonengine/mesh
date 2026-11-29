@@ -545,6 +545,18 @@ public:
 	/** @brief Returns all control parameters. */
 	[[nodiscard]] CARBON_MESH_EXPORT const std::vector<AnimationParameter>& GetParameters() const;
 
+	/** @brief Sets a metadata entry, replacing the value if the key already exists. Save stores the entries in the
+	* Metadata section of the file, sorted by key.
+	* @return false if the key is empty.
+	*/
+	CARBON_MESH_EXPORT bool SetMetadata( std::string_view key, std::string_view value );
+	/** @brief Removes a metadata entry.
+	* @return false if there is no entry with the key.
+	*/
+	CARBON_MESH_EXPORT bool RemoveMetadata( std::string_view key );
+	/** @brief Returns all metadata entries, sorted by key. */
+	[[nodiscard]] CARBON_MESH_EXPORT const std::map<std::string, std::string, std::less<>>& GetMetadata() const;
+
 	/** @brief Returns the root graph. */
 	[[nodiscard]] CARBON_MESH_EXPORT AnimationGraphBuilder& GetRootGraph();
 	/** @brief Returns the root graph. */
@@ -590,7 +602,7 @@ public:
 	* again from the same description. */
 	[[nodiscard]] CARBON_MESH_EXPORT std::vector<AnimationGraphLayout> GetLayout() const;
 
-	/** @brief Removes all nodes, parameters, embedded assets and the skeleton reference. */
+	/** @brief Removes all nodes, parameters, metadata, embedded assets and the skeleton reference. */
 	CARBON_MESH_EXPORT void Clear();
 
 	/** @brief Returns a counter that changes whenever the network or one of its assets changes, for example to
@@ -647,6 +659,7 @@ private:
 	std::string m_skeletonPath;
 	std::string m_skeletonName;
 	std::vector<AnimationParameter> m_parameters;
+	std::map<std::string, std::string, std::less<>> m_metadata;
 	uint64_t m_generation = 1;
 	std::unique_ptr<AnimationGraphBuilder> m_rootGraph;
 };

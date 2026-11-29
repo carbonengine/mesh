@@ -324,6 +324,58 @@ TEST_F( EditorFixture, ExportPathIsStoredRelativeToTheDocument )
 	EXPECT_EQ( loaded.GetExportPath(), exportPath.lexically_normal() );
 }
 
+TEST_F( EditorFixture, MetadataIsStoredAndExported )
+{
+	const auto rest = Root().AddNode( cmf::AnimationNodeType::RestPose );
+	ASSERT_TRUE( Root().Connect( { rest, 0 }, { Output(), 0 } ) );
+	const auto path = directory.GetPath() / "network.cane";
+	std::string error;
+	ASSERT_TRUE( document.SaveFile( path, error ) ) << error;
+	EXPECT_FALSE( ReadJson( path ).contains( "metadata" ) ) << "empty metadata is left out";
+
+	ASSERT_TRUE( document.GetNetwork().SetMetadata( "source", "network.cane" ) );
+	ASSERT_TRUE( document.GetNetwork().SetMetadata( "owner", "animation" ) );
+	ASSERT_TRUE( document.SaveFile( path, error ) ) << error;
+	const nlohmann::json expected = { { "owner", "animation" }, { "source", "network.cane" } };
+	EXPECT_EQ( ReadJson( path )["metadata"], expected );
+
+	canedit::Document loaded( loader, resolver );
+	ASSERT_TRUE( loaded.LoadFile( path, error ) ) << error;
+	const std::map<std::string, std::string, std::less<>> expectedMetadata = { { "owner", "animation" }, { "source", "network.cane" } };
+	EXPECT_EQ( loaded.GetNetwork().GetMetadata(), expectedMetadata );
+
+	const auto exported = directory.GetPath() / "network.can";
+	ASSERT_TRUE( loaded.Export( exported, error ) ) << error;
+	cmf::AnimationNetwork network( loader );
+	ASSERT_TRUE( network.Load( ReadFile( exported ) ) );
+	const auto* metadata = network.GetMetadata();
+	ASSERT_NE( metadata, nullptr );
+	ASSERT_EQ( metadata->entries.size(), 2u );
+	EXPECT_EQ( cmf::ToStdStringView( metadata->entries[0].key ), "owner" );
+	EXPECT_EQ( cmf::ToStdStringView( metadata->entries[1].value ), "network.cane" );
+}
+
+TEST_F( EditorFixture, MetadataWithEmptyKeysIsSkipped )
+{
+	const auto path = directory.GetPath() / "network.cane";
+	std::string error;
+	ASSERT_TRUE( document.SaveFile( path, error ) ) << error;
+	auto json = ReadJson( path );
+	json["metadata"] = { { "", "skipped" }, { "kept", "value" } };
+	WriteText( path, json.dump() );
+
+	canedit::Document loaded( loader, resolver );
+	std::vector<std::string> warnings;
+	ASSERT_TRUE( loaded.LoadFile( path, error, &warnings ) ) << error;
+	EXPECT_EQ( warnings.size(), 1u );
+	ASSERT_EQ( loaded.GetNetwork().GetMetadata().size(), 1u );
+	EXPECT_EQ( loaded.GetNetwork().GetMetadata().at( "kept" ), "value" );
+
+	json["metadata"] = { { "key", true } };
+	WriteText( path, json.dump() );
+	EXPECT_FALSE( loaded.LoadFile( path, error ) ) << "metadata values must be strings";
+}
+
 TEST_F( EditorFixture, ExportWritesTheNetwork )
 {
 	const auto rest = Root().AddNode( cmf::AnimationNodeType::RestPose );

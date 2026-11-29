@@ -245,6 +245,7 @@ An abbreviated document:
         "version": 1,
         "skeleton": { "asset": "res:/characters/soldier.cmf", "name": "" },
         "parameters": [ { "name": "speed", "default": 0.0, "min": 0.0, "max": null } ],
+        "metadata": { "owner": "animation-team" },
         "embeddedAssets": [ "res:/characters/soldier_idle.cmf" ],
         "previewMeshes": [ "res:/characters/soldier.cmf", "res:/characters/soldier_head.cmf" ],
         "exportPath": "../export/soldier.can",
@@ -266,6 +267,9 @@ An abbreviated document:
 
 * ``format`` and ``version`` identify the file. CanEdit rejects documents of newer versions.
 * ``parameters`` are the control parameters in order. Limits without a value (``null``) are unbounded.
+* ``metadata`` holds key-value string pairs that are stored in the Metadata section of exported ``.can`` files (see
+  :doc:`../cmf/animationNetworkFormat`). It is optional and left out when empty. CanEdit has no UI for metadata yet;
+  edit the document to change it. Entries with an empty key are skipped.
 * ``graph`` is the root graph. ``view`` is the graph position at the top left corner of the view followed by the
   zoom. ``nodes`` lists the nodes with their type, name, position, input constants (one per input; ``null`` for no
   value) and type specific settings; Parameter nodes reference parameters by name. Subgraph nodes contain their graph

@@ -175,6 +175,11 @@ const can::NetworkData* AnimationNetwork::GetData() const
 	return m_data;
 }
 
+const cmf::Metadata* AnimationNetwork::GetMetadata() const
+{
+	return m_data ? detail::GetMetadata( m_file.data() ) : nullptr;
+}
+
 const cmf::Data* AnimationNetwork::GetAssetData( uint32_t assetIndex ) const
 {
 	if( assetIndex >= m_assets.size() || m_assets[assetIndex].state != AssetState::Loaded )

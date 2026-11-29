@@ -1329,6 +1329,46 @@ const std::vector<AnimationParameter>& AnimationNetworkBuilder::GetParameters() 
 	return m_parameters;
 }
 
+bool AnimationNetworkBuilder::SetMetadata( std::string_view key, std::string_view value )
+{
+	if( key.empty() )
+	{
+		return false;
+	}
+	auto it = m_metadata.find( key );
+	if( it == m_metadata.end() )
+	{
+		m_metadata.emplace( key, value );
+	}
+	else if( it->second != value )
+	{
+		it->second = value;
+	}
+	else
+	{
+		return true;
+	}
+	MarkModified();
+	return true;
+}
+
+bool AnimationNetworkBuilder::RemoveMetadata( std::string_view key )
+{
+	auto it = m_metadata.find( key );
+	if( it == m_metadata.end() )
+	{
+		return false;
+	}
+	m_metadata.erase( it );
+	MarkModified();
+	return true;
+}
+
+const std::map<std::string, std::string, std::less<>>& AnimationNetworkBuilder::GetMetadata() const
+{
+	return m_metadata;
+}
+
 AnimationGraphBuilder& AnimationNetworkBuilder::GetRootGraph()
 {
 	return *m_rootGraph;
@@ -2071,6 +2111,20 @@ private:
 		return data;
 	}
 
+	cmf::Metadata WriteMetadata()
+	{
+		cmf::Metadata metadata;
+		metadata.entries = m_allocator.AllocateSpan<cmf::MetadataEntry>( m_builder->m_metadata.size() );
+		auto* entry = metadata.entries.begin();
+		for( const auto& [key, value] : m_builder->m_metadata )
+		{
+			entry->key = m_allocator.AllocateString( key );
+			entry->value = m_allocator.AllocateString( value );
+			++entry;
+		}
+		return metadata;
+	}
+
 	static uint32_t Align( uint32_t offset )
 	{
 		constexpr uint32_t alignment = 8;
@@ -2082,8 +2136,19 @@ private:
 		auto network = Flatten( m_data );
 		PointersToOffsets( *reinterpret_cast<can::NetworkData*>( network.data.get() ) ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): Flatten returns the flattened root structure
 
+		FlattenedBuffer metadata;
+		if( !m_builder->m_metadata.empty() )
+		{
+			metadata = Flatten( WriteMetadata() );
+			PointersToOffsets( *reinterpret_cast<cmf::Metadata*>( metadata.data.get() ) ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): Flatten returns the flattened root structure
+		}
+
 		can::Header header;
 		Modify( header.sections, m_allocator ).push_back( { 0, static_cast<uint32_t>( network.size ), can::SectionType::Network } );
+		if( metadata.data )
+		{
+			Modify( header.sections, m_allocator ).push_back( { 0, static_cast<uint32_t>( metadata.size ), can::SectionType::Metadata } );
+		}
 		auto flattenedHeader = Flatten( header );
 		auto& fileHeader = *reinterpret_cast<can::Header*>( flattenedHeader.data.get() ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): Flatten returns the flattened root structure
 		fileHeader.headerSize = static_cast<uint32_t>( flattenedHeader.size );
@@ -2096,6 +2161,10 @@ private:
 		std::vector<uint8_t> result( offset, 0 );
 		const auto& sections = fileHeader.sections;
 		std::memcpy( result.data() + sections[0].offset, network.data.get(), network.size );
+		if( metadata.data )
+		{
+			std::memcpy( result.data() + sections[1].offset, metadata.data.get(), metadata.size );
+		}
 		PointersToOffsets( fileHeader );
 		std::memcpy( result.data(), flattenedHeader.data.get(), flattenedHeader.size );
 
@@ -2133,6 +2202,7 @@ void AnimationNetworkBuilder::Clear()
 	m_skeletonName.clear();
 	m_rootGraph = std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *this, nullptr, {}, false ) ); // NOLINT(modernize-make-unique): the constructor is private
 	m_parameters.clear();
+	m_metadata.clear();
 	m_embeddedAssets.clear();
 	MarkModified();
 }

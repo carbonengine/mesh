@@ -14,9 +14,10 @@ File Structure
 A CAN file consists of:
 
 #. A ``Header`` with the section table.
-#. The Network section, holding a ``NetworkData`` structure. It is the only section.
+#. The Network section, holding a ``NetworkData`` structure. It is always the first section.
+#. An optional Metadata section, holding a ``cmf::Metadata`` structure. If present, it is the last section.
 
-The section starts at an offset aligned to 8 bytes.
+Sections start at offsets aligned to 8 bytes and are stored in the order of the section table.
 
 Header
 ^^^^^^
@@ -42,7 +43,7 @@ Header
       - CRC32 of the rest of the file, starting after this field
     * - ``sections``
       - ``Span<Section>``
-      - Section table with a single entry: offset, size and type (``Network``) of the Network section
+      - Section table: offset, size and type (``Network`` or ``Metadata``) of each section
 
 Network Data
 ------------
@@ -149,13 +150,24 @@ don't depend on the bytecode of the expression parser.
 Identical arrays are stored once: when the file is written, spans with identical contents share their data.
 Programs that modify a CAN file in place must take into account that a change can affect several spans.
 
+Metadata
+--------
+
+The Metadata section stores key-value string pairs that describe the file, for example its origin. The network
+doesn't use them. The section holds a ``cmf::Metadata`` structure, the same one CMF files use (see
+:doc:`fileFormat`), with span offsets relative to the spans like in the Network section. Keys are non-empty and
+unique; ``AnimationNetworkBuilder`` writes the entries sorted by key. The section is left out when there are no
+entries.
+
 Validation
 ----------
 
 ``cmf::AnimationNetwork::Load`` rejects files that are not well formed. It checks:
 
 * The signature, version, header size and CRC.
-* That the file has a single section, the Network section, and that it lies within the file.
+* That the first section is the Network section, that the only other section, if any, is the Metadata section,
+  and that the sections lie within the file in table order without overlapping.
+* That the spans of the metadata lie within the Metadata section and that its keys are non-empty and unique.
 * That all spans are aligned and lie within the Network section, and that the embedded skeleton and animations are
   valid.
 * That all indices are in range: assets, embedded animations, parameters, graphs and node data. Each node data entry

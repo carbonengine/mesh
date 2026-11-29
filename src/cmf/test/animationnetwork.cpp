@@ -116,6 +116,11 @@ cmf::can::NetworkData& GetNetworkData( std::vector<uint8_t>& file )
 	return *reinterpret_cast<cmf::can::NetworkData*>( file.data() + GetHeader( file ).sections[0].offset ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): test access to the network section
 }
 
+cmf::Metadata& GetMetadata( std::vector<uint8_t>& file )
+{
+	return *reinterpret_cast<cmf::Metadata*>( file.data() + GetHeader( file ).sections[1].offset ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): test access to the metadata section
+}
+
 const cmf::can::AnimationSampleNode& GetSampleNode( const cmf::can::Graph& graph, uint32_t node )
 {
 	return graph.animationSampleNodes[graph.nodes[node].dataIndex];
@@ -360,17 +365,22 @@ TEST_F( RuntimeFixture, InvalidSectionsAreRejected )
 	cmf::AnimationNetwork network( loader );
 	ASSERT_EQ( GetHeader( valid ).sections.size(), 1u );
 
-	// Unknown section types, for example the removed EmbeddedCmf section
+	// Unknown section types
 	auto unknownType = valid;
-	const uint8_t unknownSectionType = 1;
+	const uint8_t unknownSectionType = 2;
 	std::memcpy( &GetHeader( unknownType ).sections[0].type, &unknownSectionType, sizeof( unknownSectionType ) );
 	UpdateCrc( unknownType );
-	EXPECT_EQ( network.Load( unknownType ).error, "Invalid section type" );
+	EXPECT_EQ( network.Load( unknownType ).error, "The first section must be the Network section" );
+
+	auto metadataFirst = valid;
+	GetHeader( metadataFirst ).sections[0].type = cmf::can::SectionType::Metadata;
+	UpdateCrc( metadataFirst );
+	EXPECT_EQ( network.Load( metadataFirst ).error, "The first section must be the Network section" );
 
 	auto noSections = valid;
 	GetHeader( noSections ).sections.byteSize = 0;
 	UpdateCrc( noSections );
-	EXPECT_EQ( network.Load( noSections ).error, "The file must have exactly one section" );
+	EXPECT_EQ( network.Load( noSections ).error, "The first section must be the Network section" );
 }
 
 TEST_F( RuntimeFixture, InvalidEmbeddedDataIsRejected )
@@ -505,10 +515,129 @@ TEST_F( RuntimeFixture, ClearReleasesEverything )
 	ASSERT_TRUE( builder.AddParameter( { "speed", 0.f, 0.f, 1.f } ) != cmf::AnimationNetworkBuilder::INVALID_PARAMETER );
 	auto& root = builder.GetRootGraph();
 	ExpectOk( root.SetAnimation( root.AddNode( cmf::AnimationNodeType::AnimationSample ), ASSET_PATH, MOVE_ANIMATION ) );
+	EXPECT_TRUE( builder.SetMetadata( "key", "value" ) );
 	builder.Clear();
 	EXPECT_TRUE( builder.GetRootGraph().GetNodes().empty() );
 	EXPECT_TRUE( builder.GetParameters().empty() );
+	EXPECT_TRUE( builder.GetMetadata().empty() );
 	EXPECT_EQ( loader.GetReferenceBalance( ASSET_PATH ), 0 );
+}
+
+// Metadata
+
+TEST_F( RuntimeFixture, BuilderEditsMetadata )
+{
+	cmf::AnimationNetworkBuilder builder( loader );
+	EXPECT_FALSE( builder.SetMetadata( "", "value" ) );
+	EXPECT_TRUE( builder.GetMetadata().empty() );
+
+	auto generation = builder.GetGeneration();
+	EXPECT_TRUE( builder.SetMetadata( "key", "first" ) );
+	EXPECT_NE( builder.GetGeneration(), generation );
+	generation = builder.GetGeneration();
+	EXPECT_TRUE( builder.SetMetadata( "key", "first" ) );
+	EXPECT_EQ( builder.GetGeneration(), generation );
+	EXPECT_TRUE( builder.SetMetadata( "key", "second" ) );
+	EXPECT_NE( builder.GetGeneration(), generation );
+	ASSERT_EQ( builder.GetMetadata().size(), 1u );
+	EXPECT_EQ( builder.GetMetadata().at( "key" ), "second" );
+
+	EXPECT_FALSE( builder.RemoveMetadata( "missing" ) );
+	generation = builder.GetGeneration();
+	EXPECT_TRUE( builder.RemoveMetadata( "key" ) );
+	EXPECT_NE( builder.GetGeneration(), generation );
+	EXPECT_TRUE( builder.GetMetadata().empty() );
+}
+
+TEST_F( RuntimeFixture, MetadataIsSavedSortedByKeyAndLoaded )
+{
+	cmf::AnimationNetworkBuilder builder( loader );
+	SetUpNetwork( builder );
+	EXPECT_TRUE( builder.SetMetadata( "source", "characters/soldier.cane" ) );
+	EXPECT_TRUE( builder.SetMetadata( "owner", "animation" ) );
+	EXPECT_TRUE( builder.SetMetadata( "empty", "" ) );
+	auto file = SaveNetwork( builder );
+
+	const auto& sections = GetHeader( file ).sections;
+	ASSERT_EQ( sections.size(), 2u );
+	EXPECT_EQ( sections[0].type, cmf::can::SectionType::Network );
+	EXPECT_EQ( sections[1].type, cmf::can::SectionType::Metadata );
+
+	cmf::AnimationNetwork network( loader );
+	EXPECT_EQ( network.GetMetadata(), nullptr );
+	ASSERT_TRUE( network.Load( file ) );
+	const auto* metadata = network.GetMetadata();
+	ASSERT_NE( metadata, nullptr );
+	ASSERT_EQ( metadata->entries.size(), 3u );
+	EXPECT_EQ( cmf::ToStdStringView( metadata->entries[0].key ), "empty" );
+	EXPECT_EQ( cmf::ToStdStringView( metadata->entries[0].value ), "" );
+	EXPECT_EQ( cmf::ToStdStringView( metadata->entries[1].key ), "owner" );
+	EXPECT_EQ( cmf::ToStdStringView( metadata->entries[1].value ), "animation" );
+	EXPECT_EQ( cmf::ToStdStringView( metadata->entries[2].key ), "source" );
+	EXPECT_EQ( cmf::ToStdStringView( metadata->entries[2].value ), "characters/soldier.cane" );
+}
+
+TEST_F( RuntimeFixture, FilesWithoutMetadataHaveNoMetadataSection )
+{
+	cmf::AnimationNetworkBuilder builder( loader );
+	SetUpNetwork( builder );
+	auto file = SaveNetwork( builder );
+	EXPECT_EQ( GetHeader( file ).sections.size(), 1u );
+
+	cmf::AnimationNetwork network( loader );
+	ASSERT_TRUE( network.Load( file ) );
+	EXPECT_NE( network.GetData(), nullptr );
+	EXPECT_EQ( network.GetMetadata(), nullptr );
+}
+
+TEST_F( RuntimeFixture, InvalidMetadataIsRejected )
+{
+	cmf::AnimationNetworkBuilder builder( loader );
+	SetUpNetwork( builder );
+	EXPECT_TRUE( builder.SetMetadata( "a", "1" ) );
+	EXPECT_TRUE( builder.SetMetadata( "b", "2" ) );
+	const auto valid = SaveNetwork( builder );
+	cmf::AnimationNetwork network( loader );
+	ASSERT_TRUE( network.Load( valid ) );
+
+	// The CRC covers the metadata
+	auto file = valid;
+	file.back() ^= 1;
+	EXPECT_EQ( network.Load( file ).error, "CRC mismatch" );
+
+	file = valid;
+	GetMetadata( file ).entries[1].key.data()[0] = 'a';
+	UpdateCrc( file );
+	EXPECT_EQ( network.Load( file ).error, "Invalid metadata: Meta data contains duplicate keys" );
+
+	file = valid;
+	GetMetadata( file ).entries[0].key.byteSize = 0;
+	UpdateCrc( file );
+	EXPECT_EQ( network.Load( file ).error, "Invalid metadata: Meta data contains empty key" );
+
+	file = valid;
+	GetHeader( file ).sections[1].size = sizeof( cmf::Metadata );
+	UpdateCrc( file );
+	EXPECT_EQ( network.Load( file ).error.rfind( "Invalid metadata: Meta data contains invalid span pointers", 0 ), 0u );
+
+	file = valid;
+	GetHeader( file ).sections[1].size = sizeof( cmf::Metadata ) - 1;
+	UpdateCrc( file );
+	EXPECT_EQ( network.Load( file ).error, "Metadata section is too small" );
+
+	file = valid;
+	GetHeader( file ).sections[1].type = cmf::can::SectionType::Network;
+	UpdateCrc( file );
+	EXPECT_EQ( network.Load( file ).error, "Invalid section type" );
+
+	// Sections must not overlap
+	file = valid;
+	GetHeader( file ).sections[1].offset = GetHeader( file ).sections[0].offset;
+	UpdateCrc( file );
+	EXPECT_EQ( network.Load( file ).error, "Invalid section bounds" );
+
+	EXPECT_EQ( network.GetData(), nullptr );
+	EXPECT_EQ( network.GetMetadata(), nullptr );
 }
 
 // Runtime network

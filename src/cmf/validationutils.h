@@ -19,6 +19,10 @@ std::string ValidateSkeleton( const cmf::Skeleton& skeleton );
 /** Checks the contents of an animation whose spans are known to be valid. Returns an empty string when valid. */
 std::string ValidateAnimation( const cmf::Animation& animation );
 
+/** Checks the spans of a metadata structure stored in a section of sectionSize bytes starting at metadata, and that
+ * its keys are non-empty and unique. Returns an empty string when valid. */
+std::string ValidateMetadata( const cmf::Metadata& metadata, size_t sectionSize );
+
 /** Recursively checks that every span reachable from value is aligned and lies within [base, base + totalSize).
  * Returns an empty string when valid, otherwise a description of the first problem found. */
 template <typename T>

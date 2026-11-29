@@ -422,6 +422,27 @@ network. ``Save`` fails if the network references a skeleton or animation that t
     std::vector<uint8_t> file;
     const auto saved = builder.Save( file ); // Stores the first skeleton and the "idle" animation of the file
 
+Metadata
+^^^^^^^^
+
+Like CMF files, CAN files can store metadata: key-value string pairs that describe the file, for example where it
+comes from. The network doesn't use them. ``AnimationNetworkBuilder::SetMetadata`` adds or changes an entry and
+``RemoveMetadata`` removes one; keys must not be empty. ``Save`` stores the entries in the Metadata section of the
+file, and ``AnimationNetwork::GetMetadata`` returns them after loading, or ``nullptr`` if the file has none:
+
+.. code-block:: cpp
+
+    builder.SetMetadata( "source", "characters/soldier.cane" );
+
+    // After loading the saved file
+    if( const cmf::Metadata* metadata = network.GetMetadata() )
+    {
+        for( const auto& entry : metadata->entries )
+        {
+            // cmf::ToStdString( entry.key ), cmf::ToStdString( entry.value )
+        }
+    }
+
 Playing Networks
 ----------------
 

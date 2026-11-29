@@ -1136,6 +1136,10 @@ std::string ValidateAnimation( const cmf::Animation& animation )
 	return IsAnimationValid( animation );
 }
 
+std::string ValidateMetadata( const cmf::Metadata& metadata, size_t sectionSize )
+{
+	return IsMetadataValid( metadata, sectionSize );
+}
 }
 
 namespace cmf

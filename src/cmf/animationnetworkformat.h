@@ -210,13 +210,16 @@ can::SocketType GetInputType( const can::NetworkData& data, const can::Graph& gr
 can::SocketType GetOutputType( const can::NetworkData& data, const can::Graph& graph, const can::Node& node, uint32_t socket );
 std::string GetInputName( const can::NetworkData& data, const can::Graph& graph, const can::Node& node, uint32_t socket );
 
-/** Checks that a CAN file is well formed: header, section, CRC, span bounds, embedded skeleton and animations, all indices,
+/** Checks that a CAN file is well formed: header, sections, CRC, span bounds, metadata, embedded skeleton and animations, all indices,
 * socket types, one edge per input and no cycles. Networks that are well formed may still be incomplete (for example,
 * have unconnected inputs); those problems are reported by AnimationNetwork::GetErrors. */
 ValidationResult ValidateCanFile( const void* data, size_t size );
 
 /** Returns the network data of a validated CAN file. */
 const can::NetworkData& GetNetworkData( const void* file );
+
+/** Returns the metadata of a validated CAN file, or nullptr if the file has no Metadata section. */
+const cmf::Metadata* GetMetadata( const void* file );
 
 /** Returns the skeleton with the given name, or the first skeleton if the name is empty. */
 const cmf::Skeleton* FindSkeleton( const cmf::Data& data, std::string_view name );

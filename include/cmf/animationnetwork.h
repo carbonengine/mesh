@@ -167,6 +167,10 @@ public:
 	/** @brief Returns the network description, or nullptr if no network is loaded. */
 	[[nodiscard]] CARBON_MESH_EXPORT const can::NetworkData* GetData() const;
 
+	/** @brief Returns the metadata stored in the file, or nullptr if no network is loaded or the file has no
+	* metadata. */
+	[[nodiscard]] CARBON_MESH_EXPORT const cmf::Metadata* GetMetadata() const;
+
 	/** @brief Returns the loaded data of an external asset in can::NetworkData::assets, or nullptr if it isn't loaded. */
 	[[nodiscard]] CARBON_MESH_EXPORT const cmf::Data* GetAssetData( uint32_t assetIndex ) const;
 
