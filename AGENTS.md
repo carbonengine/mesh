@@ -148,14 +148,16 @@ Run `python scripts/run_clang_tidy.py --help` for all options (`--preset`, `--bu
 
 A C++ change is done only when **all** of these pass. In your summary, report what you ran and the result of each step. If you skipped a step, say which one and why.
 
-1. **Format and static analysis**: `python scripts/run_clang_tidy.py` exits 0. Use `--fix-format` if formatting fails, and fix clang-tidy findings in the code.
-2. **Build with no compiler warnings**: build every target your change affects, in an existing build directory configured with `BUILD_TOOLS=ON` (a preset directory or your own local one), using the configuration that matches it (see [Build](#build)). A library change affects every target. A tool change affects only that tool. Warnings are errors, so a successful build means no warnings. The glslc `GL_KHR_vulkan_glsl` warning is the known exception.
+1. **Build with no compiler warnings**: build every target your change affects, in an existing build directory configured with `BUILD_TOOLS=ON` (a preset directory or your own local one), using the configuration that matches it (see [Build](#build)). A library change affects every target. A tool change affects only that tool. Warnings are errors, so a successful build means no warnings. The glslc `GL_KHR_vulkan_glsl` warning is the known exception.
+2. **Format and static analysis**: `python scripts/run_clang_tidy.py` exits 0. Use `--fix-format` if formatting fails, and fix clang-tidy findings in the code.
 3. **Tests**: for library changes, add or update tests in `src/cmf/test/` and run `ctest --test-dir <build-dir> -C <config>`. All tests must pass.
 4. **Related updates**:
    - Docs in `doc/source/` for new or changed features (see [Documentation](#documentation)).
    - New source files added to their `CMakeLists.txt` lists.
    - `CMF_PROCESSOR_VERSION` bumped for user-visible `cmfprocessor` changes.
    - Ask before any change to the on-disk format (`v1.h`).
+
+If you change code during or after a step, repeat the earlier steps for that code. For example, rebuild and rerun the tests after fixing clang-tidy findings, and rerun clang-tidy after fixing a test failure. Formatting-only changes from `--fix-format` are the exception: they don't need a rebuild or a test run.
 
 ## Workflow
 
