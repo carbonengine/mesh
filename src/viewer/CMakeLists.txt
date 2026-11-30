@@ -33,14 +33,66 @@ find_package(Python3 COMPONENTS Interpreter REQUIRED)
 if(APPLE)
     set( ENV{VK_LAYER_PATH} "${VCPKG_INSTALLED_PATH}/share/vulkan/explicit_layer.d")
     set( GLSLC_EXECUTABLE "${VCPKG_INSTALLED_PATH}/tools/shaderc/glslc")
-    set( ENV{VK_DRIVER_FILES} "${_VCPKG_INSTALLED_DIR}/../../vendor/github.com/moltenVK/MoltenVK/dylib/macOS/MoltenVK_icd.json")
+    set( CMAKE_INSTALL_RPATH "@executable_path" )
+else()
+    set( CMAKE_INSTALL_RPATH "$ORIGIN/" )
 endif()
-
-set( CMAKE_INSTALL_RPATH "$ORIGIN/" )
 
 message(STATUS "Using glslc executable at: ${GLSLC_EXECUTABLE}")
 message(STATUS "VK layer path: $ENV{VK_LAYER_PATH}")
-message(STATUS "VK VK_DRIVER_FILES path: $ENV{VK_DRIVER_FILES}")
+
+# macOS has no native Vulkan driver, so we build MoltenVK (Vulkan on top of Metal) from the vendored submodule and
+# deploy libMoltenVK.dylib + MoltenVK_icd.json next to the executable. main.cpp points the Vulkan loader at that
+# manifest at startup. MoltenVK is built as a separate CMake project so it neither sees our toolchain / vcpkg
+# settings nor our custom build configurations (Internal, TrinityDev, ...); it is always built as Release.
+if(APPLE)
+    include(ExternalProject)
+
+    get_filename_component(MOLTENVK_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/github.com/moltenVK" ABSOLUTE)
+    set(MOLTENVK_INSTALL_DIR "${CMAKE_CURRENT_BINARY_DIR}/MoltenVK-install")
+    set(MOLTENVK_DYLIB "${MOLTENVK_INSTALL_DIR}/lib/libMoltenVK.dylib")
+    # this manifest uses a library_path relative to itself ("./libMoltenVK.dylib"), which is what we want when deploying
+    set(MOLTENVK_ICD_JSON "${MOLTENVK_SOURCE_DIR}/MoltenVK/icd/MoltenVK_icd.json")
+
+    if(NOT EXISTS "${MOLTENVK_SOURCE_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "MoltenVK submodule not found at ${MOLTENVK_SOURCE_DIR}. Run: git submodule update --init vendor/github.com/moltenVK")
+    endif()
+
+    if(CMAKE_GENERATOR MATCHES "Ninja")
+        set(MOLTENVK_GENERATOR "Ninja")
+        set(MOLTENVK_MAKE_PROGRAM_ARG "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}")
+    else()
+        set(MOLTENVK_GENERATOR "Unix Makefiles")
+        set(MOLTENVK_MAKE_PROGRAM_ARG "")
+    endif()
+
+    # CMAKE_OSX_ARCHITECTURES may be a list (e.g. "arm64;x86_64"), which must survive being passed through CMAKE_ARGS
+    string(REPLACE ";" "|" MOLTENVK_OSX_ARCHITECTURES "${CMAKE_OSX_ARCHITECTURES}")
+
+    ExternalProject_Add(MoltenVKBuild
+        LIST_SEPARATOR |
+        SOURCE_DIR "${MOLTENVK_SOURCE_DIR}"
+        BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/MoltenVK-build"
+        INSTALL_DIR "${MOLTENVK_INSTALL_DIR}"
+        CMAKE_GENERATOR "${MOLTENVK_GENERATOR}"
+        CMAKE_ARGS
+            ${MOLTENVK_MAKE_PROGRAM_ARG}
+            -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
+            -DCMAKE_INSTALL_LIBDIR=lib
+            "-DCMAKE_OSX_ARCHITECTURES=${MOLTENVK_OSX_ARCHITECTURES}"
+            "-DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+            -DMVK_EXCLUDE_SPIRV_TOOLS=ON
+            -DMVK_EXCLUDE_CEREAL=ON
+            -DMVK_CONFIG_LOG_LEVEL=warn
+        BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --parallel
+        INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR> --config Release
+        BUILD_BYPRODUCTS "${MOLTENVK_DYLIB}"
+        USES_TERMINAL_CONFIGURE TRUE
+        USES_TERMINAL_BUILD TRUE
+    )
+    message(STATUS "MoltenVK will be built from ${MOLTENVK_SOURCE_DIR}")
+endif()
 
 
 file( GLOB SHADERS
@@ -145,7 +197,15 @@ set_target_properties(CarbonMeshViewer PROPERTIES
     CXX_STANDARD 17
     CXX_STANDARD_REQUIRED YES
     BUILD_WITH_INSTALL_RPATH FALSE
-    LINK_FLAGS "-Wl,-rpath,./"
+    BUILD_RPATH "@executable_path"
+)
+
+add_dependencies(CarbonMeshViewer MoltenVKBuild)
+
+# deploy MoltenVK next to the executable so the viewer can be run straight from the build folder
+add_custom_command(TARGET CarbonMeshViewer POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MOLTENVK_DYLIB}" "${MOLTENVK_ICD_JSON}" $<TARGET_FILE_DIR:CarbonMeshViewer>
+    COMMENT "Copying MoltenVK next to CarbonMeshViewer"
 )
 else()
 set_target_properties(CarbonMeshViewer PROPERTIES
@@ -165,8 +225,8 @@ endif()
 IF (APPLE)
     # Automatically set Xcode scheme environment variables for Vulkan when building on macOS with Xcode
     if(APPLE AND CMAKE_GENERATOR STREQUAL "Xcode")
+        # VK_DRIVER_FILES is intentionally not set here: main.cpp resolves the MoltenVK manifest next to the executable
         set(xcode_environment_variables "")
-        list( APPEND xcode_environment_variables "VK_DRIVER_FILES=$ENV{VK_DRIVER_FILES}" )
         list( APPEND xcode_environment_variables "VK_LAYER_PATH=$ENV{VK_LAYER_PATH}" )
         set_target_properties(CarbonMeshViewer PROPERTIES
             XCODE_SCHEME_ENVIRONMENT "${xcode_environment_variables}"
@@ -194,11 +254,20 @@ if (INSTALL_TO_MONOLITH)
 		FILES $<TARGET_RUNTIME_DLLS:CarbonMeshViewer>
 		DESTINATION bin/${CCP_PLATFORM}/${CCP_ARCHITECTURE}/${CCP_TOOLSET}/
 	)
+	set(VIEWER_RUNTIME_DESTINATION bin/${CCP_PLATFORM}/${CCP_ARCHITECTURE}/${CCP_TOOLSET}/)
 else()
 	install(
 			TARGETS CarbonMeshViewer
 			CONFIGURATIONS ${CMAKE_CONFIGURATION_TYPES}
 			RUNTIME DESTINATION bin
+	)
+	set(VIEWER_RUNTIME_DESTINATION bin)
+endif()
+
+if(APPLE)
+	install(
+		FILES "${MOLTENVK_DYLIB}" "${MOLTENVK_ICD_JSON}"
+		DESTINATION ${VIEWER_RUNTIME_DESTINATION}
 	)
 endif()
 
