@@ -151,14 +151,23 @@ public:
 	* @param path Asset path; it does not have to be a file system path.
 	* @param onLoaded Callback invoked exactly once on the calling thread, possibly before this function returns.
 	*/
-	CARBON_MESH_EXPORT virtual void RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded );
+	virtual void RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded ) // NOLINT(performance-unnecessary-value-param): the signature is defined by the interface
+	{
+		// The defaults are inline: with an out-of-line virtual function, Clang and GCC emit the vtable and type info
+		// only in the library, which doesn't export them, so loaders in other modules would fail to link
+		static_cast<void>( path );
+		onLoaded( nullptr );
+	}
 
 	/** @brief Tells the loader that the network no longer needs the file requested with RequestLoadNetwork.
 	* ReleaseNetwork is called once for every RequestLoadNetwork, also when loading is still in progress or failed.
 	* The default implementation does nothing.
 	* @param path Asset path previously passed to RequestLoadNetwork.
 	*/
-	CARBON_MESH_EXPORT virtual void ReleaseNetwork( std::string_view path );
+	virtual void ReleaseNetwork( std::string_view path )
+	{
+		static_cast<void>( path );
+	}
 };
 
 namespace can

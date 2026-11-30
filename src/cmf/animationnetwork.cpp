@@ -147,15 +147,6 @@ void ValidateStateMachine( const can::NetworkData& data, const can::StateMachine
 }
 }
 
-void AnimationAssetLoader::RequestLoadNetwork( std::string_view /*path*/, NetworkCallback onLoaded ) // NOLINT(performance-unnecessary-value-param): the signature is defined by the interface
-{
-	onLoaded( nullptr );
-}
-
-void AnimationAssetLoader::ReleaseNetwork( std::string_view /*path*/ )
-{
-}
-
 struct AnimationNetwork::Problems
 {
 	std::vector<std::string> errors;
