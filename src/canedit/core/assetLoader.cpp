@@ -127,17 +127,16 @@ void FileAssetLoader::RequestLoadNetwork( std::string_view path, NetworkCallback
 		std::string error;
 		const auto physical = m_resolver->Resolve( path, &error );
 		entry.loaded = physical && ReadFile( *physical, entry.bytes, error );
+		if( entry.loaded )
+		{
+			const auto result = cmf::can::ValidateFile( entry.bytes.data(), entry.bytes.size() );
+			entry.loaded = result.valid;
+			error = "'" + physical->u8string() + "': invalid CAN file: " + result.error;
+		}
 		entry.error = entry.loaded ? std::string() : error;
 	}
 	++entry.references;
-	if( entry.loaded )
-	{
-		onLoaded( entry.bytes.data(), entry.bytes.size() );
-	}
-	else
-	{
-		onLoaded( nullptr, 0 );
-	}
+	onLoaded( entry.loaded ? &cmf::can::GetNetworks( entry.bytes.data() ) : nullptr );
 }
 
 void FileAssetLoader::ReleaseNetwork( std::string_view path )

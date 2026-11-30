@@ -641,9 +641,6 @@ public:
 	* referenced networks), or nullptr if it isn't referenced, loaded or failed to load. */
 	[[nodiscard]] CARBON_MESH_EXPORT const can::NetworkData* GetReferencedNetwork( std::string_view networkPath ) const;
 
-	/** @brief Returns why a referenced CAN file failed to load, or an empty string. */
-	[[nodiscard]] CARBON_MESH_EXPORT std::string GetReferencedNetworkError( std::string_view networkPath ) const;
-
 	/** @brief Saves the network in the CAN format.
 	*
 	* Only used nodes are stored: nodes connected, directly or through other nodes, to the Output node of the root
@@ -713,7 +710,7 @@ private:
 	{
 		AssetState state = AssetState::Pending;
 		const can::Networks* networks = nullptr;
-		/** Why loading failed, if known. */
+		/** Why loading failed, if the builder knows it; the loader reports why it couldn't load a file. */
 		std::string error;
 		/** Number of NetworkReference nodes of this network referencing the file. */
 		uint32_t referenceCount = 0;
@@ -731,7 +728,7 @@ private:
 	void AcquireNetwork( const std::string& networkPath );
 	void ReleaseNetwork( const std::string& networkPath );
 	void LoadNetwork( const std::string& networkPath, NetworkEntry& entry );
-	void OnNetworkLoaded( uint32_t requestId, const uint8_t* data, size_t size );
+	void OnNetworkLoaded( uint32_t requestId, const can::Networks* networks );
 	void UpdateReferencedNetworks();
 	[[nodiscard]] std::vector<std::string> FindReferenceCycle( const std::string& networkPath ) const;
 	void ValidateNetworkReference( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationNetworkReferenceSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;

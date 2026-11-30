@@ -121,9 +121,9 @@ class AnimationAssetLoader
 public:
 	/** Callback receiving the loaded data, or nullptr if loading failed. */
 	using Callback = std::function<void( const cmf::Data* )>;
-	/** Callback receiving the contents of a CAN file, or nullptr and 0 if loading failed. The data must be aligned to
-	* 8 bytes. */
-	using NetworkCallback = std::function<void( const uint8_t* data, size_t size )>;
+	/** Callback receiving the networks of a loaded CAN file, or nullptr if loading failed. The loader validates the
+	* file with can::ValidateFile before passing its networks (see can::GetNetworks). */
+	using NetworkCallback = std::function<void( const can::Networks* )>;
 
 	AnimationAssetLoader() = default;
 	AnimationAssetLoader( const AnimationAssetLoader& ) = default;
@@ -147,7 +147,7 @@ public:
 	/** @brief Starts loading a CAN file referenced by a NetworkReference node.
 	*
 	* The default implementation reports a failure, so loaders that don't support network references play the rest
-	* pose for them. The network validates the file contents.
+	* pose for them. The loader must validate the file (see can::ValidateFile); the network uses the data as given.
 	* @param path Asset path; it does not have to be a file system path.
 	* @param onLoaded Callback invoked exactly once on the calling thread, possibly before this function returns.
 	*/
@@ -160,6 +160,21 @@ public:
 	*/
 	CARBON_MESH_EXPORT virtual void ReleaseNetwork( std::string_view path );
 };
+
+namespace can
+{
+/** @brief Checks that the contents of a CAN file are well formed: header, sections, CRC, span bounds, metadata,
+* embedded data, all indices, socket types and cycles. References to external networks are not followed.
+*
+* Loaders call it before passing the networks of a CAN file to AnimationAssetLoader::NetworkCallback. The data must be
+* aligned to 8 bytes.
+*/
+[[nodiscard]] CARBON_MESH_EXPORT ValidationResult ValidateFile( const void* data, size_t size );
+
+/** @brief Returns the networks of a CAN file that passed ValidateFile. The networks are read in place, so the file
+* contents must stay valid while they are used. */
+[[nodiscard]] CARBON_MESH_EXPORT const Networks& GetNetworks( const void* file );
+}
 
 /** @brief A read-only animation network loaded from a CAN file.
 *
@@ -239,7 +254,7 @@ private:
 	void AddFileNetworks( uint32_t fileIndex, const can::Networks& networks );
 	void RequestAssets( uint32_t networkIndex );
 	void OnAssetLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cmf::Data* data );
-	void OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, const uint8_t* data, size_t size );
+	void OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, const can::Networks* networks );
 	[[nodiscard]] const cmf::Data* GetAssetData( uint32_t networkIndex, uint32_t assetIndex ) const;
 	[[nodiscard]] const Animation* GetAnimation( uint32_t networkIndex, const can::AnimationSampleNode& node ) const;
 	[[nodiscard]] uint32_t GetReferencedNetwork( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;

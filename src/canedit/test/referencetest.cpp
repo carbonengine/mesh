@@ -79,14 +79,10 @@ struct ReferenceFixture : public EditorFixture
 
 TEST_F( ReferenceFixture, LoaderReadsNetworkFiles )
 {
-	const uint8_t* loaded = nullptr;
-	size_t loadedSize = 0;
-	loader.RequestLoadNetwork( CHILD_REFERENCE, [&loaded, &loadedSize]( const uint8_t* data, size_t size ) {
-		loaded = data;
-		loadedSize = size;
-	} );
+	const cmf::can::Networks* loaded = nullptr;
+	loader.RequestLoadNetwork( CHILD_REFERENCE, [&loaded]( const cmf::can::Networks* networks ) { loaded = networks; } );
 	ASSERT_NE( loaded, nullptr );
-	EXPECT_EQ( loadedSize, std::filesystem::file_size( directory.GetPath() / CHILD_FILE ) );
+	EXPECT_EQ( loaded->networks.size(), 1u );
 	EXPECT_EQ( loader.GetReferenceCount( CHILD_REFERENCE ), 1u );
 	EXPECT_TRUE( loader.IsLoaded( CHILD_REFERENCE ) );
 	loader.ReleaseNetwork( CHILD_REFERENCE );
@@ -96,11 +92,25 @@ TEST_F( ReferenceFixture, LoaderReadsNetworkFiles )
 TEST_F( ReferenceFixture, LoaderReportsMissingNetworkFiles )
 {
 	bool failed = false;
-	loader.RequestLoadNetwork( "res:/missing.can", [&failed]( const uint8_t* data, size_t /*size*/ ) { failed = data == nullptr; } );
+	loader.RequestLoadNetwork( "res:/missing.can", [&failed]( const cmf::can::Networks* networks ) { failed = networks == nullptr; } );
 	EXPECT_TRUE( failed );
 	EXPECT_NE( loader.GetError( "res:/missing.can" ), nullptr );
 	loader.ReleaseNetwork( "res:/missing.can" );
 	EXPECT_EQ( loader.GetError( "res:/missing.can" ), nullptr );
+}
+
+TEST_F( ReferenceFixture, LoaderValidatesNetworkFiles )
+{
+	auto file = BuildChild( {} );
+	file.back() ^= 1;
+	WriteFile( directory.GetPath() / "networks/corrupt.can", file );
+	bool failed = false;
+	loader.RequestLoadNetwork( "res:/networks/corrupt.can", [&failed]( const cmf::can::Networks* networks ) { failed = networks == nullptr; } );
+	EXPECT_TRUE( failed );
+	const auto* error = loader.GetError( "res:/networks/corrupt.can" );
+	ASSERT_NE( error, nullptr );
+	EXPECT_NE( error->find( "CRC mismatch" ), std::string::npos ) << *error;
+	loader.ReleaseNetwork( "res:/networks/corrupt.can" );
 }
 
 TEST_F( ReferenceFixture, ReferenceNodesAreSavedAndLoaded )

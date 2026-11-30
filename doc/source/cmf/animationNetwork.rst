@@ -603,7 +603,15 @@ is passed to the constructors of ``AnimationNetworkBuilder`` and ``AnimationNetw
 
         void RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded ) override
         {
-            // Start loading a CAN file; call onLoaded( data, size ) with its contents, or onLoaded( nullptr, 0 )
+            // Start loading a CAN file; once it is read:
+            if( cmf::can::ValidateFile( file.data(), file.size() ) )
+            {
+                onLoaded( &cmf::can::GetNetworks( file.data() ) );
+            }
+            else
+            {
+                onLoaded( nullptr );
+            }
         }
 
         void ReleaseNetwork( std::string_view path ) override
@@ -614,8 +622,13 @@ is passed to the constructors of ``AnimationNetworkBuilder`` and ``AnimationNetw
 
 ``RequestLoadNetwork`` and ``ReleaseNetwork`` are only needed for networks with NetworkReference nodes. Their default
 implementations report a failure, so a loader that doesn't implement them plays the rest pose for referenced
-networks. The network validates the contents of CAN files itself; the data must be aligned to 8 bytes, which
-``std::vector<uint8_t>`` buffers are.
+networks.
+
+Like CMF data, CAN files are passed parsed: the loader validates a file once with ``cmf::can::ValidateFile`` and
+passes the result of ``cmf::can::GetNetworks``, which reads the networks in place from the file contents. Networks use
+the data as given, so a loader must not pass files that failed validation; it reports why a file couldn't be loaded
+itself, if it wants to. All networks and builders that reference a file share the loaded data. The file contents must
+be aligned to 8 bytes, which ``std::vector<uint8_t>`` buffers are.
 
 The contract between networks and the loader is:
 

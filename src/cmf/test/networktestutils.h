@@ -232,14 +232,15 @@ private:
 
 	void CallNetworkCallback( std::string_view path, const NetworkCallback& callback ) const
 	{
+		// Like real loaders, files are validated before their networks are passed on
 		auto it = m_networks.find( std::string( path ) );
-		if( it == m_networks.end() )
+		if( it == m_networks.end() || !cmf::can::ValidateFile( it->second.data(), it->second.size() ) )
 		{
-			callback( nullptr, 0 );
+			callback( nullptr );
 		}
 		else
 		{
-			callback( it->second.data(), it->second.size() );
+			callback( &cmf::can::GetNetworks( it->second.data() ) );
 		}
 	}
 

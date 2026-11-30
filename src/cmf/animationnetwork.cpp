@@ -149,7 +149,7 @@ void ValidateStateMachine( const can::NetworkData& data, const can::StateMachine
 
 void AnimationAssetLoader::RequestLoadNetwork( std::string_view /*path*/, NetworkCallback onLoaded ) // NOLINT(performance-unnecessary-value-param): the signature is defined by the interface
 {
-	onLoaded( nullptr, 0 );
+	onLoaded( nullptr );
 }
 
 void AnimationAssetLoader::ReleaseNetwork( std::string_view /*path*/ )
@@ -186,7 +186,7 @@ ValidationResult AnimationNetwork::Load( std::vector<uint8_t> file )
 	m_file = std::move( file );
 	m_data = &detail::GetNetworkData( m_file.data() );
 	++m_loadId;
-	m_files.push_back( { {}, detail::LoadState::Loaded, {}, can::NO_INDEX } );
+	m_files.push_back( { {}, detail::LoadState::Loaded, can::NO_INDEX } );
 	++m_requestDepth;
 	AddFileNetworks( 0, detail::GetNetworks( m_file.data() ) );
 	--m_requestDepth;
@@ -245,13 +245,13 @@ void AnimationNetwork::RequestAssets( uint32_t networkIndex )
 				continue;
 			}
 			const auto fileIndex = static_cast<uint32_t>( m_files.size() );
-			m_files.push_back( { std::string( path ), detail::LoadState::Pending, {}, can::NO_INDEX } );
+			m_files.push_back( { std::string( path ), detail::LoadState::Pending, can::NO_INDEX } );
 			m_networks[networkIndex].assetFiles[i] = fileIndex;
 			// The callback may run before RequestLoadNetwork returns
-			m_loader->RequestLoadNetwork( path, [this, alive = std::move( alive ), loadId, fileIndex]( const uint8_t* bytes, size_t size ) {
+			m_loader->RequestLoadNetwork( path, [this, alive = std::move( alive ), loadId, fileIndex]( const can::Networks* networks ) {
 				if( !alive.expired() )
 				{
-					OnNetworkLoaded( loadId, fileIndex, bytes, size );
+					OnNetworkLoaded( loadId, fileIndex, networks );
 				}
 			} );
 		}
@@ -311,27 +311,23 @@ void AnimationNetwork::OnAssetLoaded( uint32_t loadId, uint32_t networkIndex, ui
 	CompileIfReady();
 }
 
-void AnimationNetwork::OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, const uint8_t* data, size_t size )
+void AnimationNetwork::OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, const can::Networks* networks )
 {
 	if( loadId != m_loadId )
 	{
 		return;
 	}
 	auto& file = m_files[fileIndex];
-	if( data == nullptr )
+	if( networks == nullptr )
 	{
 		file.state = detail::LoadState::Failed;
-	}
-	else if( auto result = detail::ValidateCanFile( data, size ); !result )
-	{
-		file.state = detail::LoadState::Failed;
-		file.error = result.error;
 	}
 	else
 	{
+		// The loader validated the file
 		file.state = detail::LoadState::Loaded;
 		++m_requestDepth;
-		AddFileNetworks( fileIndex, detail::GetNetworks( data ) );
+		AddFileNetworks( fileIndex, *networks );
 		--m_requestDepth;
 	}
 	CompileIfReady();
@@ -619,7 +615,7 @@ void AnimationNetwork::ValidateNetworkReference( uint32_t networkIndex, const ca
 		const auto& file = m_files[network.assetFiles[node.assetIndex]];
 		if( file.state == detail::LoadState::Failed )
 		{
-			problems.warnings.push_back( prefix + "failed to load " + name + ( file.error.empty() ? "" : ": " + file.error ) );
+			problems.warnings.push_back( prefix + "failed to load " + name );
 			return;
 		}
 		if( file.state != detail::LoadState::Loaded )
@@ -695,6 +691,19 @@ AnimationNodeTypeInfo GetAnimationNodeTypeInfo( AnimationNodeType type )
 	// Subgraph nodes reference their graph instead of having settings; StateMachine nodes have both
 	result.hasSettings = info.hasData && type != AnimationNodeType::Subgraph;
 	return result;
+}
+
+namespace can
+{
+ValidationResult ValidateFile( const void* data, size_t size )
+{
+	return cmf::detail::ValidateCanFile( data, size );
+}
+
+const Networks& GetNetworks( const void* file )
+{
+	return cmf::detail::GetNetworks( file );
+}
 }
 
 namespace detail

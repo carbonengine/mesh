@@ -1780,12 +1780,6 @@ const can::NetworkData* AnimationNetworkBuilder::GetReferencedNetwork( std::stri
 	return it->second.networks->networks.data();
 }
 
-std::string AnimationNetworkBuilder::GetReferencedNetworkError( std::string_view networkPath ) const
-{
-	auto it = m_networks.find( networkPath );
-	return it == m_networks.end() ? std::string() : it->second.error;
-}
-
 uint64_t AnimationNetworkBuilder::GetGeneration() const
 {
 	return m_generation;
@@ -1859,15 +1853,15 @@ void AnimationNetworkBuilder::LoadNetwork( const std::string& networkPath, Netwo
 	std::weak_ptr<bool> alive = m_aliveToken;
 	const auto requestId = entry.requestId;
 	// The callback may run before RequestLoadNetwork returns, so the entry must be fully set up at this point
-	m_loader->RequestLoadNetwork( networkPath, [this, alive = std::move( alive ), requestId]( const uint8_t* data, size_t size ) {
+	m_loader->RequestLoadNetwork( networkPath, [this, alive = std::move( alive ), requestId]( const can::Networks* networks ) {
 		if( !alive.expired() )
 		{
-			OnNetworkLoaded( requestId, data, size );
+			OnNetworkLoaded( requestId, networks );
 		}
 	} );
 }
 
-void AnimationNetworkBuilder::OnNetworkLoaded( uint32_t requestId, const uint8_t* data, size_t size )
+void AnimationNetworkBuilder::OnNetworkLoaded( uint32_t requestId, const can::Networks* networks )
 {
 	auto it = std::find_if( m_networks.begin(), m_networks.end(), [requestId]( const auto& network ) { return network.second.requestId == requestId; } );
 	if( it == m_networks.end() || it->second.embedded )
@@ -1875,21 +1869,10 @@ void AnimationNetworkBuilder::OnNetworkLoaded( uint32_t requestId, const uint8_t
 		// The request was released or superseded
 		return;
 	}
+	// The loader validated the file
 	auto& entry = it->second;
-	if( data == nullptr )
-	{
-		entry.state = AssetState::Failed;
-	}
-	else if( auto result = detail::ValidateCanFile( data, size ); !result )
-	{
-		entry.state = AssetState::Failed;
-		entry.error = result.error;
-	}
-	else
-	{
-		entry.state = AssetState::Loaded;
-		entry.networks = &detail::GetNetworks( data );
-	}
+	entry.state = networks ? AssetState::Loaded : AssetState::Failed;
+	entry.networks = networks;
 	UpdateReferencedNetworks();
 	MarkModified();
 }

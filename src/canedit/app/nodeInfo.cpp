@@ -64,8 +64,7 @@ void DiagnoseReference( const cmf::AnimationGraphBuilder& graph, cmf::AnimationN
 	{
 		if( !network.HasPendingAssets() )
 		{
-			const auto error = network.GetReferencedNetworkError( reference.networkPath );
-			issues.warnings.push_back( "'" + reference.networkPath + "' failed to load" + ( error.empty() ? std::string() : " (" + error + ")" ) + "; the node plays the rest pose" );
+			issues.warnings.push_back( "'" + reference.networkPath + "' failed to load; the node plays the rest pose" );
 		}
 		return;
 	}

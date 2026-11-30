@@ -244,8 +244,9 @@ TEST_F( ReferenceFixture, InvalidNetworkFilesAreReported )
 	file[file.size() - 1] ^= 1;
 	loader.AddNetwork( "corrupt.can", file );
 	ExpectOk( graph->SetNetworkReference( reference, "corrupt.can" ) );
-	EXPECT_TRUE( Contains( builder->GetWarnings(), "CRC mismatch" ) );
-	EXPECT_EQ( builder->GetReferencedNetworkError( "corrupt.can" ), "CRC mismatch" );
+	EXPECT_TRUE( Contains( builder->GetWarnings(), "failed to load network 'corrupt.can'" ) );
+	EXPECT_EQ( builder->GetReferencedNetwork( "corrupt.can" ), nullptr );
+	EXPECT_FALSE( cmf::can::ValidateFile( file.data(), file.size() ) );
 }
 
 TEST_F( ReferenceFixture, ReferenceCyclesAreErrors )

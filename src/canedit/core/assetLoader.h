@@ -36,7 +36,7 @@ private:
 };
 
 /** Loads network assets from files, resolving references with a PathResolver: CMF files with skeletons and
-* animations, and CAN files with referenced networks. CAN files are returned as read; networks validate them.
+* animations, and CAN files with referenced networks. Both are validated when they are read.
 *
 * Loading is synchronous. Files are cached while they are referenced, so that the network being edited and its
 * preview share them. Failures are remembered per reference until the reference is no longer used or Reload is
@@ -80,6 +80,7 @@ private:
 	{
 		/** Contents of the CAN file; empty if it couldn't be read. */
 		std::vector<uint8_t> bytes;
+		/** The file was read and is valid. */
 		bool loaded = false;
 		std::string error;
 		uint32_t references = 0;

@@ -52,6 +52,14 @@ constexpr float INTEGER_DRAG_SPEED = 0.1f;
 /** Largest magnitude of integer fields: 2^24, up to which floats hold every whole number exactly. */
 constexpr int MAX_INTEGER = 1 << 24;
 
+/** Shows a hint in the hint color, wrapped at the edge of the window. */
+void HintText( const char* text )
+{
+	ImGui::PushStyleColor( ImGuiCol_Text, HINT_TEXT );
+	ImGui::TextWrapped( "%s", text );
+	ImGui::PopStyleColor();
+}
+
 /** Shows the control for the constant of a Float input that fits its kind of value. Returns the new value when it
 * changed. */
 std::optional<float> InputConstantField( const char* label, cmf::AnimationValueKind kind, float value )
@@ -365,14 +373,14 @@ void PropertiesPanel::DrawNetwork( AppContext& context )
 	SectionHeader( "Network" );
 	ImGui::Text( "%zu parameters", network.GetParameters().size() );
 	ImGui::Text( "%zu nodes in this graph", session.GetGraph().GetNodes().size() );
-	ImGui::TextColored( HINT_TEXT, "Select a node to edit it." );
+	HintText( "Select a node to edit it." );
 }
 
 void PropertiesPanel::DrawPreviewMeshes( AppContext& context )
 {
 	auto& document = *context.document;
 	SectionHeader( "Preview Meshes" );
-	ImGui::TextColored( HINT_TEXT, "Meshes shown together in the preview, stored in the document." );
+	HintText( "Meshes shown together in the preview, stored in the document." );
 	// Edits apply to a copy, so that the list isn't changed while it is drawn
 	auto meshes = document.GetPreviewMeshes();
 	bool meshesChanged = false;
@@ -405,7 +413,7 @@ void PropertiesPanel::DrawPreviewMeshes( AppContext& context )
 	}
 	if( meshes.empty() )
 	{
-		ImGui::TextColored( HINT_TEXT, "None: the preview shows the skeleton file." );
+		HintText( "None: the preview shows the skeleton file." );
 	}
 	if( ImGui::Button( "Add Mesh..." ) )
 	{
@@ -458,7 +466,7 @@ void PropertiesPanel::DrawNode( AppContext& context, cmf::AnimationGraphBuilder&
 	if( !context.document->IsNodeUsed( graph, node ) )
 	{
 		ImGui::Spacing();
-		ImGui::TextColored( HINT_TEXT, "%s", UNUSED_NODE_HINT );
+		HintText( UNUSED_NODE_HINT );
 		ImGui::EndDisabled();
 		return;
 	}
@@ -589,7 +597,7 @@ void PropertiesPanel::DrawNetworkReference( AppContext& context, cmf::AnimationG
 		return;
 	}
 	ImGui::Spacing();
-	ImGui::TextColored( HINT_TEXT, "Inputs that are not connected or overridden use the default value of the parameter." );
+	HintText( "Inputs that are not connected or overridden use the default value of the parameter." );
 	for( uint32_t socket = 0; socket < settings.inputs.size(); ++socket )
 	{
 		const auto& input = settings.inputs[socket];
@@ -666,7 +674,7 @@ void PropertiesPanel::DrawStateMachineView( AppContext& context, cmf::AnimationG
 	else
 	{
 		DrawNode( context, graph, node );
-		ImGui::TextColored( HINT_TEXT, "Select a state or a transition to edit it. Drag from the edge of a state to another state to add a transition." );
+		HintText( "Select a state or a transition to edit it. Drag from the edge of a state to another state to add a transition." );
 	}
 }
 
@@ -721,7 +729,7 @@ void PropertiesPanel::DrawState( AppContext& context, cmf::AnimationGraphBuilder
 	}
 	if( !any )
 	{
-		ImGui::TextColored( HINT_TEXT, "None. Drag from the edge of the state to another state to add one." );
+		HintText( "None. Drag from the edge of the state to another state to add one." );
 	}
 
 	// Problems of the states of an unused StateMachine node are not reported; the node panel explains why
@@ -773,11 +781,11 @@ void PropertiesPanel::DrawTransition( AppContext& context, cmf::AnimationGraphBu
 			transition.expression = expression;
 			apply( transition );
 		}
-		ImGui::TextColored( HINT_TEXT, "Taken when the expression is not 0. Use parameter names and stateTime, the seconds spent in the state." );
+		HintText( "Taken when the expression is not 0. Use parameter names and stateTime, the seconds spent in the state." );
 		break;
 	}
 	case cmf::AnimationTransitionCondition::AnimationFinished:
-		ImGui::TextColored( HINT_TEXT, "Taken when the animation of the state ends. Only states whose Output is connected directly to an AnimationSample that doesn't loop finish." );
+		HintText( "Taken when the animation of the state ends. Only states whose Output is connected directly to an AnimationSample that doesn't loop finish." );
 		break;
 	case cmf::AnimationTransitionCondition::Timeout:
 		if( ImGui::DragFloat( "Timeout (s)", &transition.timeout, DRAG_SPEED, 0.f, std::numeric_limits<float>::max() ) )
@@ -794,7 +802,7 @@ void PropertiesPanel::DrawTransition( AppContext& context, cmf::AnimationGraphBu
 		apply( transition );
 	}
 	TrackEdit( session );
-	ImGui::TextColored( HINT_TEXT, "Time over which the previous state fades out; 0 switches immediately." );
+	HintText( "Time over which the previous state fades out; 0 switches immediately." );
 
 	ImGui::Spacing();
 	if( ImGui::Button( "Delete Transition" ) )
@@ -859,7 +867,7 @@ void PropertiesPanel::DrawParameter( AppContext& context, cmf::AnimationGraphBui
 	}
 	if( parameters.empty() )
 	{
-		ImGui::TextColored( HINT_TEXT, "Add parameters in the Parameters panel." );
+		HintText( "Add parameters in the Parameters panel." );
 	}
 }
 
@@ -1073,7 +1081,7 @@ void PropertiesPanel::DrawExpression( AppContext& context, cmf::AnimationGraphBu
 	{
 		ImGui::TextColored( ERROR_TEXT, "%s", m_expressionError.c_str() );
 	}
-	ImGui::TextColored( HINT_TEXT, "Operators: + - * / < > == && || ?:  Functions: min max abs sqrt sin cos" );
+	HintText( "Operators: + - * / < > == && || ?:  Functions: min max abs sqrt sin cos" );
 }
 
 void PropertiesPanel::DrawInputConstants( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node )
@@ -1268,7 +1276,7 @@ void ParametersPanel::DrawAddParameter( AppContext& context )
 		}
 	}
 	ImGui::EndDisabled();
-	ImGui::TextColored( HINT_TEXT, "Drag a parameter onto the graph to use it." );
+	HintText( "Drag a parameter onto the graph to use it." );
 }
 
 // Assets and problems
@@ -1304,7 +1312,7 @@ void AssetsPanel::Draw( AppContext& context )
 	}
 
 	SectionHeader( "Embedded Assets" );
-	ImGui::TextColored( HINT_TEXT, "Embedded files are packed into the exported network and replace the referenced files. They are read when the document is opened and when it is exported." );
+	HintText( "Embedded files are packed into the exported network and replace the referenced files. They are read when the document is opened and when it is exported." );
 	// Embedding stays available without a skeleton: embedding the skeleton file is a way to fix a missing one
 	auto& document = *context.document;
 	std::optional<std::string> removed;
@@ -1365,7 +1373,7 @@ void AssetsPanel::DrawNestedNetworks( AppContext& context )
 		return;
 	}
 	ImGui::Spacing();
-	ImGui::TextColored( HINT_TEXT, "Embedded networks reference these networks, which are loaded at runtime:" );
+	HintText( "Embedded networks reference these networks, which are loaded at runtime:" );
 	for( const auto& path : nested )
 	{
 		ImGui::PushID( path.c_str() );

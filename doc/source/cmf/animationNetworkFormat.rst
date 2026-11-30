@@ -215,9 +215,9 @@ Validation
 * That edges connect existing sockets of the same type, that every input has at most one incoming edge and that
   the edges of each graph form no cycle.
 
-All networks of the file are checked. External CAN files referenced by NetworkReference nodes are checked the same
-way when they are loaded; a file that fails the checks is reported as a warning of the node, which plays the rest
-pose.
+All networks of the file are checked. ``cmf::can::ValidateFile`` runs the same checks, without loading the file;
+asset loaders use it for the external CAN files referenced by NetworkReference nodes before passing them to networks.
+A file the loader can't load is reported as a warning of the node, which plays the rest pose.
 
 Well-formed files may still describe incomplete networks, for example with unconnected pose inputs. Such networks
 load, but are not ready for evaluation; ``GetErrors`` describes the problems. Problems the network works around,

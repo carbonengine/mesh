@@ -364,8 +364,6 @@ struct LoadedNetworkFile
 	/** Asset path; empty for the file passed to AnimationNetwork::Load. */
 	std::string path;
 	LoadState state = LoadState::Pending;
-	/** Why loading failed, if known. */
-	std::string error;
 	/** Index in AnimationNetwork::m_networks of the root network of the file once it is loaded, or can::NO_INDEX. */
 	uint32_t firstNetwork = can::NO_INDEX;
 };
