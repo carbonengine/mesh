@@ -1,6 +1,7 @@
 # Copyright © 2026 CCP ehf.
 
 set(PROCESSOR_SOURCES
+    audioocclusioninfo.cpp
     cmffile.h
     cmffile.cpp
     commands.cpp
@@ -25,6 +26,8 @@ set(FBXIMPORT_SOURCES
     fbximport/lodsimplygon.cpp
     fbximport/mesh.h
     fbximport/mesh.cpp
+    fbximport/occluder.h
+    fbximport/occluder.cpp
     fbximport/options.h
     fbximport/options.cpp
     fbximport/skeleton.h

@@ -251,6 +251,14 @@ void from_json( const nlohmann::json& j, SimplygonAudioOcclusionMeshOptions& p )
 	{
 		j.at( "holeFilling" ).get_to( p.holeFilling );
 	}
+	if( j.contains( "maxDeviation" ) )
+	{
+		j.at( "maxDeviation" ).get_to( p.maxDeviation );
+		if( !( p.maxDeviation >= 0.f ) )
+		{
+			throw std::runtime_error( "maxDeviation may not be negative" );
+		}
+	}
 }
 
 void to_json( nlohmann::json& j, const SimplygonAudioOcclusionMeshOptions& p )
@@ -259,6 +267,11 @@ void to_json( nlohmann::json& j, const SimplygonAudioOcclusionMeshOptions& p )
 		{ "screenSize", p.screenSize },
 		{ "holeFilling", p.holeFilling }
 	};
+	// Only recorded when used, so meshes generated without it record the same options as before.
+	if( p.maxDeviation > 0.f )
+	{
+		j["maxDeviation"] = p.maxDeviation;
+	}
 }
 
 void from_json( const nlohmann::json& j, LodGenerationMethod& p )
@@ -368,6 +381,38 @@ void from_json( const nlohmann::json& j, AudioOcclusionMeshOptions& p )
 	{
 		j.at( "simplygon" ).get_to( p.simplygon );
 	}
+	if( j.contains( "minCoverage" ) )
+	{
+		j.at( "minCoverage" ).get_to( p.minCoverage );
+		if( !( p.minCoverage >= 0.f && p.minCoverage <= 1.f ) )
+		{
+			throw std::runtime_error( "minCoverage must be between 0 and 1" );
+		}
+	}
+	if( j.contains( "minWidth" ) )
+	{
+		j.at( "minWidth" ).get_to( p.minWidth );
+		if( !( p.minWidth >= 0.f ) )
+		{
+			throw std::runtime_error( "minWidth may not be negative" );
+		}
+	}
+	if( j.contains( "thinWidth" ) )
+	{
+		j.at( "thinWidth" ).get_to( p.thinWidth );
+		if( !( p.thinWidth >= 0.f ) )
+		{
+			throw std::runtime_error( "thinWidth may not be negative" );
+		}
+	}
+	if( j.contains( "thinRatio" ) )
+	{
+		j.at( "thinRatio" ).get_to( p.thinRatio );
+		if( !( p.thinRatio >= 0.f && p.thinRatio <= 1.f ) )
+		{
+			throw std::runtime_error( "thinRatio must be between 0 and 1" );
+		}
+	}
 }
 
 void to_json( nlohmann::json& j, const AudioOcclusionMeshOptions& p )
@@ -377,6 +422,20 @@ void to_json( nlohmann::json& j, const AudioOcclusionMeshOptions& p )
 		{ "method", p.method },
 		{ "simplygon", p.simplygon }
 	};
+	// Only recorded when used, so meshes generated without them record the same options as before.
+	if( p.minCoverage > 0.f )
+	{
+		j["minCoverage"] = p.minCoverage;
+	}
+	if( p.minWidth > 0.f )
+	{
+		j["minWidth"] = p.minWidth;
+	}
+	if( p.thinWidth > 0.f )
+	{
+		j["thinWidth"] = p.thinWidth;
+		j["thinRatio"] = p.thinRatio;
+	}
 }
 
 

@@ -698,8 +698,19 @@ void SimplygonGenerateAudioOcclusionMesh( cmf::Mesh& mesh, const SimplygonAudioO
 
 	const Simplygon::spRemeshingSettings rs = processor->GetRemeshingSettings();
 
-	rs->SetRemeshingTarget( Simplygon::ERemeshingTarget::OnScreenSize );
-	rs->SetOnScreenSize( options.screenSize );
+	if( options.maxDeviation > 0.f )
+	{
+		rs->SetRemeshingTarget( Simplygon::ERemeshingTarget::MaxDeviation );
+		rs->SetMaxDeviation( options.maxDeviation );
+		// Simplygon turns the deviation into a screen size that grows without bound as the deviation shrinks. Capping it at screenSize
+		// means maxDeviation can only make the mesh simpler than screenSize alone would.
+		rs->SetMaxDerivedOnScreenSize( options.screenSize );
+	}
+	else
+	{
+		rs->SetRemeshingTarget( Simplygon::ERemeshingTarget::OnScreenSize );
+		rs->SetOnScreenSize( options.screenSize );
+	}
 	rs->SetRemeshingMode( Simplygon::ERemeshingMode::Outside );
 
 	Simplygon::EHoleFilling sgHf = Simplygon::EHoleFilling::High;

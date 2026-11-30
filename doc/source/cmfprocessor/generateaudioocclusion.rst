@@ -92,5 +92,8 @@ Notes
 
 - The file is modified in-place; consider backing up before use
 - Only triangle list meshes can have audio occlusion data generated
-- Use ``--force`` to regenerate with different settings
+- Use ``--force`` to regenerate with different settings. The options recorded in the file's
+  ``generateaudioocclusion_options`` metadata are replaced by the new ones
 - Higher ``screenSize`` values produce more accurate but more expensive occlusion meshes
+- ``maxDeviation`` keeps detail by its size in mesh units instead, so meshes of very different sizes are
+  simplified alike; for example ``"maxDeviation": 2.0`` drops detail smaller than about 2 units

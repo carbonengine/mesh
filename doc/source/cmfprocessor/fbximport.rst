@@ -194,7 +194,14 @@ Mesh settings
 
 ``mesh.audioOcclusionMesh.simplygon.holeFilling``
   Type ``string``, default ``Medium``. Determines how aggressively Simplygon fills holes in the mesh when generating audio occlusion mesh. 
-  Possible values are ``Disabled``, ``Low``, ``Medium``, and ``High``. 
+  Possible values are ``Disabled``, ``Low``, ``Medium``, and ``High``.
+
+``mesh.audioOcclusionMesh.simplygon.maxDeviation``
+  Type ``number``, default ``0``. Largest distance, in mesh units, the audio occlusion mesh may be from the source surface. When above zero,
+  Simplygon targets this distance instead of ``screenSize``, so detail is kept or dropped by its real size rather than by its size relative to
+  the whole mesh: a small prop and a large structure lose the same detail. ``screenSize`` still picks the LOD the occlusion mesh is generated
+  from, and caps the detail, so the result is never finer than ``screenSize`` alone gives. May not be negative. Recorded in the generated
+  file's options only when set.
 
 
 Skeleton settings

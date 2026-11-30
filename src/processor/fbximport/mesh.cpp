@@ -2,12 +2,15 @@
 
 #include "mesh.h"
 #include "lodsimplygon.h"
+#include "occluder.h"
 #include "cmf/declutils.h"
 #include "cmf/bufferstreams.h"
 #include "cmf/bounds.h"
 #include "cmf/bufferutils.h"
 #include "cmf/tangents.h"
 #include "cmf/uvdensity.h"
+
+#include <iostream>
 
 
 
@@ -1024,6 +1027,39 @@ void GenerateAudioOcclusionMesh( cmf::Mesh& mesh, const AudioOcclusionMeshOption
 	{
 		return;
 	}
+
+	if( options.minCoverage > 0.f || options.minWidth > 0.f || options.thinWidth > 0.f )
+	{
+		const OccluderShape shape = MeasureOccluderShape( mesh, bufferAllocator );
+		const char* reason = nullptr;
+		if( shape.coverage < options.minCoverage )
+		{
+			reason = "see-through";
+		}
+		else if( shape.width < options.minWidth )
+		{
+			reason = "too small";
+		}
+		else if( shape.width < options.thinWidth && shape.width < options.thinRatio * shape.length )
+		{
+			reason = "thin";
+		}
+		const bool occludes = reason == nullptr;
+		std::cout << "Mesh " << cmf::ToStdString( mesh.name ) << ": audio occlusion coverage " << shape.coverage << ", width " << shape.width
+				  << ", length " << shape.length << ( occludes ? "" : std::string( ", not an occluder: " ) + reason ) << std::endl;
+		if( !occludes )
+		{
+			// No triangles but bounds set marks a mesh that was looked at and does not occlude, so nothing falls back to a render LOD instead.
+			mesh.audioOcclusionMesh = {};
+			mesh.audioOcclusionMesh.bounds = mesh.bounds;
+			if( !mesh.audioOcclusionMesh.bounds.IsInitialized() )
+			{
+				mesh.audioOcclusionMesh.bounds.Include( Vector3( 0.f, 0.f, 0.f ) );
+			}
+			return;
+		}
+	}
+
 	switch( options.method )
 	{
 	case AudioOcclusionMeshGenerationMethod::Simplygon:

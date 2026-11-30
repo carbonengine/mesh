@@ -5,6 +5,9 @@
 #include "fbximport/options.h"
 #include "fbximport/mesh.h"
 
+#include <algorithm>
+#include <string_view>
+
 namespace
 {
 
@@ -53,7 +56,8 @@ void GenerateAudioOcclusion( CLI::App& app, GenerateAudioOcclusionArguments& arg
 			{
 				continue;
 			}
-			if( !mesh.audioOcclusionMesh.indices.empty() )
+			// Bounds without triangles mark a mesh found not to occlude, which counts as generated.
+			if( !mesh.audioOcclusionMesh.indices.empty() || mesh.audioOcclusionMesh.bounds.IsInitialized() )
 			{
 				if( !arguments.force )
 				{
@@ -64,11 +68,23 @@ void GenerateAudioOcclusion( CLI::App& app, GenerateAudioOcclusionArguments& arg
 			mesh.audioOcclusionMesh = {};
 
 			GenerateAudioOcclusionMesh( mesh, options, allocator, bufferManager );
-			modified |= !mesh.audioOcclusionMesh.indices.empty();
+			modified |= !mesh.audioOcclusionMesh.indices.empty() || mesh.audioOcclusionMesh.bounds.IsInitialized();
 		}
 		if( modified )
 		{
-			cmf::Modify( file.GetMetadata().entries, allocator ).emplace_back( cmf::MetadataEntry{ allocator.AllocateString( "generateaudioocclusion_options" ), allocator.AllocateString( nlohmann::json( options ).dump() ) } );
+			// A regenerated mesh replaces the options it was generated with before: a second entry with the same key makes the file invalid.
+			constexpr std::string_view key = "generateaudioocclusion_options";
+			const auto value = allocator.AllocateString( nlohmann::json( options ).dump() );
+			auto& entries = file.GetMetadata().entries;
+			auto found = std::find_if( entries.begin(), entries.end(), [&]( const cmf::MetadataEntry& entry ) { return cmf::ToStdString( entry.key ) == key; } );
+			if( found != entries.end() )
+			{
+				found->value = value;
+			}
+			else
+			{
+				cmf::Modify( entries, allocator ).emplace_back( cmf::MetadataEntry{ allocator.AllocateString( std::string( key ) ), value } );
+			}
 			file.Save( arguments.path );
 		}
 	} );
