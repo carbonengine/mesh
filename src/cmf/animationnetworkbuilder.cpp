@@ -1351,7 +1351,7 @@ AnimationNetworkBuilder::~AnimationNetworkBuilder()
 	{
 		if( !entry.embedded )
 		{
-			m_loader->Release( path );
+			m_loader->ReleaseCmf( path );
 		}
 	}
 	for( const auto& [path, entry] : m_networks )
@@ -1435,7 +1435,7 @@ ValidationResult AnimationNetworkBuilder::EmbedAsset( std::string_view assetPath
 		auto& entry = it->second;
 		if( !entry.embedded )
 		{
-			m_loader->Release( path );
+			m_loader->ReleaseCmf( path );
 			entry.embedded = true;
 		}
 		// Invalidates callbacks of a loader request that may still be in flight
@@ -1482,7 +1482,7 @@ ValidationResult AnimationNetworkBuilder::EmbedNetwork( const std::string& asset
 		auto& entry = it->second;
 		if( !entry.embedded )
 		{
-			m_loader->Release( assetPath );
+			m_loader->ReleaseCmf( assetPath );
 			entry.embedded = true;
 		}
 		entry.requestId = m_nextRequestId++;
@@ -2001,7 +2001,7 @@ void AnimationNetworkBuilder::ReleaseAsset( const std::string& assetPath )
 	m_assets.erase( it );
 	if( !embedded )
 	{
-		m_loader->Release( assetPath );
+		m_loader->ReleaseCmf( assetPath );
 	}
 }
 
@@ -2012,8 +2012,8 @@ void AnimationNetworkBuilder::RequestFromLoader( const std::string& assetPath, A
 	entry.requestId = m_nextRequestId++;
 	std::weak_ptr<bool> alive = m_aliveToken;
 	const auto requestId = entry.requestId;
-	// The callback may run before RequestLoad returns, so the entry must be fully set up at this point
-	m_loader->RequestLoad( assetPath, [this, alive = std::move( alive ), requestId]( const cmf::Data* data ) {
+	// The callback may run before RequestLoadCmf returns, so the entry must be fully set up at this point
+	m_loader->RequestLoadCmf( assetPath, [this, alive = std::move( alive ), requestId]( const cmf::Data* data ) {
 		if( !alive.expired() )
 		{
 			OnAssetLoaded( requestId, data );

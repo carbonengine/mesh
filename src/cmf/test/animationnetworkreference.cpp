@@ -572,11 +572,11 @@ TEST_F( ReferenceFixture, LoadersWithoutNetworkSupportPlayTheRestPose )
 			m_data( data )
 		{
 		}
-		void RequestLoad( std::string_view /*path*/, Callback onLoaded ) override
+		void RequestLoadCmf( std::string_view /*path*/, CmfCallback onLoaded ) override
 		{
 			onLoaded( m_data );
 		}
-		void Release( std::string_view /*path*/ ) override
+		void ReleaseCmf( std::string_view /*path*/ ) override
 		{
 		}
 

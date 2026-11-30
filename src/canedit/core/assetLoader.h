@@ -47,8 +47,8 @@ class FileAssetLoader : public cmf::AnimationAssetLoader
 public:
 	explicit FileAssetLoader( const PathResolver& resolver );
 
-	void RequestLoad( std::string_view path, Callback onLoaded ) override;
-	void Release( std::string_view path ) override;
+	void RequestLoadCmf( std::string_view path, CmfCallback onLoaded ) override;
+	void ReleaseCmf( std::string_view path ) override;
 	void RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded ) override;
 	void ReleaseNetwork( std::string_view path ) override;
 

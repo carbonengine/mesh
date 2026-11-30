@@ -591,12 +591,12 @@ is passed to the constructors of ``AnimationNetworkBuilder`` and ``AnimationNetw
     class GameAssetLoader : public cmf::AnimationAssetLoader
     {
     public:
-        void RequestLoad( std::string_view path, Callback onLoaded ) override
+        void RequestLoadCmf( std::string_view path, CmfCallback onLoaded ) override
         {
             // Start loading; call onLoaded( data ) with the loaded cmf::Data, or onLoaded( nullptr ) on failure
         }
 
-        void Release( std::string_view path ) override
+        void ReleaseCmf( std::string_view path ) override
         {
             // The network no longer needs the asset
         }
@@ -636,9 +636,9 @@ The contract between networks and the loader is:
   on that same thread. A callback may be called before the request returns, for example when the asset is cached,
   or later, for example from the application's main loop when a background load completes. Networks don't use any
   synchronization.
-* **Ownership**: the loader owns the loaded data. Data passed to a callback must stay valid until ``Release`` (or
+* **Ownership**: the loader owns the loaded data. Data passed to a callback must stay valid until ``ReleaseCmf`` (or
   ``ReleaseNetwork`` for CAN files) is called for the path.
-* **Release**: every ``RequestLoad`` is matched by exactly one ``Release``, and every ``RequestLoadNetwork`` by exactly
+* **Release**: every ``RequestLoadCmf`` is matched by exactly one ``ReleaseCmf``, and every ``RequestLoadNetwork`` by exactly
   one ``ReleaseNetwork``, also when loading is still in progress or failed. Callbacks for released requests are
   ignored, so a loader may still deliver them.
 * **Lifetime**: the loader must outlive the networks that use it.

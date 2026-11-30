@@ -120,7 +120,7 @@ class AnimationAssetLoader
 {
 public:
 	/** Callback receiving the loaded data, or nullptr if loading failed. */
-	using Callback = std::function<void( const cmf::Data* )>;
+	using CmfCallback = std::function<void( const cmf::Data* )>;
 	/** Callback receiving the networks of a loaded CAN file, or nullptr if loading failed. The loader validates the
 	* file with can::ValidateFile before passing its networks (see can::GetNetworks). */
 	using NetworkCallback = std::function<void( const can::Networks* )>;
@@ -136,13 +136,13 @@ public:
 	* @param path Asset path; it does not have to be a file system path.
 	* @param onLoaded Callback invoked exactly once on the calling thread, possibly before this function returns.
 	*/
-	virtual void RequestLoad( std::string_view path, Callback onLoaded ) = 0;
+	virtual void RequestLoadCmf( std::string_view path, CmfCallback onLoaded ) = 0;
 
-	/** @brief Tells the loader that the network no longer needs the asset requested with RequestLoad.
-	* Release is called once for every RequestLoad, also when loading is still in progress or failed.
-	* @param path Asset path previously passed to RequestLoad.
+	/** @brief Tells the loader that the network no longer needs the asset requested with RequestLoadCmf.
+	* ReleaseCmf is called once for every RequestLoadCmf, also when loading is still in progress or failed.
+	* @param path Asset path previously passed to RequestLoadCmf.
 	*/
-	virtual void Release( std::string_view path ) = 0;
+	virtual void ReleaseCmf( std::string_view path ) = 0;
 
 	/** @brief Starts loading a CAN file referenced by a NetworkReference node.
 	*

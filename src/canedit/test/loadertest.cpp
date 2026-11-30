@@ -57,15 +57,15 @@ TEST_F( EditorFixture, LoaderSharesFilesBetweenReferences )
 {
 	const cmf::Data* first = nullptr;
 	const cmf::Data* second = nullptr;
-	loader.RequestLoad( CHARACTER_REFERENCE, [&first]( const cmf::Data* data ) { first = data; } );
-	loader.RequestLoad( CHARACTER_REFERENCE, [&second]( const cmf::Data* data ) { second = data; } );
+	loader.RequestLoadCmf( CHARACTER_REFERENCE, [&first]( const cmf::Data* data ) { first = data; } );
+	loader.RequestLoadCmf( CHARACTER_REFERENCE, [&second]( const cmf::Data* data ) { second = data; } );
 	ASSERT_NE( first, nullptr );
 	EXPECT_EQ( first, second );
 	EXPECT_EQ( first->skeletons.size(), 1u );
 	// The document's skeleton reference is the third one
 	EXPECT_EQ( loader.GetReferenceCount( CHARACTER_REFERENCE ), 3u );
-	loader.Release( CHARACTER_REFERENCE );
-	loader.Release( CHARACTER_REFERENCE );
+	loader.ReleaseCmf( CHARACTER_REFERENCE );
+	loader.ReleaseCmf( CHARACTER_REFERENCE );
 	EXPECT_EQ( loader.GetReferenceCount( CHARACTER_REFERENCE ), 1u );
 	EXPECT_TRUE( loader.IsLoaded( CHARACTER_REFERENCE ) );
 }
@@ -73,13 +73,13 @@ TEST_F( EditorFixture, LoaderSharesFilesBetweenReferences )
 TEST_F( EditorFixture, LoaderReportsMissingFilesWhileTheyAreReferenced )
 {
 	const cmf::Data* data = &asset.data;
-	loader.RequestLoad( "res:/missing.cmf", [&data]( const cmf::Data* loaded ) { data = loaded; } );
+	loader.RequestLoadCmf( "res:/missing.cmf", [&data]( const cmf::Data* loaded ) { data = loaded; } );
 	EXPECT_EQ( data, nullptr );
 	ASSERT_NE( loader.GetError( "res:/missing.cmf" ), nullptr );
 	EXPECT_NE( loader.GetError( "res:/missing.cmf" )->find( "Cannot open" ), std::string::npos );
 	EXPECT_EQ( loader.GetErrors().size(), 1u );
 
-	loader.Release( "res:/missing.cmf" );
+	loader.ReleaseCmf( "res:/missing.cmf" );
 	EXPECT_EQ( loader.GetError( "res:/missing.cmf" ), nullptr );
 	EXPECT_TRUE( loader.GetErrors().empty() );
 }
@@ -87,10 +87,10 @@ TEST_F( EditorFixture, LoaderReportsMissingFilesWhileTheyAreReferenced )
 TEST_F( EditorFixture, LoaderReportsInvalidFiles )
 {
 	WriteFile( directory.GetPath() / "broken.cmf", { 1, 2, 3 } );
-	loader.RequestLoad( "res:/broken.cmf", []( const cmf::Data* ) {} );
+	loader.RequestLoadCmf( "res:/broken.cmf", []( const cmf::Data* ) {} );
 	ASSERT_NE( loader.GetError( "res:/broken.cmf" ), nullptr );
 	EXPECT_NE( loader.GetError( "res:/broken.cmf" )->find( "invalid CMF file" ), std::string::npos );
-	loader.Release( "res:/broken.cmf" );
+	loader.ReleaseCmf( "res:/broken.cmf" );
 }
 
 }

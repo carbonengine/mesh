@@ -78,7 +78,7 @@ FileAssetLoader::FileAssetLoader( const PathResolver& resolver ) :
 {
 }
 
-void FileAssetLoader::RequestLoad( std::string_view path, Callback onLoaded )
+void FileAssetLoader::RequestLoadCmf( std::string_view path, CmfCallback onLoaded )
 {
 	auto it = m_entries.find( path );
 	if( it == m_entries.end() )
@@ -100,7 +100,7 @@ void FileAssetLoader::RequestLoad( std::string_view path, Callback onLoaded )
 	onLoaded( entry.file ? &entry.file->GetData() : nullptr );
 }
 
-void FileAssetLoader::Release( std::string_view path )
+void FileAssetLoader::ReleaseCmf( std::string_view path )
 {
 	auto it = m_entries.find( path );
 	if( it == m_entries.end() || it->second.references == 0 )

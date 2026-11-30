@@ -248,8 +248,8 @@ void AnimationNetwork::RequestAssets( uint32_t networkIndex )
 		}
 		else if( m_networks[networkIndex].assetStates[i] == detail::LoadState::Pending )
 		{
-			// The callback may run before RequestLoad returns
-			m_loader->RequestLoad( path, [this, alive = std::move( alive ), loadId, networkIndex, i]( const cmf::Data* loaded ) {
+			// The callback may run before RequestLoadCmf returns
+			m_loader->RequestLoadCmf( path, [this, alive = std::move( alive ), loadId, networkIndex, i]( const cmf::Data* loaded ) {
 				if( !alive.expired() )
 				{
 					OnAssetLoaded( loadId, networkIndex, i, loaded );
@@ -273,7 +273,7 @@ void AnimationNetwork::Unload()
 		{
 			if( network.assetStates[i] != detail::LoadState::Unused )
 			{
-				m_loader->Release( ToStdStringView( network.data->assets[i].path ) );
+				m_loader->ReleaseCmf( ToStdStringView( network.data->assets[i].path ) );
 			}
 		}
 	}

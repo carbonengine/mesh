@@ -129,13 +129,13 @@ public:
 		m_deferred = deferred;
 	}
 
-	/** Paths passed to RequestLoad, in call order. */
+	/** Paths passed to RequestLoadCmf, in call order. */
 	[[nodiscard]] const std::vector<std::string>& GetRequests() const
 	{
 		return m_requests;
 	}
 
-	/** Paths passed to Release, in call order. */
+	/** Paths passed to ReleaseCmf, in call order. */
 	[[nodiscard]] const std::vector<std::string>& GetReleases() const
 	{
 		return m_releases;
@@ -146,7 +146,7 @@ public:
 		m_assets[path] = data;
 	}
 
-	void RequestLoad( std::string_view path, Callback onLoaded ) override
+	void RequestLoadCmf( std::string_view path, CmfCallback onLoaded ) override
 	{
 		m_requests.emplace_back( path );
 		if( m_deferred )
@@ -159,7 +159,7 @@ public:
 		}
 	}
 
-	void Release( std::string_view path ) override
+	void ReleaseCmf( std::string_view path ) override
 	{
 		m_releases.emplace_back( path );
 	}
@@ -251,7 +251,7 @@ private:
 	std::vector<std::string> m_networkReleases;
 	std::map<std::string, const cmf::Data*> m_assets;
 	std::map<std::string, std::vector<uint8_t>> m_networks;
-	std::vector<std::pair<std::string, Callback>> m_pending;
+	std::vector<std::pair<std::string, CmfCallback>> m_pending;
 	std::vector<std::pair<std::string, NetworkCallback>> m_pendingNetworks;
 };
 
