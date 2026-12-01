@@ -3,6 +3,8 @@
 #include "graphCanvas.h"
 
 #include "nodeInfo.h"
+#include "syncGroups.h"
+#include "syncHighlight.h"
 
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
@@ -52,6 +54,13 @@ constexpr float SELECTED_NODE_BORDER_THICKNESS = 2.5f;
 constexpr float SOCKET_OUTLINE_THICKNESS = 2.f;
 /** Radius of the problem marker in the node header, relative to the header height. */
 constexpr float ISSUE_MARKER_RADIUS = 0.32f;
+/** Border thickness of the node leading a sync group. */
+constexpr float LEADER_BORDER_THICKNESS = 4.f;
+/** Size of the crown above sync group leaders, relative to the header height. */
+constexpr float CROWN_SIZE = 0.8f;
+/** Radius of the sync group dots of container nodes, relative to the header height. */
+constexpr float GROUP_DOT_RADIUS = 0.17f;
+constexpr ImU32 CROWN_COLOR = IM_COL32( 255, 205, 60, 255 );
 /** Width of the node type search field, in font sizes. */
 constexpr float FILTER_WIDTH = 12.f;
 /** Distance of the read-only message from the bottom of the canvas, in text lines. */
@@ -407,6 +416,10 @@ void GraphCanvas::Draw()
 	DrawEdges( drawList, currentGraph );
 	DrawNodes( drawList, currentGraph );
 	DrawInteraction( drawList, currentGraph );
+	if( const auto* highlight = m_context->syncHighlight )
+	{
+		DrawSyncGroupLegend( drawList, m_origin, Add( m_origin, m_size ), *highlight );
+	}
 	if( !session.CanEdit() )
 	{
 		const char* message = "The skeleton is missing: set a skeleton in the network properties to edit the network.";
@@ -836,15 +849,38 @@ void GraphCanvas::DrawNode( ImDrawList& drawList, const cmf::AnimationGraphBuild
 	const auto rounding = NODE_ROUNDING * zoom;
 	const ImVec2 headerMax = { node.max.x, node.min.y + HEADER_HEIGHT * zoom };
 	const bool used = m_context->document->IsNodeUsed( graph, node.id );
+	bool bright = used;
+
+	// The sync group highlighting mode colors the samples by group and fades the nodes that don't contain any
+	auto headerColor = GetNodeColor( data->type );
+	const auto* highlight = m_context->syncHighlight;
+	const auto* sample = graph.GetSettings<cmf::AnimationSampleSettings>( node.id );
+	std::set<std::string> containedGroups;
+	if( highlight )
+	{
+		if( sample && !sample->syncGroup.empty() )
+		{
+			headerColor = SyncHighlight::GetColor( sample->syncGroup );
+		}
+		else
+		{
+			containedGroups = CollectContainedSyncGroups( m_context->document->GetNetwork(), graph, node.id );
+			bright = bright && !containedGroups.empty();
+		}
+	}
 
 	auto borderColor = hovered ? DIM_TEXT_COLOR : NODE_BORDER_COLOR;
 	if( selected )
 	{
 		borderColor = SELECTION_COLOR;
 	}
-	drawList.AddRectFilled( node.min, node.max, FadeIfUnused( NODE_BODY_COLOR, used ), rounding );
-	drawList.AddRectFilled( node.min, headerMax, FadeIfUnused( GetNodeColor( data->type ), used ), rounding, ImDrawFlags_RoundCornersTop );
+	drawList.AddRectFilled( node.min, node.max, FadeIfUnused( NODE_BODY_COLOR, bright ), rounding );
+	drawList.AddRectFilled( node.min, headerMax, FadeIfUnused( headerColor, bright ), rounding, ImDrawFlags_RoundCornersTop );
 	drawList.AddRect( node.min, node.max, borderColor, rounding, 0, selected ? SELECTED_NODE_BORDER_THICKNESS : NODE_BORDER_THICKNESS );
+	if( highlight )
+	{
+		DrawSyncGroupMarks( drawList, graph, node, *highlight, sample, containedGroups );
+	}
 
 	const bool drawText = zoom >= MIN_TEXT_ZOOM;
 	if( drawText )
@@ -858,19 +894,53 @@ void GraphCanvas::DrawNode( ImDrawList& drawList, const cmf::AnimationGraphBuild
 		{
 			title += "  [+]";
 		}
-		drawList.AddText( font, fontSize, { node.min.x + NODE_PADDING * zoom, node.min.y + ( HEADER_HEIGHT * zoom - fontSize ) * HALF }, FadeIfUnused( TEXT_COLOR, used ), title.c_str(), nullptr, 0.f, &clip );
+		drawList.AddText( font, fontSize, { node.min.x + NODE_PADDING * zoom, node.min.y + ( HEADER_HEIGHT * zoom - fontSize ) * HALF }, FadeIfUnused( TEXT_COLOR, bright ), title.c_str(), nullptr, 0.f, &clip );
 		const auto summary = GetNodeSummary( graph, node.id );
 		if( !summary.empty() )
 		{
-			drawList.AddText( font, fontSize, { node.min.x + NODE_PADDING * zoom, headerMax.y + textOffsetY }, FadeIfUnused( DIM_TEXT_COLOR, used ), summary.c_str(), nullptr, 0.f, &clip );
+			drawList.AddText( font, fontSize, { node.min.x + NODE_PADDING * zoom, headerMax.y + textOffsetY }, FadeIfUnused( DIM_TEXT_COLOR, bright ), summary.c_str(), nullptr, 0.f, &clip );
 		}
 	}
 
-	DrawNodeSockets( drawList, graph, node, drawText, used );
+	DrawNodeSockets( drawList, graph, node, drawText, bright );
 	// Problems of unused nodes don't matter, because they are not exported
 	if( used )
 	{
 		DrawNodeIssues( drawList, graph, node, zoom, drawText );
+	}
+}
+
+// Draws the leader marks, the role badges of samples and the group dots of container nodes
+void GraphCanvas::DrawSyncGroupMarks( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, const NodeGeometry& node, const SyncHighlight& highlight, const cmf::AnimationSampleSettings* sample, const std::set<std::string>& containedGroups ) const
+{
+	const auto zoom = m_view.zoom;
+	const auto headerHeight = HEADER_HEIGHT * zoom;
+	const float headerCenterY = node.min.y + headerHeight * HALF;
+	const bool grouped = sample && !sample->syncGroup.empty();
+	const bool leader = grouped && highlight.IsLeader( graph, node.id );
+	if( leader || highlight.ContainsLeader( graph, node.id ) )
+	{
+		const auto color = leader ? SyncHighlight::GetColor( sample->syncGroup ) : CROWN_COLOR;
+		const auto grow = LEADER_BORDER_THICKNESS * zoom * HALF;
+		drawList.AddRect( Sub( node.min, { grow, grow } ), Add( node.max, { grow, grow } ), color, NODE_ROUNDING * zoom + grow, 0, LEADER_BORDER_THICKNESS * zoom );
+		const auto crownSize = headerHeight * CROWN_SIZE;
+		DrawCrown( drawList, { ( node.min.x + node.max.x ) * HALF, node.min.y - grow - crownSize * HALF }, crownSize, CROWN_COLOR );
+	}
+	// The issue marker uses the right end of the header
+	const float right = node.max.x - headerHeight;
+	if( grouped && sample->syncRole != cmf::AnimationSyncRole::WeightedLeader && zoom >= MIN_TEXT_ZOOM )
+	{
+		const char* badge = sample->syncRole == cmf::AnimationSyncRole::Leader ? "L" : "F";
+		auto* font = ImGui::GetFont();
+		const auto fontSize = ImGui::GetFontSize() * zoom;
+		const auto width = font->CalcTextSizeA( fontSize, FLT_MAX, 0.f, badge ).x;
+		const ImVec2 center = { right - headerHeight * HALF, headerCenterY };
+		drawList.AddCircleFilled( center, headerHeight * ISSUE_MARKER_RADIUS, NODE_BORDER_COLOR );
+		drawList.AddText( font, fontSize, { center.x - width * HALF, center.y - fontSize * HALF }, TEXT_COLOR, badge );
+	}
+	if( !containedGroups.empty() )
+	{
+		DrawSyncGroupDots( drawList, { right, headerCenterY }, headerHeight * GROUP_DOT_RADIUS, containedGroups );
 	}
 }
 

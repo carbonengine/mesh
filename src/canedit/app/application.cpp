@@ -325,6 +325,11 @@ void Application::Run()
 			m_session->EndEdit();
 		}
 		m_preview->Update( deltaTime, *m_document );
+		if( m_highlightSyncGroups )
+		{
+			m_syncHighlight.Update( *m_document, *m_preview );
+		}
+		m_context.syncHighlight = m_highlightSyncGroups ? &m_syncHighlight : nullptr;
 
 		if( m_renderer->BeginCompute() != VK_SUCCESS )
 		{
@@ -710,6 +715,8 @@ void Application::DrawViewMenu()
 		m_session->LeaveSubgraph();
 	}
 	ImGui::Separator();
+	ImGui::MenuItem( "Highlight Sync Groups", nullptr, &m_highlightSyncGroups );
+	ImGui::Separator();
 	float scale = m_uiScale;
 	if( ImGui::MenuItem( "Larger UI" ) )
 	{
@@ -804,6 +811,32 @@ void Application::DrawBreadcrumb()
 	}
 }
 
+// Toggles the sync group highlighting mode; placed at the right end of the breadcrumb row
+void Application::DrawSyncGroupToggle()
+{
+	const char* label = "Sync Groups";
+	const auto width = ImGui::CalcTextSize( label ).x + ImGui::GetStyle().FramePadding.x * 2.f;
+	ImGui::SameLine();
+	ImGui::SetCursorPosX( ImGui::GetCursorPosX() + std::max( 0.f, ImGui::GetContentRegionAvail().x - width ) );
+	const bool active = m_highlightSyncGroups;
+	if( active )
+	{
+		ImGui::PushStyleColor( ImGuiCol_Button, ImGui::GetStyleColorVec4( ImGuiCol_ButtonActive ) );
+	}
+	if( ImGui::SmallButton( label ) )
+	{
+		m_highlightSyncGroups = !m_highlightSyncGroups;
+	}
+	if( active )
+	{
+		ImGui::PopStyleColor();
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Color animations by sync group and mark the leaders of the preview" );
+	}
+}
+
 void Application::DrawStatusBar()
 {
 	if( !m_context.status.empty() && ImGui::GetTime() - m_context.statusTime < STATUS_DURATION )
@@ -876,6 +909,7 @@ void Application::DrawLayout()
 	// Center: breadcrumb and graph
 	ImGui::BeginChild( "##center", { centerWidth, mainHeight }, panelFlags, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse );
 	DrawBreadcrumb();
+	DrawSyncGroupToggle();
 	ImGui::Spacing();
 	if( m_session->GetStateMachine().IsSet() )
 	{

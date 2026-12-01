@@ -7,6 +7,7 @@
 #include "panels.h"
 #include "preview.h"
 #include "stateMachineCanvas.h"
+#include "syncHighlight.h"
 
 #include "rendering/imguiLayer.h"
 #include "rendering/renderer.h"
@@ -66,6 +67,7 @@ private:
 	void DrawViewMenu();
 	void DrawLayout();
 	void DrawBreadcrumb();
+	void DrawSyncGroupToggle();
 	/** Fits the open graph or state machine into the view. */
 	void FrameView( bool selectionOnly );
 	void DrawStatusBar();
@@ -94,6 +96,8 @@ private:
 	PalettePanel m_palette;
 	PropertiesPanel m_properties;
 	ParametersPanel m_parameters;
+	SyncHighlight m_syncHighlight;
+	bool m_highlightSyncGroups = false;
 
 	bool m_framebufferResized = false;
 	bool m_minimized = false;

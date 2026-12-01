@@ -29,6 +29,58 @@ ValidationResult Error( std::string message )
 	return { false, std::move( message ) };
 }
 
+bool IsInputConnected( const can::Graph& graph, uint32_t node, uint32_t socket )
+{
+	return std::any_of( graph.edges.begin(), graph.edges.end(), [node, socket]( const can::Edge& edge ) { return edge.to.node == node && edge.to.socket == socket; } );
+}
+
+// Adds the sync group members of a loaded network and of the networks it plays; stack ends the recursion at reference
+// cycles, which are reported separately
+template <typename Resolve>
+void CollectReferencedSyncGroupMembers( const can::Networks& file, uint32_t networkIndex, const std::string& prefix, const Resolve& resolve, std::vector<const can::NetworkData*>& stack, std::vector<detail::SyncGroupMember>& members ) // NOLINT(misc-no-recursion,readability-identifier-naming): bounded by the cycle check; clang-tidy classifies function templates as Default (camelBack)
+{
+	const auto& data = file.networks[networkIndex];
+	if( std::find( stack.begin(), stack.end(), &data ) != stack.end() )
+	{
+		return;
+	}
+	stack.push_back( &data );
+	for( uint32_t g = 0; g < data.graphs.size(); ++g )
+	{
+		const auto& graph = data.graphs[g];
+		for( uint32_t n = 0; n < graph.nodes.size(); ++n )
+		{
+			const auto& node = graph.nodes[n];
+			const auto nodePrefix = prefix + "graph " + std::to_string( g ) + ": " + detail::GetNodeTypeName( node.type ) + " #" + std::to_string( n ) + ": ";
+			if( node.type == can::NodeType::AnimationSample )
+			{
+				const auto& sample = detail::GetNodeData<can::AnimationSampleNode>( graph, node );
+				if( !sample.syncGroup.empty() )
+				{
+					members.push_back( { ToStdString( sample.syncGroup ), sample.syncRole, IsInputConnected( graph, n, 0 ), nodePrefix } );
+				}
+			}
+			else if( node.type == can::NodeType::NetworkReference )
+			{
+				const auto& reference = detail::GetNodeData<can::NetworkReferenceNode>( graph, node );
+				if( reference.embeddedNetwork != can::NO_INDEX && reference.embeddedNetwork < file.networks.size() )
+				{
+					CollectReferencedSyncGroupMembers( file, reference.embeddedNetwork, nodePrefix, resolve, stack, members );
+				}
+				else if( reference.assetIndex != can::NO_INDEX && reference.assetIndex < data.assets.size() )
+				{
+					const auto* networks = resolve( ToStdStringView( data.assets[reference.assetIndex].path ) );
+					if( networks && !networks->networks.empty() )
+					{
+						CollectReferencedSyncGroupMembers( *networks, 0, nodePrefix, resolve, stack, members );
+					}
+				}
+			}
+		}
+	}
+	stack.pop_back();
+}
+
 detail::NodeShape GetShape( const AnimationNode& node )
 {
 	detail::NodeShape shape;
@@ -746,6 +798,36 @@ ValidationResult AnimationGraphBuilder::SetAnimation( AnimationNodeId node, std:
 		settings.assetPath = std::move( newPath );
 	}
 	settings.animationName = animationName;
+	MarkModified();
+	return Ok();
+}
+
+ValidationResult AnimationGraphBuilder::SetSyncGroup( AnimationNodeId node, std::string_view syncGroup )
+{
+	ValidationResult result;
+	auto* slot = FindSlot( node, AnimationNodeType::AnimationSample, result );
+	if( !slot )
+	{
+		return result;
+	}
+	std::get<AnimationSampleSettings>( slot->node.settings ).syncGroup = syncGroup;
+	MarkModified();
+	return Ok();
+}
+
+ValidationResult AnimationGraphBuilder::SetSyncRole( AnimationNodeId node, AnimationSyncRole role )
+{
+	ValidationResult result;
+	auto* slot = FindSlot( node, AnimationNodeType::AnimationSample, result );
+	if( !slot )
+	{
+		return result;
+	}
+	if( !can::IsDefinedSyncRole( role ) )
+	{
+		return Error( "Invalid sync role" );
+	}
+	std::get<AnimationSampleSettings>( slot->node.settings ).syncRole = role;
 	MarkModified();
 	return Ok();
 }
@@ -1719,6 +1801,7 @@ void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsO
 	}
 	// Unused nodes are not saved, so their problems don't matter
 	const UsedNodes used( *m_rootGraph );
+	std::vector<detail::SyncGroupMember> syncMembers;
 	std::vector<std::pair<const AnimationGraphBuilder*, std::string>> graphs = { { m_rootGraph.get(), "root" } };
 	while( !graphs.empty() )
 	{
@@ -1732,6 +1815,7 @@ void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsO
 			}
 			const auto label = graphName + ": " + GetNodeLabel( *graph->GetNode( id ), id );
 			ValidateNode( *graph, id, label + ": ", errors, warnings );
+			CollectSyncGroupMembers( *graph, id, label + ": ", syncMembers );
 			if( const auto* subgraph = graph->GetSubgraph( id ) )
 			{
 				graphs.emplace_back( subgraph, graphName + "/" + GetNodeLabel( *graph->GetNode( id ), id ) );
@@ -1745,6 +1829,7 @@ void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsO
 			}
 		}
 	}
+	detail::ValidateSyncGroups( syncMembers, warnings );
 	if( errorsOut != nullptr )
 	{
 		*errorsOut = std::move( errors );
@@ -1752,6 +1837,29 @@ void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsO
 	if( warningsOut != nullptr )
 	{
 		*warningsOut = std::move( warnings );
+	}
+}
+
+void AnimationNetworkBuilder::CollectSyncGroupMembers( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<detail::SyncGroupMember>& members ) const
+{
+	if( const auto* sample = graph.GetSettings<AnimationSampleSettings>( id ) )
+	{
+		if( !sample->syncGroup.empty() )
+		{
+			members.push_back( { sample->syncGroup, sample->syncRole, graph.GetConnection( { id, 0 } ).has_value(), prefix } );
+		}
+	}
+	else if( const auto* reference = graph.GetSettings<AnimationNetworkReferenceSettings>( id ) )
+	{
+		const auto resolve = [this]( std::string_view path ) -> const can::Networks* {
+			const auto it = m_networks.find( std::string( path ) );
+			return it != m_networks.end() && it->second.state == AssetState::Loaded ? it->second.networks : nullptr;
+		};
+		if( const auto* networks = resolve( reference->networkPath ); networks && !networks->networks.empty() )
+		{
+			std::vector<const can::NetworkData*> stack;
+			CollectReferencedSyncGroupMembers( *networks, 0, prefix + "network '" + reference->networkPath + "': ", resolve, stack, members );
+		}
 	}
 }
 
@@ -2579,6 +2687,8 @@ private:
 	{
 		can::AnimationSampleNode data;
 		data.animationName = m_allocator.AllocateString( settings.animationName );
+		data.syncGroup = m_allocator.AllocateString( settings.syncGroup );
+		data.syncRole = settings.syncRole;
 		const auto embedded = m_builder->m_embeddedAssets.find( settings.assetPath );
 		if( embedded == m_builder->m_embeddedAssets.end() )
 		{

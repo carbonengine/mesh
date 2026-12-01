@@ -45,6 +45,21 @@ float ToLocalTime( float time, float duration, bool loop )
 	return std::clamp( time, 0.f, duration );
 }
 
+// Rank of a sync role when choosing the leader of a group: a higher rank wins
+int GetSyncRank( can::SyncRole role )
+{
+	// Every role needs a case; there is deliberately no default case
+	switch( role )
+	{
+	case can::SyncRole::Follower:
+		return 0;
+	case can::SyncRole::WeightedLeader:
+		return 1;
+	case can::SyncRole::Leader:
+		return 2;
+	}
+	return 0;
+}
 }
 
 AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& network, uint32_t seed ) :
@@ -73,6 +88,8 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 	m_opOutputs = detail::ConstructArray<const Transform*>( block, layout.opOutputs, compiled.poseOpCount );
 	m_opFlags = detail::ConstructArray<uint8_t>( block, layout.opFlags, compiled.poseOpCount );
 	m_opSelections = detail::ConstructArray<uint32_t>( block, layout.opSelections, compiled.poseOpCount );
+	m_opWeights = detail::ConstructArray<float>( block, layout.opWeights, compiled.poseOpCount );
+	m_syncGroups = detail::ConstructArray<detail::SyncGroupState>( block, layout.syncGroups, compiled.syncGroupCount );
 	m_poseSlots = detail::ConstructArray<Transform>( block, layout.poseSlots, static_cast<size_t>( compiled.poseSlotCount ) * compiled.boneCount );
 	m_arena = compiled.arenaSize > 0 ? block + layout.arena : nullptr;
 
@@ -149,6 +166,7 @@ void AnimationNetworkInstance::Update( float deltaTime )
 	// Expressions may read the state times that just advanced
 	EvaluateFloats();
 	MarkNeededOperations();
+	SynchronizeGroups();
 	PropagateCycles();
 	m_updated = true;
 }
@@ -160,6 +178,7 @@ void AnimationNetworkInstance::AdvancePlayheads( float deltaTime )
 		const auto& sample = m_compiled->samples[i];
 		auto& playhead = m_playheads[i];
 		playhead.cycled = false;
+		playhead.wasEnded = playhead.ended;
 		if( sample.timeConnected || sample.duration <= 0.f )
 		{
 			continue;
@@ -316,7 +335,9 @@ void AnimationNetworkInstance::MarkNeededOperations()
 {
 	const auto& compiled = *m_compiled;
 	std::fill( m_opFlags, m_opFlags + compiled.poseOpCount, static_cast<uint8_t>( 0 ) );
+	std::fill( m_opWeights, m_opWeights + compiled.poseOpCount, 0.f );
 	m_opFlags[compiled.poseOpCount - 1] = OP_NEEDED;
+	m_opWeights[compiled.poseOpCount - 1] = 1.f;
 	for( uint32_t i = compiled.poseOpCount; i-- > 0; )
 	{
 		const bool needed = ( m_opFlags[i] & OP_NEEDED ) != 0;
@@ -350,9 +371,11 @@ void AnimationNetworkInstance::ExecuteOperations()
 	}
 }
 
-void AnimationNetworkInstance::MarkInput( uint32_t inputOpIndex )
+// Marks an input as needed and adds the weight of its contribution to the pose
+void AnimationNetworkInstance::MarkInput( uint32_t inputOpIndex, float weight )
 {
 	m_opFlags[inputOpIndex] |= OP_NEEDED;
+	m_opWeights[inputOpIndex] += weight;
 }
 
 void AnimationNetworkInstance::MarkNoInputs( uint32_t /*opIndex*/, bool /*needed*/ )
@@ -367,13 +390,15 @@ void AnimationNetworkInstance::MarkBlendInputs( uint32_t opIndex, bool needed )
 		return;
 	}
 	const float alpha = Clamp01( m_floats[op.floatSlot] );
+	// Bone weights don't change the weights of the inputs, only which bones they affect
+	const float weight = m_opWeights[opIndex];
 	if( alpha < 1.f || op.boneWeights != can::NO_INDEX )
 	{
-		MarkInput( op.inputs[0] );
+		MarkInput( op.inputs[0], weight * ( 1.f - alpha ) );
 	}
 	if( alpha > 0.f )
 	{
-		MarkInput( op.inputs[1] );
+		MarkInput( op.inputs[1], weight * alpha );
 	}
 }
 
@@ -384,11 +409,14 @@ void AnimationNetworkInstance::MarkAdditiveBlendInputs( uint32_t opIndex, bool n
 	{
 		return;
 	}
-	MarkInput( op.inputs[0] );
-	if( Clamp01( m_floats[op.floatSlot] ) > 0.f )
+	const float weight = m_opWeights[opIndex];
+	const float alpha = Clamp01( m_floats[op.floatSlot] );
+	MarkInput( op.inputs[0], weight );
+	if( alpha > 0.f )
 	{
-		MarkInput( op.inputs[1] );
-		MarkInput( op.inputs[2] );
+		// The base pose is subtracted, it doesn't contribute
+		MarkInput( op.inputs[1], 0.f );
+		MarkInput( op.inputs[2], weight * alpha );
 	}
 }
 
@@ -398,7 +426,7 @@ void AnimationNetworkInstance::MarkSwitchInputs( uint32_t opIndex, bool needed )
 	if( needed )
 	{
 		m_opSelections[opIndex] = GetSwitchSelection( opIndex );
-		MarkInput( m_compiled->switchInputs[op.firstInput + m_opSelections[opIndex]] );
+		MarkInput( m_compiled->switchInputs[op.firstInput + m_opSelections[opIndex]], m_opWeights[opIndex] );
 	}
 }
 
@@ -415,7 +443,7 @@ void AnimationNetworkInstance::MarkRandomSwitchInputs( uint32_t opIndex, bool ne
 	{
 		// A reroll in PropagateCycles changes the selection for the next update, not the evaluated one
 		m_opSelections[opIndex] = state.selected;
-		MarkInput( m_compiled->switchInputs[op.firstInput + state.selected] );
+		MarkInput( m_compiled->switchInputs[op.firstInput + state.selected], m_opWeights[opIndex] );
 	}
 }
 
@@ -465,9 +493,13 @@ void AnimationNetworkInstance::MarkStateMachineInputs( uint32_t opIndex, bool ne
 		}
 	}
 
-	for( uint32_t i = 0; i < state.layerCount; ++i )
+	// Each layer covers the layers below it by its progress; the bottom layer is fully visible
+	float visible = m_opWeights[opIndex];
+	for( uint32_t i = state.layerCount; i-- > 0; )
 	{
-		MarkInput( compiled.switchInputs[op.firstInput + layers[i].state] );
+		const float progress = i == 0 ? 1.f : Clamp01( layers[i].progress );
+		MarkInput( compiled.switchInputs[op.firstInput + layers[i].state], visible * progress );
+		visible *= 1.f - progress;
 	}
 }
 
@@ -487,7 +519,14 @@ bool AnimationNetworkInstance::IsTransitionSatisfied( uint32_t machineIndex, uin
 		const auto& machine = compiled.stateMachines[machineIndex];
 		const auto* layers = m_stateMachineLayers + static_cast<size_t>( machineIndex ) * detail::MAX_STATE_MACHINE_LAYERS;
 		const auto& current = compiled.states[machine.firstState + layers[state.layerCount - 1].state];
-		return current.finishSample != can::NO_INDEX && m_playheads[current.finishSample].ended;
+		if( current.finishSample == can::NO_INDEX )
+		{
+			return false;
+		}
+		// The advance of a sync group follower by its own speed is replaced by the phase of the leader after the
+		// transitions are taken, so they use the end state it got from the leader in the last update
+		const auto& playhead = m_playheads[current.finishSample];
+		return playhead.following ? playhead.wasEnded : playhead.ended;
 	}
 	case can::TransitionCondition::Timeout:
 		return state.stateTime >= transition.timeout;
@@ -719,6 +758,133 @@ float AnimationNetworkInstance::GetSampleTime( uint32_t sampleIndex ) const
 		return m_playheads[sampleIndex].time;
 	}
 	return ToLocalTime( m_floats[sample.timeSlot], sample.duration, m_floats[sample.loopSlot] != 0.f );
+}
+
+// Position of a sample in its animation, from 0 at the start to 1 at the end
+float AnimationNetworkInstance::GetSamplePhase( uint32_t sampleIndex ) const
+{
+	const auto& sample = m_compiled->samples[sampleIndex];
+	if( !sample.timeConnected && m_playheads[sampleIndex].ended )
+	{
+		return 1.f;
+	}
+	return Clamp01( GetSampleTime( sampleIndex ) / sample.duration );
+}
+
+// Among the active members of each sync group, a Leader wins over a WeightedLeader, which wins over a Follower; a
+// larger weight wins within a role and ties go to the first sample
+void AnimationNetworkInstance::ChooseSyncLeaders()
+{
+	const auto& compiled = *m_compiled;
+	for( uint32_t g = 0; g < compiled.syncGroupCount; ++g )
+	{
+		m_syncGroups[g].leader = can::NO_INDEX;
+	}
+	for( uint32_t i = 0; i < compiled.sampleCount; ++i )
+	{
+		const auto& sample = compiled.samples[i];
+		if( sample.syncGroup == can::NO_INDEX || !( m_opWeights[sample.poseOp] > 0.f ) )
+		{
+			continue;
+		}
+		auto& group = m_syncGroups[sample.syncGroup];
+		if( group.leader != can::NO_INDEX )
+		{
+			const auto& leader = compiled.samples[group.leader];
+			const int rank = GetSyncRank( sample.syncRole );
+			const int leaderRank = GetSyncRank( leader.syncRole );
+			if( rank < leaderRank || ( rank == leaderRank && m_opWeights[sample.poseOp] <= m_opWeights[leader.poseOp] ) )
+			{
+				continue;
+			}
+		}
+		group.leader = i;
+	}
+}
+
+// Chooses the leader of each sync group among the members that contribute to the pose and moves the playheads of the
+// other members to the phase of the leader
+void AnimationNetworkInstance::SynchronizeGroups()
+{
+	const auto& compiled = *m_compiled;
+	if( compiled.syncGroupCount == 0 )
+	{
+		return;
+	}
+	ChooseSyncLeaders();
+	for( uint32_t g = 0; g < compiled.syncGroupCount; ++g )
+	{
+		auto& group = m_syncGroups[g];
+		if( group.leader == can::NO_INDEX )
+		{
+			group.active = false;
+			continue;
+		}
+		const float phase = GetSamplePhase( group.leader );
+		if( compiled.samples[group.leader].timeConnected )
+		{
+			// A leader driven by its time input has no playhead; a jump by more than half a cycle is taken as a wrap
+			group.cycled = group.active && std::abs( phase - group.phase ) > HALF;
+		}
+		else
+		{
+			group.cycled = m_playheads[group.leader].cycled;
+		}
+		group.phase = phase;
+		group.active = true;
+	}
+	// Inactive members follow too, so that they are in phase when they become active
+	for( uint32_t i = 0; i < compiled.sampleCount; ++i )
+	{
+		const auto& sample = compiled.samples[i];
+		if( sample.syncGroup == can::NO_INDEX || sample.timeConnected )
+		{
+			continue;
+		}
+		const auto& group = m_syncGroups[sample.syncGroup];
+		m_playheads[i].following = group.leader != can::NO_INDEX && group.leader != i;
+		if( m_playheads[i].following )
+		{
+			FollowLeader( i, group.phase, group.cycled );
+		}
+	}
+}
+
+// Moves the playhead of a sample to the phase of the leader of its group, replacing the advance by its own speed
+void AnimationNetworkInstance::FollowLeader( uint32_t sampleIndex, float phase, bool leaderCycled )
+{
+	const auto& sample = m_compiled->samples[sampleIndex];
+	auto& playhead = m_playheads[sampleIndex];
+	if( m_floats[sample.loopSlot] != 0.f )
+	{
+		playhead.time = ToLocalTime( phase * sample.duration, sample.duration, true );
+		playhead.cycled = leaderCycled;
+		playhead.ended = false;
+		return;
+	}
+	// A non-looping follower ends when the leader finishes a cycle, and stays at its end until it is restarted
+	const bool ended = playhead.wasEnded || leaderCycled || phase >= 1.f;
+	playhead.cycled = ended && !playhead.wasEnded;
+	playhead.ended = ended;
+	playhead.time = ended ? sample.duration : phase * sample.duration;
+}
+
+bool AnimationNetworkInstance::IsSyncLeader( uint32_t graphIndex, uint32_t nodeIndex ) const
+{
+	if( !IsValid() )
+	{
+		return false;
+	}
+	const auto& compiled = *m_compiled;
+	for( uint32_t i = 0; i < compiled.sampleCount; ++i )
+	{
+		const auto& sample = compiled.samples[i];
+		if( sample.graph == graphIndex && sample.node == nodeIndex )
+		{
+			return sample.syncGroup != can::NO_INDEX && m_syncGroups[sample.syncGroup].leader == i;
+		}
+	}
+	return false;
 }
 
 uint32_t AnimationNetworkInstance::GetSwitchSelection( uint32_t opIndex ) const

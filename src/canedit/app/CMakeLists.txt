@@ -25,6 +25,8 @@ set(CANEDIT_SOURCES
     stateMachineCanvas.cpp
     stateMachineCanvas.h
     stdafx.h
+    syncHighlight.cpp
+    syncHighlight.h
 )
 if(WIN32)
     list(APPEND CANEDIT_SOURCES CanEdit.rc)

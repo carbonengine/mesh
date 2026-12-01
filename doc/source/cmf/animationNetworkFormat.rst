@@ -134,7 +134,8 @@ A ``Graph`` contains:
       - Parameter index
     * - AnimationSample
       - ``animationSampleNodes``
-      - External asset index or embedded animation index, animation name
+      - External asset index or embedded animation index, animation name, sync group name (empty if none) and
+        ``SyncRole``
     * - Switch
       - ``switchNodes``
       - Number of pose inputs
@@ -211,6 +212,7 @@ Validation
   have pose inputs.
 * That the start state and the transitions of StateMachine nodes reference existing states, that transition
   conditions are valid and that blend durations are not negative.
+* That the sync roles of AnimationSample nodes are valid.
 * That subgraphs and state graphs form a tree below the root graph.
 * That edges connect existing sockets of the same type, that every input has at most one incoming edge and that
   the edges of each graph form no cycle.

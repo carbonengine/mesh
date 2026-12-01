@@ -22,6 +22,8 @@ set(CANEDIT_CORE_SOURCES
     session.h
     settings.cpp
     settings.h
+    syncGroups.cpp
+    syncGroups.h
 )
 
 add_library(CanEditCore STATIC ${CANEDIT_CORE_SOURCES})

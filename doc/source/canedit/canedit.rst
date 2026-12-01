@@ -138,6 +138,28 @@ A network can't play itself, also not through other networks: references that fo
 of the document counts as the path of the network, so a referenced network that references the exported file is
 reported too.
 
+Sync Groups
+^^^^^^^^^^^
+
+Animations in the same sync group play in step (see :doc:`../cmf/animationNetwork` for how the leader of a group is
+chosen). Select an AnimationSample node and type the name of its group under **Sync group** in the **Properties**
+panel, or pick one of the groups already used in the document from the drop-down next to it; **<none>** takes the
+node out of its group. **Sync role** sets whether the node leads the group: **WeightedLeader** when it has the largest
+weight, **Leader** whenever it plays, **Follower** only when nothing else of the group plays. The role can only be
+changed while the node is in a group.
+
+**Sync Groups** at the right end of the bar above the graph, or **View > Highlight Sync Groups**, turns on a mode
+that shows the groups:
+
+* AnimationSample nodes in a group get the color of their group in the header, the same in every session. Nodes with
+  the Leader or Follower role show an **L** or **F** badge.
+* Subgraph, StateMachine and NetworkReference nodes, and the states of a state machine, show one dot in the color of
+  each group they contain. Nodes that contain no group are faded.
+* While the preview plays, the node leading each group gets a thick border in the group color and a crown. The
+  Subgraph and StateMachine nodes and states that contain a leader get a gold border and a crown, so the leader can be
+  followed from the root graph. Leaders inside referenced networks are not shown.
+* A legend in the top right corner of the graph lists the groups with their color and current leader.
+
 Keyboard and Mouse
 ^^^^^^^^^^^^^^^^^^
 
@@ -297,6 +319,8 @@ An abbreviated document:
 * ``metadata`` holds key-value string pairs that are stored in the Metadata section of exported ``.can`` files (see
   :doc:`../cmf/animationNetworkFormat`). It is optional and left out when empty. CanEdit has no UI for metadata yet;
   edit the document to change it. Entries with an empty key are skipped.
+* AnimationSample nodes store their sync group in ``syncGroup`` and their role in ``syncRole`` (``WeightedLeader``,
+  ``Leader`` or ``Follower``); both are left out when they have their default value, no group and WeightedLeader.
 * ``graph`` is the root graph. ``view`` is the graph position at the top left corner of the view followed by the
   zoom. ``nodes`` lists the nodes with their type, name, position, input constants (one per input; ``null`` for no
   value) and type specific settings; Parameter nodes reference parameters by name. Subgraph nodes contain their graph

@@ -20,6 +20,7 @@ struct Playhead; // NOLINT(readability-identifier-naming): forward declaration o
 struct RandomSwitchState; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
 struct StateMachineState; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
 struct StateMachineLayer; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
+struct SyncGroupState; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
 enum class PoseOpType : uint8_t;
 }
 
@@ -115,6 +116,16 @@ public:
 	/** Value returned by GetCurrentState when there is no current state. */
 	static constexpr uint32_t INVALID_STATE = can::NO_INDEX;
 
+	/** @brief Returns true if an AnimationSample node leads its sync group, for example to show it in an editor.
+	*
+	* The leader is chosen by Update among the members of the group that contribute to the pose. Nodes of referenced
+	* networks can't be queried.
+	* @param graphIndex Index of the graph containing the node in can::NetworkData::graphs (the same as the index in
+	* AnimationNetworkBuilder::GetSaveLayout).
+	* @param nodeIndex Index of the node in the graph.
+	*/
+	[[nodiscard]] CARBON_MESH_EXPORT bool IsSyncLeader( uint32_t graphIndex, uint32_t nodeIndex ) const;
+
 private:
 	void EvaluateFloats();
 	/** Functions implementing one pose operation type. */
@@ -137,7 +148,11 @@ private:
 	void PropagateCycles();
 	void ExecuteOperations();
 	[[nodiscard]] Transform* GetPoseSlot( uint32_t slot ) const;
-	void MarkInput( uint32_t inputOpIndex );
+	void MarkInput( uint32_t inputOpIndex, float weight );
+	void SynchronizeGroups();
+	void ChooseSyncLeaders();
+	void FollowLeader( uint32_t sampleIndex, float phase, bool leaderCycled );
+	[[nodiscard]] float GetSamplePhase( uint32_t sampleIndex ) const;
 	void PassThrough( uint32_t opIndex, uint32_t inputOpIndex );
 	[[nodiscard]] bool InputCycles( uint32_t inputOpIndex ) const;
 	[[nodiscard]] uint32_t GetTopLayerInput( uint32_t opIndex ) const;
@@ -189,6 +204,9 @@ private:
 	uint8_t* m_opFlags = nullptr;
 	/** Switch, RandomSwitch: the input selected by the last Update. */
 	uint32_t* m_opSelections = nullptr;
+	/** Weight of the output of each operation in the pose decided by the last Update. */
+	float* m_opWeights = nullptr;
+	detail::SyncGroupState* m_syncGroups = nullptr;
 	Transform* m_poseSlots = nullptr;
 	void* m_arena = nullptr;
 	const Transform* m_output = nullptr;

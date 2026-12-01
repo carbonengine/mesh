@@ -142,6 +142,50 @@ own, because they are inlined when the network is prepared for evaluation. Their
 parameters of the root network: ``AnimationNetworkInstance::FindParameter`` only finds the parameters of the root
 network, and ``GetCurrentState`` only the state machines of the root network.
 
+Sync Groups
+^^^^^^^^^^^
+
+Animations that are blended together often have to stay in step, for example a walk and a run cycle, which must put
+the same foot down at the same time while the character changes speed. AnimationSample nodes with the same **sync
+group**, a name of any text, play in the same *phase*: the same fraction of their animation, whatever its length.
+A node with an empty sync group plays freely, as described above.
+
+On every update, each group picks a **leader** among its active members, the members that contribute to the pose
+with a weight above 0. The leader plays at the speed of its ``speed`` input. Every other member of the group, active
+or not, follows: it jumps to the phase of the leader and its own ``speed`` is ignored, so when a 1 second walk leads a
+1.5 second run, the run plays one and a half times as fast as normal. Because inactive members follow too, an
+animation that fades in starts in step, also when it is in a state that was just entered. A group without active
+members doesn't sync, and all its members play at their own speed.
+
+The **sync role** of each node decides which member leads:
+
+* **WeightedLeader** (the default): leads when it has the largest weight among the WeightedLeader members.
+* **Leader**: leads whenever it is active, whatever its weight. Several Leaders of a group should not be active at
+  the same time; if they are, the one with the largest weight leads.
+* **Follower**: never leads while a WeightedLeader or Leader of the group is active. When only Followers are active,
+  the one with the largest weight leads.
+
+Ties go to the node that comes first in the network. The weight of a node is the fraction of the pose it contributes:
+a Blend passes ``1 - alpha`` of its weight to ``poseA`` and ``alpha`` to ``poseB`` (bone weights are ignored), a
+Switch passes all of it to the selected input, a state machine shares it among the states it blends by their fade
+progress, and an AdditiveBlend passes its weight to ``pose`` and ``alpha`` times it to ``additive``. The ``base`` of an
+AdditiveBlend is subtracted, so it has weight 0 and never leads. A node used several times adds up its weights.
+
+Some members sync in a limited way:
+
+* A node whose ``time`` input is connected has no playhead: it can lead, with the phase given by its time input, but
+  it never follows.
+* A node without an animation or with an animation of length 0 doesn't belong to any group.
+* A follower keeps its own ``loop`` input: a looping follower wraps around with the leader, and a non-looping follower
+  finishes when the leader finishes a cycle and stays at its end until its state is entered again. Its
+  **Animation finished** transitions are taken on the update after it finishes.
+
+Sync groups span the whole instance: nodes in subgraphs, state graphs and referenced networks join the same group by
+name, and every NetworkReference node adds the members of its network again.
+
+``GetWarnings`` reports groups that are probably set up by mistake: a group with a single node, a group with only
+Followers, and Followers whose ``time`` input is connected.
+
 Assets
 ^^^^^^
 
@@ -179,7 +223,7 @@ Node Reference
     * - AnimationSample
       - time, loop (Boolean, default 1), speed (default 1) (Float)
       - Pose
-      - Asset path, animation name
+      - Asset path, animation name, sync group, sync role
     * - RestPose
       - \-
       - Pose
@@ -360,6 +404,22 @@ The first state is the start state until ``SetStartState`` changes it. ``RemoveS
 its graph and its transitions; later states shift down. ``SetTransition`` and ``AddTransition`` accept expressions
 that don't parse, because renaming a parameter can also break an expression; ``GetErrors`` reports them, and
 ``ValidateTransition`` checks a transition beforehand, for example while the user types.
+
+Setting Up Sync Groups
+^^^^^^^^^^^^^^^^^^^^^^
+
+``SetSyncGroup`` and ``SetSyncRole`` put AnimationSample nodes in a sync group (see `Sync Groups`_):
+
+.. code-block:: cpp
+
+    // Walk and run blended by speed; the heavier one leads and the other one keeps in step
+    for( const auto sample : { walk, run } )
+    {
+        graph.SetSyncGroup( sample, "locomotion" );
+    }
+    // A breathing layer that never sets the pace
+    graph.SetSyncGroup( breathe, "locomotion" );
+    graph.SetSyncRole( breathe, cmf::AnimationSyncRole::Follower );
 
 Referencing Networks
 ^^^^^^^^^^^^^^^^^^^^
@@ -589,7 +649,8 @@ Each instance has its own random number generator for RandomSwitch nodes; pass a
 reproducible results.
 
 ``GetCurrentState`` returns the current state of a StateMachine node, identified by its graph and node index in the
-file (the indices of ``GetSaveLayout``), for example to show it in an editor.
+file (the indices of ``GetSaveLayout``), for example to show it in an editor. ``IsSyncLeader`` tells, the same way,
+whether an AnimationSample node leads its sync group in the last update.
 
 The Asset Loader
 ----------------

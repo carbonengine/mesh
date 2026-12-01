@@ -2,6 +2,8 @@
 
 #include "networkJson.h"
 
+#include "syncGroups.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -140,6 +142,15 @@ Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::Anim
 	{
 		json["asset"] = sample->assetPath;
 		json["animation"] = sample->animationName;
+		// Written only when set, so that documents without sync groups don't change
+		if( !sample->syncGroup.empty() )
+		{
+			json["syncGroup"] = sample->syncGroup;
+		}
+		if( sample->syncRole != cmf::AnimationSyncRole::WeightedLeader )
+		{
+			json["syncRole"] = GetSyncRoleName( sample->syncRole );
+		}
 	}
 	else if( const auto* switchSettings = std::get_if<cmf::AnimationSwitchSettings>( &settings ) )
 	{
@@ -534,9 +545,20 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 		}
 		break;
 	}
-	case cmf::AnimationNodeType::AnimationSample:
+	case cmf::AnimationNodeType::AnimationSample: {
 		Check( graph.SetAnimation( id, json.value( "asset", "" ), json.value( "animation", "" ) ) );
+		Check( graph.SetSyncGroup( id, json.value( "syncGroup", "" ) ) );
+		const auto roleName = json.value( "syncRole", GetSyncRoleName( cmf::AnimationSyncRole::WeightedLeader ) );
+		if( const auto role = FindSyncRole( roleName ) )
+		{
+			Check( graph.SetSyncRole( id, *role ) );
+		}
+		else
+		{
+			m_warnings->push_back( "Unknown sync role '" + roleName + "'" );
+		}
 		break;
+	}
 	case cmf::AnimationNodeType::Switch:
 		Check( graph.SetPoseInputCount( id, json.value( "poseInputs", 2u ) ) );
 		break;

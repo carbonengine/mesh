@@ -153,6 +153,8 @@ struct AnimationNetwork::Problems
 	std::vector<std::string> warnings;
 	/** Description of a cycle of network references, if one was found. */
 	std::string cycle;
+	/** AnimationSample nodes with a sync group, including the nodes of played referenced networks. */
+	std::vector<detail::SyncGroupMember> syncMembers;
 };
 
 AnimationNetwork::AnimationNetwork( AnimationAssetLoader& loader ) :
@@ -473,6 +475,7 @@ void AnimationNetwork::CollectProblems( std::vector<std::string>* errorsOut, std
 	}
 	std::vector<uint32_t> stack = { 0 };
 	CollectNetworkProblems( 0, stack, problems );
+	detail::ValidateSyncGroups( problems.syncMembers, problems.warnings );
 	if( !problems.cycle.empty() )
 	{
 		errors.push_back( "Network references form a cycle: " + problems.cycle );
@@ -530,9 +533,15 @@ void AnimationNetwork::ValidateNode( uint32_t networkIndex, const can::Graph& gr
 	// Every node type needs a case; there is deliberately no default case
 	switch( node.type )
 	{
-	case can::NodeType::AnimationSample:
-		ValidateAnimationSample( networkIndex, detail::GetNodeData<can::AnimationSampleNode>( graph, node ), prefix, warnings );
+	case can::NodeType::AnimationSample: {
+		const auto& sample = detail::GetNodeData<can::AnimationSampleNode>( graph, node );
+		ValidateAnimationSample( networkIndex, sample, prefix, warnings );
+		if( !sample.syncGroup.empty() )
+		{
+			problems.syncMembers.push_back( { ToStdString( sample.syncGroup ), sample.syncRole, IsInputConnected( graph, nodeIndex, 0 ), prefix } );
+		}
 		break;
+	}
 	case can::NodeType::NamedBoneWeights:
 		ValidateBoneMask( detail::GetNodeData<can::NamedBoneWeightsNode>( graph, node ), skeleton, prefix, warnings );
 		break;
@@ -656,6 +665,15 @@ void AnimationNetwork::ValidateNetworkReference( uint32_t networkIndex, const ca
 	if( problems.cycle.empty() && !nested.cycle.empty() )
 	{
 		problems.cycle = nestedPrefix + nested.cycle;
+	}
+	// A network with errors isn't played, so its samples don't join sync groups
+	if( nested.errors.empty() )
+	{
+		for( auto& member : nested.syncMembers )
+		{
+			member.prefix = nestedPrefix + member.prefix;
+			problems.syncMembers.push_back( std::move( member ) );
+		}
 	}
 }
 

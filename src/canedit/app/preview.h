@@ -61,6 +61,9 @@ public:
 	* The node is identified by its location in the save layout of the builder, so the preview must have been built
 	* from the current state of the builder. */
 	[[nodiscard]] uint32_t GetCurrentState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location ) const;
+	/** Returns true if an AnimationSample node leads its sync group in the preview. The node is identified like in
+	* GetCurrentState. */
+	[[nodiscard]] bool IsSyncLeader( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location ) const;
 	/** Problems of the preview itself, such as preview meshes that failed to load. */
 	[[nodiscard]] const std::vector<std::string>& GetModelErrors() const;
 

@@ -6,6 +6,7 @@
 #include "graphCanvas.h"
 #include "nodeInfo.h"
 #include "preview.h"
+#include "syncGroups.h"
 
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
@@ -945,6 +946,73 @@ void PropertiesPanel::DrawSample( AppContext& context, cmf::AnimationGraphBuilde
 	{
 		const ScopedEdit edit( session );
 		ReportResult( context, graph.SetAnimation( node, settings.assetPath, animation ) );
+	}
+	DrawSyncGroup( context, graph, node, settings );
+}
+
+void PropertiesPanel::DrawSyncGroup( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationSampleSettings& settings )
+{
+	auto& session = *context.session;
+	ImGui::Separator();
+	ImGui::TextUnformatted( "Sync group" );
+	const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+	ImGui::SetNextItemWidth( -ImGui::GetFrameHeight() - spacing );
+	std::string group;
+	if( CommitText( m_text, "syncGroup", "##syncGroup", settings.syncGroup, group ) )
+	{
+		const ScopedEdit edit( session );
+		ReportResult( context, graph.SetSyncGroup( node, group ) );
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Animations with the same sync group play in the same phase. Leave empty to play freely." );
+	}
+	// Picking an existing group avoids typos that would create a new group
+	ImGui::SameLine( 0.f, spacing );
+	if( ImGui::BeginCombo( "##syncGroups", nullptr, ImGuiComboFlags_NoPreview | ImGuiComboFlags_PopupAlignLeft ) )
+	{
+		std::string picked;
+		bool changed = false;
+		if( ImGui::Selectable( "<none>", settings.syncGroup.empty() ) )
+		{
+			changed = true;
+		}
+		for( const auto& name : CollectSyncGroups( context.document->GetNetwork() ) )
+		{
+			if( ImGui::Selectable( name.c_str(), name == settings.syncGroup ) )
+			{
+				picked = name;
+				changed = true;
+			}
+		}
+		ImGui::EndCombo();
+		if( changed && picked != settings.syncGroup )
+		{
+			const ScopedEdit edit( session );
+			ReportResult( context, graph.SetSyncGroup( node, picked ) );
+		}
+	}
+
+	ImGui::BeginDisabled( settings.syncGroup.empty() );
+	if( ImGui::BeginCombo( "Sync role", GetSyncRoleName( settings.syncRole ) ) )
+	{
+		for( const auto role : SYNC_ROLES )
+		{
+			if( ImGui::Selectable( GetSyncRoleName( role ), role == settings.syncRole ) && role != settings.syncRole )
+			{
+				const ScopedEdit edit( session );
+				ReportResult( context, graph.SetSyncRole( node, role ) );
+			}
+		}
+		ImGui::EndCombo();
+	}
+	ImGui::EndDisabled();
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled ) )
+	{
+		ImGui::SetTooltip( "Which animation of the group sets the phase of the others:\n"
+						   "WeightedLeader: leads when it has the largest weight in the pose.\n"
+						   "Leader: leads whenever it contributes to the pose.\n"
+						   "Follower: leads only when no other animation of the group contributes." );
 	}
 }
 

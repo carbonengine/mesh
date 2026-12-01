@@ -279,6 +279,39 @@ struct ParameterNode
 	}
 };
 
+/** @brief Role of an AnimationSample node in its sync group: whether it can lead the group.
+*
+* The leader of a sync group is chosen among the active members (members with a weight above 0 in the pose): a Leader
+* if there is one, otherwise the WeightedLeader with the largest weight, otherwise any member. All other members follow
+* the playback phase of the leader.
+*/
+enum class SyncRole : uint8_t
+{
+	/** Leads the group when it has the largest weight among the WeightedLeader members and no Leader is active. */
+	WeightedLeader,
+	/** Leads the group whenever it is active. */
+	Leader,
+	/** Never leads the group while another member is active. */
+	Follower,
+};
+
+/** @brief Returns true if the value is one of the SyncRole enumerators.
+*
+* Use it to check sync roles read from untrusted data.
+*/
+constexpr bool IsDefinedSyncRole( SyncRole role )
+{
+	// No default case: the compiler reports a role that is missing here
+	switch( role )
+	{
+	case SyncRole::WeightedLeader:
+	case SyncRole::Leader:
+	case SyncRole::Follower:
+		return true;
+	}
+	return false;
+}
+
 /** @brief Data of AnimationSample nodes. */
 struct AnimationSampleNode
 {
@@ -290,6 +323,16 @@ struct AnimationSampleNode
 	/** Animation name in the external file; empty selects the first animation. For embedded animations, the name the
 	* animation was referenced by, kept for diagnostics. */
 	String animationName;
+	/** Name of the sync group; empty if the node isn't synchronized. All AnimationSample nodes of an instance with the
+	* same sync group, including the nodes of referenced networks, play in the same phase. */
+	String syncGroup;
+	/** Role of the node in its sync group. */
+	SyncRole syncRole = SyncRole::WeightedLeader;
+	/** Reserved, always 0. Keeps the structure free of implicit padding. */
+	uint8_t reserved0 = 0;
+	uint8_t reserved1 = 0;
+	uint8_t reserved2 = 0;
+	uint32_t reserved3 = 0;
 
 	static constexpr std::string_view TypeName = "AnimationSampleNode";
 	template <typename T>
@@ -298,6 +341,8 @@ struct AnimationSampleNode
 		visitor( *this, assetIndex, "assetIndex" );
 		visitor( *this, embeddedAnimation, "embeddedAnimation" );
 		visitor( *this, animationName, "animationName" );
+		visitor( *this, syncGroup, "syncGroup" );
+		visitor( *this, syncRole, "syncRole" );
 	}
 };
 
@@ -676,6 +721,7 @@ struct Networks
 
 static_assert( sizeof( Node ) == offsetof( Node, inputConstants ) + sizeof( Span<float> ), "Node must not have implicit padding" );
 static_assert( sizeof( NamedBoneWeight ) == offsetof( NamedBoneWeight, reserved ) + sizeof( uint32_t ), "NamedBoneWeight must not have implicit padding" );
+static_assert( sizeof( AnimationSampleNode ) == offsetof( AnimationSampleNode, reserved3 ) + sizeof( uint32_t ), "AnimationSampleNode must not have implicit padding" );
 static_assert( sizeof( StateMachineState ) == offsetof( StateMachineState, name ) + sizeof( String ), "StateMachineState must not have implicit padding" );
 static_assert( sizeof( StateMachineTransition ) == offsetof( StateMachineTransition, expression ) + sizeof( String ), "StateMachineTransition must not have implicit padding" );
 static_assert( sizeof( ReferenceInput ) == offsetof( ReferenceInput, reserved ) + sizeof( uint32_t ), "ReferenceInput must not have implicit padding" );

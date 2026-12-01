@@ -27,12 +27,16 @@ constexpr const char* SKELETON_NAME = "Skeleton";
 constexpr const char* MASK_NAME = "Upper";
 constexpr const char* MOVE_ANIMATION = "Move";
 constexpr const char* LIFT_ANIMATION = "Lift";
+constexpr const char* SLOW_ANIMATION = "Slow";
 
 /** Weight of the Child bone in the bone mask; the Leaf bone has weight 1. */
 constexpr float CHILD_MASK_WEIGHT = 0.5f;
 
-/** Animation length of both test animations. */
+/** Animation length of the Move and Lift animations. */
 constexpr float ANIMATION_DURATION = 2.f;
+
+/** Animation length of the Slow animation. */
+constexpr float SLOW_DURATION = 4.f;
 
 /** Position of the Child bone in the Move animation at the given local time: (time, 0, 0). */
 inline Vector3 MovePosition( float time )
@@ -46,7 +50,14 @@ inline Vector3 LiftPosition( float time )
 	return { 0.f, time * 10.f, 0.f }; // NOLINT(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): documented in the comment above
 }
 
-/** In-memory CMF data with a three bone skeleton (Root -> Child -> Leaf), a bone mask and two animations. */
+/** Position of the Root bone in the Slow animation at the given local time: (0, 0, time). */
+inline Vector3 SlowPosition( float time )
+{
+	return { 0.f, 0.f, time };
+}
+
+/** In-memory CMF data with a three bone skeleton (Root -> Child -> Leaf), a bone mask and three animations: Move,
+* Lift and Slow, which is longer than the others. */
 struct TestAsset
 {
 	cmf::MemoryAllocator allocator;
@@ -72,6 +83,7 @@ struct TestAsset
 
 		cmf::Modify( data.animations, allocator ).push_back( MakeAnimation( MOVE_ANIMATION, "Child", MovePosition( 0.f ), MovePosition( ANIMATION_DURATION ) ) );
 		cmf::Modify( data.animations, allocator ).push_back( MakeAnimation( LIFT_ANIMATION, "Leaf", LiftPosition( 0.f ), LiftPosition( ANIMATION_DURATION ) ) );
+		cmf::Modify( data.animations, allocator ).push_back( MakeAnimation( SLOW_ANIMATION, "Root", SlowPosition( 0.f ), SlowPosition( SLOW_DURATION ), SLOW_DURATION ) );
 	}
 
 	TestAsset( const TestAsset& ) = delete;
@@ -89,9 +101,9 @@ struct TestAsset
 	}
 
 private:
-	cmf::Animation MakeAnimation( const char* name, const char* bone, const Vector3& start, const Vector3& end )
+	cmf::Animation MakeAnimation( const char* name, const char* bone, const Vector3& start, const Vector3& end, float duration = ANIMATION_DURATION )
 	{
-		const std::vector<float> knots = { 0.f, ANIMATION_DURATION };
+		const std::vector<float> knots = { 0.f, duration };
 		const std::vector<Vector3> values = { start, end };
 
 		cmf::AnimationCurve curve;
@@ -112,7 +124,7 @@ private:
 
 		cmf::Animation animation;
 		animation.name = allocator.AllocateString( name );
-		animation.duration = ANIMATION_DURATION;
+		animation.duration = duration;
 		cmf::Modify( animation.channels, allocator ).push_back( channel );
 		cmf::Modify( animation.curves, allocator ).push_back( curve );
 		return animation;

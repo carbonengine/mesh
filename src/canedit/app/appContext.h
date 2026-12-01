@@ -16,6 +16,7 @@ namespace canedit
 {
 
 class PreviewController; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase class
+class SyncHighlight; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase class
 
 /** Drag and drop payload carrying a node type (uint32_t) from the palette. */
 constexpr const char* NODE_TYPE_PAYLOAD = "CANEDIT_NODE_TYPE";
@@ -31,6 +32,8 @@ struct AppContext
 	EditorSession* session = nullptr;
 	EditorSettings* settings = nullptr;
 	PreviewController* preview = nullptr;
+	/** Sync groups and their leaders while the sync group highlighting mode is on, otherwise nullptr. */
+	const SyncHighlight* syncHighlight = nullptr;
 
 	/** Shows a message in the status bar. */
 	void SetStatus( std::string message, bool error = false )

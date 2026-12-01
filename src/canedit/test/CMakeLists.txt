@@ -9,6 +9,7 @@ set(CANEDIT_TEST_SOURCES
     sessiontest.cpp
     settingstest.cpp
     statemachinetest.cpp
+    syncgrouptest.cpp
     testutils.h
 )
 

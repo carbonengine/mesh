@@ -160,6 +160,15 @@ struct SampleInfo
 	uint32_t speedSlot = 0;
 	/** The time input is connected: the sample uses it instead of its playhead. */
 	bool timeConnected = false;
+	can::SyncRole syncRole = can::SyncRole::WeightedLeader;
+	/** Index of the sync group, or NO_INDEX if the sample isn't synchronized. */
+	uint32_t syncGroup = can::NO_INDEX;
+	/** Index of the Sample operation of the sample. */
+	uint32_t poseOp = can::NO_INDEX;
+	/** Graph and node index of the AnimationSample node in the CAN file, or NO_INDEX if the node is in a referenced
+	* network. */
+	uint32_t graph = can::NO_INDEX;
+	uint32_t node = can::NO_INDEX;
 	/** Ranges in CompiledNetwork::vectorCurves and quaternionCurves. */
 	uint32_t firstVectorCurve = 0;
 	uint32_t vectorCurveCount = 0;
@@ -185,6 +194,23 @@ struct Playhead
 	bool cycled = false;
 	/** A non-looping animation reached its end. */
 	bool ended = false;
+	/** Value of ended before the last update advanced the playhead. */
+	bool wasEnded = false;
+	/** The sample followed the leader of its sync group in the last update. */
+	bool following = false;
+};
+
+/** State of a sync group. */
+struct SyncGroupState
+{
+	/** Sample leading the group in the last update, or NO_INDEX if no member was active. */
+	uint32_t leader = can::NO_INDEX;
+	/** Phase of the leader in the last update, in [0, 1]. */
+	float phase = 0.f;
+	/** The group had a leader in the last update. */
+	bool active = false;
+	/** The leader finished a cycle in the last update. */
+	bool cycled = false;
 };
 
 /** State of a RandomSwitch operation. */
@@ -279,6 +305,8 @@ struct InstanceLayout
 	size_t opOutputs = 0;
 	size_t opFlags = 0;
 	size_t opSelections = 0;
+	size_t opWeights = 0;
+	size_t syncGroups = 0;
 	size_t poseSlots = 0;
 	size_t arena = 0;
 };
@@ -313,6 +341,8 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 
 	const SampleInfo* samples = nullptr;
 	uint32_t sampleCount = 0;
+	/** Number of sync groups used by the samples. */
+	uint32_t syncGroupCount = 0;
 	const CurveBinding<Vector3>* vectorCurves = nullptr;
 	uint32_t vectorCurveCount = 0;
 	const CurveBinding<Vector4>* quaternionCurves = nullptr;

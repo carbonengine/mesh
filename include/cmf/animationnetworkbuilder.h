@@ -18,6 +18,11 @@
 namespace cmf
 {
 
+namespace detail
+{
+struct SyncGroupMember; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
+}
+
 class AnimationNetworkBuilder;
 
 /** @brief Stable handle of a node within an AnimationGraphBuilder. Handles of removed nodes are never reused. */
@@ -120,6 +125,10 @@ struct AnimationSampleSettings
 	std::string assetPath;
 	/** Animation name; empty selects the first animation. */
 	std::string animationName;
+	/** Name of the sync group; empty if the node isn't synchronized. */
+	std::string syncGroup;
+	/** Role of the node in its sync group. */
+	AnimationSyncRole syncRole = AnimationSyncRole::WeightedLeader;
 };
 
 /** @brief Settings of Switch nodes. */
@@ -355,6 +364,15 @@ public:
 	* @param animationName Name of the animation in the file; empty selects the first animation.
 	*/
 	CARBON_MESH_EXPORT ValidationResult SetAnimation( AnimationNodeId node, std::string_view assetPath, std::string_view animationName );
+
+	/** @brief Sets the sync group of an AnimationSample node. All AnimationSample nodes of an instance with the same
+	* sync group play in the same phase, see AnimationSyncRole.
+	* @param syncGroup Name of the group; empty removes the node from its group.
+	*/
+	CARBON_MESH_EXPORT ValidationResult SetSyncGroup( AnimationNodeId node, std::string_view syncGroup );
+
+	/** @brief Sets the role of an AnimationSample node in its sync group. Fails for values that are not enumerators. */
+	CARBON_MESH_EXPORT ValidationResult SetSyncRole( AnimationNodeId node, AnimationSyncRole role );
 
 	/** @brief Sets the network played by a NetworkReference node. The inputs of the node are left unchanged; call
 	* RefreshReferenceInputs once the network is loaded to match them to its parameters.
@@ -737,6 +755,9 @@ private:
 	void ValidateStateMachine( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationStateMachineSettings& settings, const std::string& prefix, std::vector<std::string>& errors ) const;
 	[[nodiscard]] ValidationResult ParseTransitionExpression( const std::string& expression ) const;
 	void ValidateAnimationSample( const AnimationSampleSettings& settings, const std::string& prefix, std::vector<std::string>& warnings ) const;
+	/** Adds the sync group members of a node: an AnimationSample node with a sync group, or the members in the loaded
+	* network played by a NetworkReference node. */
+	void CollectSyncGroupMembers( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<detail::SyncGroupMember>& members ) const;
 	[[nodiscard]] bool IsParameterReferenced( uint32_t index ) const;
 	void ShiftParameterReferences( uint32_t removedIndex );
 	void MarkModified();

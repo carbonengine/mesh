@@ -138,6 +138,21 @@ ValueKind GetInputValueKind( const NodeShape& shape, uint32_t socket );
 /** Returns true if nodes of the type have data in a per-type table of the graph. */
 bool HasNodeData( can::NodeType type );
 
+/** An AnimationSample node with a sync group, collected to validate the sync groups of a network. */
+struct SyncGroupMember
+{
+	std::string group;
+	can::SyncRole role = can::SyncRole::WeightedLeader;
+	/** The time input of the node is connected, so it never follows. */
+	bool timeConnected = false;
+	/** Prefix of warnings about the node, for example "root: AnimationSample 'Walk': ". */
+	std::string prefix;
+};
+
+/** Adds warnings about sync groups that are probably set up by mistake: Followers whose time input is connected,
+* groups with a single member and groups with only Followers. */
+void ValidateSyncGroups( const std::vector<SyncGroupMember>& members, std::vector<std::string>& warnings );
+
 /** Returns the size of the graph table holding the data of nodes of the given type. */
 size_t GetNodeTableSize( const can::Graph& graph, can::NodeType type );
 

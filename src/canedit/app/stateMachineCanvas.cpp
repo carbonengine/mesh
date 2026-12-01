@@ -4,6 +4,8 @@
 
 #include "nodeInfo.h"
 #include "preview.h"
+#include "syncGroups.h"
+#include "syncHighlight.h"
 
 #include <imgui_internal.h>
 
@@ -66,6 +68,12 @@ constexpr float LABEL_PADDING = 3.f;
 /** Distance of the read-only message from the bottom of the canvas, in text lines. */
 constexpr float MESSAGE_LINE_OFFSET = 1.5f;
 constexpr float HALF = 0.5f;
+/** Radius of the sync group dots of states, relative to the state height. */
+constexpr float GROUP_DOT_RADIUS = 0.08f;
+/** Size of the crown above states containing a sync group leader, relative to the state height. */
+constexpr float CROWN_SIZE = 0.4f;
+constexpr float LEADER_BORDER_THICKNESS = 4.f;
+constexpr ImU32 CROWN_COLOR = IM_COL32( 255, 205, 60, 255 );
 constexpr float THIRD = 1.f / 3.f;
 
 constexpr ImU32 BACKGROUND_COLOR = IM_COL32( 30, 30, 34, 255 );
@@ -437,6 +445,10 @@ void StateMachineCanvas::Draw()
 	DrawTransitions( drawList, currentGraph, currentNode );
 	DrawStates( drawList, currentGraph, currentNode );
 	DrawInteraction( drawList );
+	if( const auto* highlight = m_context->syncHighlight )
+	{
+		DrawSyncGroupLegend( drawList, m_origin, Add( m_origin, m_size ), *highlight );
+	}
 	const char* message = nullptr;
 	if( !session.CanEdit() )
 	{
@@ -836,6 +848,30 @@ void StateMachineCanvas::DrawStates( ImDrawList& drawList, const cmf::AnimationG
 		{
 			DrawIssueMarker( drawList, geometry.min, geometry.max, zoom, drawText );
 		}
+		if( const auto* highlight = m_context->syncHighlight )
+		{
+			DrawStateSyncGroups( drawList, graph, node, state, *highlight );
+		}
+	}
+}
+
+// Marks the sync groups of the animations in a state, and the state containing the leader of a group
+void StateMachineCanvas::DrawStateSyncGroups( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, uint32_t state, const SyncHighlight& highlight ) const
+{
+	const auto& geometry = m_states[state];
+	const auto zoom = m_view.zoom;
+	if( const auto* stateGraph = graph.GetStateGraph( node, state ) )
+	{
+		const auto radius = STATE_HEIGHT * GROUP_DOT_RADIUS * zoom;
+		const auto groups = CollectGraphSyncGroups( m_context->document->GetNetwork(), *stateGraph );
+		DrawSyncGroupDots( drawList, { geometry.max.x - radius - radius, geometry.max.y - radius - radius }, radius, groups );
+	}
+	if( highlight.StateContainsLeader( graph, node, state ) )
+	{
+		const auto grow = LEADER_BORDER_THICKNESS * zoom * HALF;
+		drawList.AddRect( Sub( geometry.min, { grow, grow } ), Add( geometry.max, { grow, grow } ), CROWN_COLOR, STATE_ROUNDING * zoom + grow, 0, LEADER_BORDER_THICKNESS * zoom );
+		const auto crownSize = STATE_HEIGHT * CROWN_SIZE * zoom;
+		DrawCrown( drawList, { ( geometry.min.x + geometry.max.x ) * HALF, geometry.min.y - grow - crownSize * HALF }, crownSize, CROWN_COLOR );
 	}
 }
 

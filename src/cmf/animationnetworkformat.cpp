@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <map>
 #include <set>
 
 namespace cmf::detail
@@ -365,6 +366,10 @@ std::string ValidateNode( const can::NetworkData& data, size_t networkCount, con
 		if( sample.assetIndex != can::NO_INDEX && sample.embeddedAnimation != can::NO_INDEX )
 		{
 			return "the animation is both external and embedded";
+		}
+		if( !can::IsDefinedSyncRole( sample.syncRole ) )
+		{
+			return "invalid sync role";
 		}
 	}
 	if( node.type == can::NodeType::StateMachine )
@@ -759,6 +764,37 @@ ValueKind GetInputValueKind( const NodeShape& shape, uint32_t socket )
 bool HasNodeData( can::NodeType type )
 {
 	return GetNodeTypeInfo( type ).hasData;
+}
+
+void ValidateSyncGroups( const std::vector<SyncGroupMember>& members, std::vector<std::string>& warnings )
+{
+	struct GroupInfo
+	{
+		size_t memberCount = 0;
+		bool hasPotentialLeader = false;
+	};
+	std::map<std::string, GroupInfo> groups;
+	for( const auto& member : members )
+	{
+		if( member.role == can::SyncRole::Follower && member.timeConnected )
+		{
+			warnings.push_back( member.prefix + "the time input is connected, so the Follower never follows sync group '" + member.group + "'" );
+		}
+		auto& group = groups[member.group];
+		++group.memberCount;
+		group.hasPotentialLeader = group.hasPotentialLeader || member.role != can::SyncRole::Follower;
+	}
+	for( const auto& [name, group] : groups )
+	{
+		if( group.memberCount == 1 )
+		{
+			warnings.push_back( "Sync group '" + name + "' has a single animation" );
+		}
+		else if( !group.hasPotentialLeader )
+		{
+			warnings.push_back( "Sync group '" + name + "' has only Followers; an active Follower leads it" );
+		}
+	}
 }
 
 size_t GetNodeTableSize( const can::Graph& graph, can::NodeType type )

@@ -122,6 +122,8 @@ private:
 	std::vector<PoseOp> m_poseOps;
 	std::vector<uint32_t> m_switchInputs;
 	std::vector<SampleInfo> m_samples;
+	/** Index of each sync group by name. */
+	std::map<std::string, uint32_t> m_syncGroups;
 	std::vector<CurveBinding<Vector3>> m_vectorCurves;
 	std::vector<CurveBinding<Vector4>> m_quaternionCurves;
 	std::vector<RandomSwitchInfo> m_randomSwitches;
@@ -529,7 +531,9 @@ private:
 		PoseOp op;
 		op.type = PoseOpType::Sample;
 		op.data = AddSample( ref );
-		return PushPoseOp( op );
+		const auto opIndex = PushPoseOp( op );
+		m_samples[op.data].poseOp = opIndex;
+		return opIndex;
 	}
 
 	uint32_t AddRestPoseOp( const NodeRef& /*ref*/ )
@@ -766,6 +770,17 @@ private:
 		sample.timeSlot = GetFloatSlot( ref, SAMPLE_TIME_INPUT );
 		sample.loopSlot = GetFloatSlot( ref, SAMPLE_LOOP_INPUT );
 		sample.speedSlot = GetFloatSlot( ref, SAMPLE_SPEED_INPUT );
+		sample.syncRole = data.syncRole;
+		// Samples without a duration have no phase to share
+		if( !data.syncGroup.empty() && sample.duration > 0.f )
+		{
+			sample.syncGroup = m_syncGroups.emplace( ToStdString( data.syncGroup ), static_cast<uint32_t>( m_syncGroups.size() ) ).first->second;
+		}
+		if( ref.scope == 0 )
+		{
+			sample.graph = ref.graph;
+			sample.node = ref.node;
+		}
 		sample.firstVectorCurve = static_cast<uint32_t>( m_vectorCurves.size() );
 		sample.firstQuaternionCurve = static_cast<uint32_t>( m_quaternionCurves.size() );
 		for( const auto& channel : animation.channels )
@@ -907,6 +922,7 @@ private:
 		compiled.poseSlotCount = m_poseSlotCount;
 		compiled.samples = Copy( compiled, samples, m_samples );
 		compiled.sampleCount = static_cast<uint32_t>( m_samples.size() );
+		compiled.syncGroupCount = static_cast<uint32_t>( m_syncGroups.size() );
 		compiled.vectorCurves = Copy( compiled, vectorCurves, m_vectorCurves );
 		compiled.vectorCurveCount = static_cast<uint32_t>( m_vectorCurves.size() );
 		compiled.quaternionCurves = Copy( compiled, quaternionCurves, m_quaternionCurves );
@@ -1049,6 +1065,8 @@ InstanceLayout ComputeInstanceLayout( const CompiledNetwork& compiled )
 	result.opOutputs = layout.Add<const Transform*>( compiled.poseOpCount );
 	result.opFlags = layout.Add<uint8_t>( compiled.poseOpCount );
 	result.opSelections = layout.Add<uint32_t>( compiled.poseOpCount );
+	result.opWeights = layout.Add<float>( compiled.poseOpCount );
+	result.syncGroups = layout.Add<SyncGroupState>( compiled.syncGroupCount );
 	result.poseSlots = layout.Add<Transform>( static_cast<size_t>( compiled.poseSlotCount ) * compiled.boneCount );
 	result.arena = layout.Add<std::byte>( compiled.arenaSize );
 	result.size = layout.GetSize();

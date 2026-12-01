@@ -37,6 +37,9 @@ constexpr std::array<AnimationNodeType, can::NODE_TYPES.size()> ANIMATION_NODE_T
 /** @brief Type of data that flows through an animation network edge. */
 using AnimationSocketType = can::SocketType;
 
+/** @brief Role of an AnimationSample node in its sync group. See can::v1::SyncRole. */
+using AnimationSyncRole = can::SyncRole;
+
 /** @brief How the sockets of an animation network node type are defined. */
 enum class AnimationSocketLayout : uint8_t
 {

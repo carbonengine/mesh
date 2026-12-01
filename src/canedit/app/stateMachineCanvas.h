@@ -84,6 +84,7 @@ private:
 	void DrawTransitions( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;
 	void DrawStates( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;
 	void DrawInteraction( ImDrawList& drawList ) const;
+	void DrawStateSyncGroups( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, uint32_t state, const SyncHighlight& highlight ) const;
 	void DrawTooltip( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;
 	void DrawContextMenus( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
 	void DrawCanvasMenu();

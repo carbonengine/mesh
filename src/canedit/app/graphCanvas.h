@@ -91,6 +91,7 @@ private:
 	void DrawNodes( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph ) const;
 	void DrawNode( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, const NodeGeometry& node ) const;
 	void DrawNodeSockets( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, const NodeGeometry& node, bool drawText, bool used ) const;
+	void DrawSyncGroupMarks( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, const NodeGeometry& node, const SyncHighlight& highlight, const cmf::AnimationSampleSettings* sample, const std::set<std::string>& containedGroups ) const;
 	static void DrawNodeIssues( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, const NodeGeometry& node, float zoom, bool drawText );
 	void DrawInteraction( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph ) const;
 	void DrawContextMenus( cmf::AnimationGraphBuilder& graph );
