@@ -62,6 +62,7 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 
 	m_block.reset( new std::byte[layout.size] ); // NOLINT(cppcoreguidelines-owning-memory,cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays): raw memory block owned by the unique_ptr
 	auto* block = m_block.get();
+	m_parameters = detail::ConstructArray<float>( block, layout.parameters, compiled.parameterCount );
 	m_floats = detail::ConstructArray<float>( block, layout.floatSlots, compiled.floatSlotCount );
 	m_playheads = detail::ConstructArray<detail::Playhead>( block, layout.playheads, compiled.sampleCount );
 	m_vectorCaches = detail::ConstructArray<CurveEvaluationCache<Vector3>>( block, layout.vectorCaches, compiled.vectorCurveCount );
@@ -71,12 +72,14 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 	m_stateMachineLayers = detail::ConstructArray<detail::StateMachineLayer>( block, layout.stateMachineLayers, static_cast<size_t>( compiled.stateMachineCount ) * detail::MAX_STATE_MACHINE_LAYERS );
 	m_opOutputs = detail::ConstructArray<const Transform*>( block, layout.opOutputs, compiled.poseOpCount );
 	m_opFlags = detail::ConstructArray<uint8_t>( block, layout.opFlags, compiled.poseOpCount );
+	m_opSelections = detail::ConstructArray<uint32_t>( block, layout.opSelections, compiled.poseOpCount );
 	m_poseSlots = detail::ConstructArray<Transform>( block, layout.poseSlots, static_cast<size_t>( compiled.poseSlotCount ) * compiled.boneCount );
 	m_arena = compiled.arenaSize > 0 ? block + layout.arena : nullptr;
 
 	for( uint32_t i = 0; i < compiled.parameterCount; ++i )
 	{
-		m_floats[i] = compiled.parameters[i].defaultValue;
+		m_parameters[i] = compiled.parameters[i].defaultValue;
+		m_floats[i] = m_parameters[i];
 	}
 	std::copy( compiled.constants, compiled.constants + compiled.constantCount, m_floats + compiled.parameterCount );
 	for( uint32_t i = 0; i < compiled.randomSwitchCount; ++i )
@@ -119,7 +122,7 @@ void AnimationNetworkInstance::SetParameter( uint32_t index, float value )
 		return;
 	}
 	const auto& parameter = m_compiled->parameters[index];
-	m_floats[index] = std::clamp( value, parameter.minValue, parameter.maxValue );
+	m_parameters[index] = std::clamp( value, parameter.minValue, parameter.maxValue );
 }
 
 float AnimationNetworkInstance::GetParameter( uint32_t index ) const
@@ -128,7 +131,7 @@ float AnimationNetworkInstance::GetParameter( uint32_t index ) const
 	{
 		return 0.f;
 	}
-	return m_floats[index];
+	return m_parameters[index];
 }
 
 void AnimationNetworkInstance::Update( float deltaTime )
@@ -138,8 +141,20 @@ void AnimationNetworkInstance::Update( float deltaTime )
 		return;
 	}
 	m_time += deltaTime;
-	++m_updateCount;
+	// Parameters occupy the first float slots
+	std::copy( m_parameters, m_parameters + m_compiled->parameterCount, m_floats );
 	EvaluateFloats();
+	AdvancePlayheads( deltaTime );
+	UpdateStateMachines( deltaTime );
+	// Expressions may read the state times that just advanced
+	EvaluateFloats();
+	MarkNeededOperations();
+	PropagateCycles();
+	m_updated = true;
+}
+
+void AnimationNetworkInstance::AdvancePlayheads( float deltaTime )
+{
 	for( uint32_t i = 0; i < m_compiled->sampleCount; ++i )
 	{
 		const auto& sample = m_compiled->samples[i];
@@ -165,7 +180,6 @@ void AnimationNetworkInstance::Update( float deltaTime )
 			playhead.time = ToLocalTime( time, sample.duration, false );
 		}
 	}
-	UpdateStateMachines( deltaTime );
 }
 
 void AnimationNetworkInstance::UpdateStateMachines( float deltaTime )
@@ -213,12 +227,10 @@ uint32_t AnimationNetworkInstance::GetCurrentState( uint32_t graphIndex, uint32_
 
 bool AnimationNetworkInstance::Evaluate()
 {
-	if( !IsValid() )
+	if( !IsValid() || !m_updated )
 	{
 		return false;
 	}
-	EvaluateFloats();
-	MarkNeededOperations();
 	ExecuteOperations();
 	m_output = m_opOutputs[m_compiled->poseOpCount - 1];
 	return true;
@@ -267,19 +279,19 @@ AnimationNetworkInstance::OperationHandlers AnimationNetworkInstance::GetOperati
 	switch( type )
 	{
 	case detail::PoseOpType::Sample:
-		return { &Instance::MarkNoInputs, &Instance::ExecuteSample };
+		return { &Instance::MarkNoInputs, &Instance::SampleCycles, &Instance::ExecuteSample };
 	case detail::PoseOpType::RestPose:
-		return { &Instance::MarkNoInputs, &Instance::ExecuteRestPose };
+		return { &Instance::MarkNoInputs, &Instance::NeverCycles, &Instance::ExecuteRestPose };
 	case detail::PoseOpType::Blend:
-		return { &Instance::MarkBlendInputs, &Instance::ExecuteBlend };
+		return { &Instance::MarkBlendInputs, &Instance::BlendCycles, &Instance::ExecuteBlend };
 	case detail::PoseOpType::AdditiveBlend:
-		return { &Instance::MarkAdditiveBlendInputs, &Instance::ExecuteAdditiveBlend };
+		return { &Instance::MarkAdditiveBlendInputs, &Instance::AdditiveBlendCycles, &Instance::ExecuteAdditiveBlend };
 	case detail::PoseOpType::Switch:
-		return { &Instance::MarkSwitchInputs, &Instance::ExecuteSwitch };
+		return { &Instance::MarkSwitchInputs, &Instance::SelectionCycles, &Instance::ExecuteSelection };
 	case detail::PoseOpType::RandomSwitch:
-		return { &Instance::MarkRandomSwitchInputs, &Instance::ExecuteRandomSwitch };
+		return { &Instance::MarkRandomSwitchInputs, &Instance::RandomSwitchCycles, &Instance::ExecuteSelection };
 	case detail::PoseOpType::StateMachine:
-		return { &Instance::MarkStateMachineInputs, &Instance::ExecuteStateMachine };
+		return { &Instance::MarkStateMachineInputs, &Instance::StateMachineCycles, &Instance::ExecuteStateMachine };
 	case detail::PoseOpType::Count:
 		break;
 	}
@@ -312,6 +324,20 @@ void AnimationNetworkInstance::MarkNeededOperations()
 	}
 }
 
+// Finds the needed operations whose output finishes an animation cycle in this update, in evaluation order so that
+// the signal flows from the samples to the operations that use them
+void AnimationNetworkInstance::PropagateCycles()
+{
+	const auto& compiled = *m_compiled;
+	for( uint32_t i = 0; i < compiled.poseOpCount; ++i )
+	{
+		if( ( m_opFlags[i] & OP_NEEDED ) != 0 && ( this->*GetHandlers( compiled.poseOps[i].type ).cycles )( i ) )
+		{
+			m_opFlags[i] |= OP_CYCLED;
+		}
+	}
+}
+
 void AnimationNetworkInstance::ExecuteOperations()
 {
 	const auto& compiled = *m_compiled;
@@ -319,8 +345,7 @@ void AnimationNetworkInstance::ExecuteOperations()
 	{
 		if( ( m_opFlags[i] & OP_NEEDED ) != 0 )
 		{
-			const bool cycled = ( this->*GetHandlers( compiled.poseOps[i].type ).execute )( i );
-			m_opFlags[i] = static_cast<uint8_t>( OP_NEEDED | ( cycled ? OP_CYCLED : 0 ) );
+			( this->*GetHandlers( compiled.poseOps[i].type ).execute )( i );
 		}
 	}
 }
@@ -372,7 +397,8 @@ void AnimationNetworkInstance::MarkSwitchInputs( uint32_t opIndex, bool needed )
 	const auto& op = m_compiled->poseOps[opIndex];
 	if( needed )
 	{
-		MarkInput( m_compiled->switchInputs[op.firstInput + GetSwitchSelection( opIndex )] );
+		m_opSelections[opIndex] = GetSwitchSelection( opIndex );
+		MarkInput( m_compiled->switchInputs[op.firstInput + m_opSelections[opIndex]] );
 	}
 }
 
@@ -387,6 +413,8 @@ void AnimationNetworkInstance::MarkRandomSwitchInputs( uint32_t opIndex, bool ne
 	state.active = needed;
 	if( needed )
 	{
+		// A reroll in PropagateCycles changes the selection for the next update, not the evaluated one
+		m_opSelections[opIndex] = state.selected;
 		MarkInput( m_compiled->switchInputs[op.firstInput + state.selected] );
 	}
 }
@@ -494,16 +522,74 @@ void AnimationNetworkInstance::EnterState( uint32_t machineIndex, uint32_t state
 	layers[state.layerCount++] = { stateIndex, 0.f, duration };
 }
 
-bool AnimationNetworkInstance::ExecuteStateMachine( uint32_t opIndex )
+uint32_t AnimationNetworkInstance::GetTopLayerInput( uint32_t opIndex ) const
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
 	const auto& state = m_stateMachineStates[op.data];
 	const auto* layers = m_stateMachineLayers + static_cast<size_t>( op.data ) * detail::MAX_STATE_MACHINE_LAYERS;
-	const auto topInput = compiled.switchInputs[op.firstInput + layers[state.layerCount - 1].state];
+	return compiled.switchInputs[op.firstInput + layers[state.layerCount - 1].state];
+}
+
+bool AnimationNetworkInstance::InputCycles( uint32_t inputOpIndex ) const
+{
+	return ( m_opFlags[inputOpIndex] & OP_CYCLED ) != 0;
+}
+
+bool AnimationNetworkInstance::SampleCycles( uint32_t opIndex )
+{
+	return m_playheads[m_compiled->poseOps[opIndex].data].cycled;
+}
+
+bool AnimationNetworkInstance::NeverCycles( uint32_t /*opIndex*/ ) // NOLINT(readability-convert-member-functions-to-static): called through a member function pointer
+{
+	return false;
+}
+
+bool AnimationNetworkInstance::BlendCycles( uint32_t opIndex )
+{
+	const auto& op = m_compiled->poseOps[opIndex];
+	// The cycle signal comes from the input with the larger contribution
+	return InputCycles( Clamp01( m_floats[op.floatSlot] ) < HALF ? op.inputs[0] : op.inputs[1] );
+}
+
+bool AnimationNetworkInstance::AdditiveBlendCycles( uint32_t opIndex )
+{
+	return InputCycles( m_compiled->poseOps[opIndex].inputs[0] );
+}
+
+bool AnimationNetworkInstance::SelectionCycles( uint32_t opIndex )
+{
+	const auto& op = m_compiled->poseOps[opIndex];
+	return InputCycles( m_compiled->switchInputs[op.firstInput + m_opSelections[opIndex]] );
+}
+
+bool AnimationNetworkInstance::RandomSwitchCycles( uint32_t opIndex )
+{
+	const bool cycled = SelectionCycles( opIndex );
+	if( cycled )
+	{
+		// The selected input finished a cycle: pick the input for the next updates
+		Reroll( m_compiled->poseOps[opIndex].data );
+	}
+	return cycled;
+}
+
+bool AnimationNetworkInstance::StateMachineCycles( uint32_t opIndex )
+{
+	return InputCycles( GetTopLayerInput( opIndex ) );
+}
+
+void AnimationNetworkInstance::ExecuteStateMachine( uint32_t opIndex )
+{
+	const auto& compiled = *m_compiled;
+	const auto& op = compiled.poseOps[opIndex];
+	const auto& state = m_stateMachineStates[op.data];
+	const auto* layers = m_stateMachineLayers + static_cast<size_t>( op.data ) * detail::MAX_STATE_MACHINE_LAYERS;
 	if( state.layerCount == 1 )
 	{
-		return PassThrough( opIndex, topInput );
+		PassThrough( opIndex, GetTopLayerInput( opIndex ) );
+		return;
 	}
 	// Blend the layers bottom to top: each layer covers the result of the layers below it by its fade-in progress
 	auto* output = GetPoseSlot( op.outputSlot );
@@ -515,19 +601,17 @@ bool AnimationNetworkInstance::ExecuteStateMachine( uint32_t opIndex )
 		blended = output;
 	}
 	m_opOutputs[opIndex] = output;
-	return ( m_opFlags[topInput] & OP_CYCLED ) != 0;
 }
 
-bool AnimationNetworkInstance::ExecuteRestPose( uint32_t opIndex )
+void AnimationNetworkInstance::ExecuteRestPose( uint32_t opIndex )
 {
 	m_opOutputs[opIndex] = m_compiled->skeleton->restTransforms.data();
-	return false;
 }
 
-bool AnimationNetworkInstance::ExecuteSwitch( uint32_t opIndex )
+void AnimationNetworkInstance::ExecuteSelection( uint32_t opIndex )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
-	return PassThrough( opIndex, m_compiled->switchInputs[op.firstInput + GetSwitchSelection( opIndex )] );
+	PassThrough( opIndex, m_compiled->switchInputs[op.firstInput + m_opSelections[opIndex]] );
 }
 
 Transform* AnimationNetworkInstance::GetPoseSlot( uint32_t slot ) const
@@ -535,23 +619,21 @@ Transform* AnimationNetworkInstance::GetPoseSlot( uint32_t slot ) const
 	return m_poseSlots + static_cast<size_t>( slot ) * m_compiled->boneCount;
 }
 
-// Uses the output of an input operation as the output of an operation; returns the cycle signal of the input
-bool AnimationNetworkInstance::PassThrough( uint32_t opIndex, uint32_t inputOpIndex )
+// Uses the output of an input operation as the output of an operation
+void AnimationNetworkInstance::PassThrough( uint32_t opIndex, uint32_t inputOpIndex )
 {
 	m_opOutputs[opIndex] = m_opOutputs[inputOpIndex];
-	return ( m_opFlags[inputOpIndex] & OP_CYCLED ) != 0;
 }
 
-bool AnimationNetworkInstance::ExecuteSample( uint32_t opIndex )
+void AnimationNetworkInstance::ExecuteSample( uint32_t opIndex )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	auto* output = GetPoseSlot( op.outputSlot );
 	SampleAnimation( op.data, output );
 	m_opOutputs[opIndex] = output;
-	return m_playheads[op.data].cycled;
 }
 
-bool AnimationNetworkInstance::ExecuteBlend( uint32_t opIndex )
+void AnimationNetworkInstance::ExecuteBlend( uint32_t opIndex )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
@@ -559,11 +641,13 @@ bool AnimationNetworkInstance::ExecuteBlend( uint32_t opIndex )
 	const auto* weights = op.boneWeights == can::NO_INDEX ? nullptr : compiled.boneWeights + static_cast<size_t>( op.boneWeights ) * compiled.boneCount;
 	if( alpha <= 0.f )
 	{
-		return PassThrough( opIndex, op.inputs[0] );
+		PassThrough( opIndex, op.inputs[0] );
+		return;
 	}
 	if( alpha >= 1.f && !weights )
 	{
-		return PassThrough( opIndex, op.inputs[1] );
+		PassThrough( opIndex, op.inputs[1] );
+		return;
 	}
 	auto* output = GetPoseSlot( op.outputSlot );
 	const auto* poseA = m_opOutputs[op.inputs[0]];
@@ -577,18 +661,17 @@ bool AnimationNetworkInstance::ExecuteBlend( uint32_t opIndex )
 		detail::BlendTransforms( output, poseA, poseB, compiled.boneCount, alpha );
 	}
 	m_opOutputs[opIndex] = output;
-	// The cycle signal comes from the input with the larger contribution
-	return ( m_opFlags[alpha < HALF ? op.inputs[0] : op.inputs[1]] & OP_CYCLED ) != 0;
 }
 
-bool AnimationNetworkInstance::ExecuteAdditiveBlend( uint32_t opIndex )
+void AnimationNetworkInstance::ExecuteAdditiveBlend( uint32_t opIndex )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
 	const float alpha = Clamp01( m_floats[op.floatSlot] );
 	if( alpha <= 0.f )
 	{
-		return PassThrough( opIndex, op.inputs[0] );
+		PassThrough( opIndex, op.inputs[0] );
+		return;
 	}
 	auto* output = GetPoseSlot( op.outputSlot );
 	const auto* pose = m_opOutputs[op.inputs[0]];
@@ -604,21 +687,6 @@ bool AnimationNetworkInstance::ExecuteAdditiveBlend( uint32_t opIndex )
 		detail::BlendAdditiveTransforms( output, pose, base, additive, compiled.boneCount, alpha );
 	}
 	m_opOutputs[opIndex] = output;
-	return ( m_opFlags[op.inputs[0]] & OP_CYCLED ) != 0;
-}
-
-bool AnimationNetworkInstance::ExecuteRandomSwitch( uint32_t opIndex )
-{
-	const auto& op = m_compiled->poseOps[opIndex];
-	auto& state = m_randomStates[op.data];
-	const bool cycled = PassThrough( opIndex, m_compiled->switchInputs[op.firstInput + state.selected] );
-	if( cycled && state.lastCycleUpdate != m_updateCount )
-	{
-		// The selected input finished a cycle: pick the input for the next frames
-		state.lastCycleUpdate = m_updateCount;
-		Reroll( op.data );
-	}
-	return cycled;
 }
 
 void AnimationNetworkInstance::SampleAnimation( uint32_t sampleIndex, Transform* output )

@@ -93,8 +93,8 @@ One state is the start state. The machine enters it the first time the node cont
 contributes to the pose again after it didn't (for example after the alpha of a Blend above it was 0), it restarts
 from the start state, or, with **resume on activate**, continues in the state it was in.
 
-Each transition has a condition. Every time the network is evaluated, the conditions of the transitions leaving the
-current state are checked, and the first one that holds is taken; at most one transition is taken per evaluation.
+Each transition has a condition. Every time the network is updated, the conditions of the transitions leaving the
+current state are checked, and the first one that holds is taken; at most one transition is taken per update.
 The conditions are:
 
 * **Expression**: an expression like the ones of Expression nodes, true when it is not 0. It uses the control
@@ -567,18 +567,29 @@ time with ``Update`` and compute the pose with ``Evaluate``:
 The result contains local bone transforms. Use ``GetPose`` to copy them to a ``cmf::SkeletonPose`` and
 ``cmf::ComputeWorldTransforms`` to compute world transforms.
 
-``Update`` advances the playheads of all AnimationSample nodes, including the ones that don't contribute to the
-current pose, so that they stay in sync when they become active again. ``Evaluate`` only evaluates the nodes that
-contribute to the result: a Blend with alpha 0 doesn't evaluate its second input, and a Switch only evaluates the
-selected input.
+``Update`` advances time and makes every decision; ``Evaluate`` computes the pose:
+
+* ``Update`` applies the parameter values set since the last update, advances the playheads of all AnimationSample
+  nodes, including the ones that don't contribute to the pose, so that they stay in sync when they become active
+  again, advances the state time and the blends of the state machines that contributed to the pose, takes state
+  machine transitions, rerolls RandomSwitch nodes and decides which nodes contribute to the pose.
+* ``Evaluate`` computes the pose decided by the last ``Update`` and changes nothing. It only evaluates the nodes that
+  contribute to the result: a Blend with alpha 0 doesn't evaluate its second input, and a Switch only evaluates the
+  selected input. ``Evaluate`` returns false until ``Update`` has been called once.
+
+Parameters set with ``SetParameter`` take effect at the next ``Update``; ``GetParameter`` returns the new value right
+away. To apply changed parameters without advancing time, for example while an editor preview is paused, call
+``Update( 0 )``.
+
+Because ``Evaluate`` has no side effects, it can be skipped for objects that don't need a pose, for example objects
+that are not visible: their state machines keep taking transitions as long as ``Update`` is called. Calling
+``Evaluate`` several times after one ``Update`` computes the same pose.
 
 Each instance has its own random number generator for RandomSwitch nodes; pass a seed to the constructor to get
 reproducible results.
 
-State machines take transitions in ``Evaluate``. ``Update`` advances the state time and the blends of the state
-machines that contributed to the last evaluated pose. ``GetCurrentState`` returns the current state of a StateMachine
-node, identified by its graph and node index in the file (the indices of ``GetSaveLayout``), for example to show it in
-an editor.
+``GetCurrentState`` returns the current state of a StateMachine node, identified by its graph and node index in the
+file (the indices of ``GetSaveLayout``), for example to show it in an editor.
 
 The Asset Loader
 ----------------

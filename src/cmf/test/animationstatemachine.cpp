@@ -457,6 +457,7 @@ TEST_F( StateMachineFixture, MachineStartsInTheStartState )
 	cmf::AnimationNetworkInstance instance( network );
 	ASSERT_TRUE( instance.IsValid() );
 	EXPECT_EQ( GetCurrentState( instance ), cmf::AnimationNetworkInstance::INVALID_STATE );
+	instance.Update( 0.f );
 	ASSERT_TRUE( instance.Evaluate() );
 	EXPECT_EQ( GetCurrentState( instance ), 1u );
 	ExpectPose( instance, Sample( LIFT_INDEX, 0.f ) );
@@ -476,6 +477,7 @@ TEST_F( StateMachineFixture, ExpressionTransitionsFollowParameters )
 	LoadNetwork();
 
 	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	EXPECT_EQ( GetCurrentState( instance ), 0u );
 	instance.Update( HALF );
@@ -484,6 +486,7 @@ TEST_F( StateMachineFixture, ExpressionTransitionsFollowParameters )
 	ExpectPose( instance, Sample( MOVE_INDEX, HALF ) );
 
 	instance.SetParameter( go, 1.f );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	EXPECT_EQ( GetCurrentState( instance ), 1u );
 	// Entering a state restarts its animations
@@ -491,9 +494,37 @@ TEST_F( StateMachineFixture, ExpressionTransitionsFollowParameters )
 
 	instance.Update( HALF );
 	instance.SetParameter( go, 0.f );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	EXPECT_EQ( GetCurrentState( instance ), 0u );
 	ExpectPose( instance, Sample( MOVE_INDEX, 0.f ) );
+}
+
+TEST_F( StateMachineFixture, TransitionsAreTakenWithoutEvaluating )
+{
+	const auto go = AddParameter( "go" );
+	AddSampleState( "Walk", MOVE_ANIMATION );
+	AddSampleState( "Lift", LIFT_ANIMATION );
+	graph.AddTransition( machine, ExpressionTransition( 0, 1, "go > 0.5" ) );
+	graph.AddTransition( machine, MakeTransition( 1, 0, cmf::AnimationTransitionCondition::Timeout, {}, 1.f ) );
+	LoadNetwork();
+
+	// An object that is never evaluated, for example because it is not visible, still follows its state machines
+	cmf::AnimationNetworkInstance instance( network );
+	instance.SetParameter( go, 1.f );
+	instance.Update( HALF );
+	EXPECT_EQ( GetCurrentState( instance ), 1u );
+	instance.SetParameter( go, 0.f );
+	instance.Update( THREE_QUARTERS );
+	EXPECT_EQ( GetCurrentState( instance ), 1u );
+	instance.Update( HALF );
+	EXPECT_EQ( GetCurrentState( instance ), 0u );
+
+	// Evaluating doesn't take transitions
+	instance.SetParameter( go, 1.f );
+	ASSERT_TRUE( instance.Evaluate() );
+	ASSERT_TRUE( instance.Evaluate() );
+	EXPECT_EQ( GetCurrentState( instance ), 0u );
 }
 
 TEST_F( StateMachineFixture, StateTimeIsAvailableInExpressions )
@@ -504,6 +535,7 @@ TEST_F( StateMachineFixture, StateTimeIsAvailableInExpressions )
 	LoadNetwork();
 
 	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	instance.Update( THREE_QUARTERS );
 	instance.Evaluate();
@@ -522,11 +554,13 @@ TEST_F( StateMachineFixture, ParameterNamedStateTimeHidesTheBuiltInVariable )
 	LoadNetwork();
 
 	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	instance.Update( TWO );
 	instance.Evaluate();
 	EXPECT_EQ( GetCurrentState( instance ), 0u );
 	instance.SetParameter( stateTime, 1.f );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	EXPECT_EQ( GetCurrentState( instance ), 1u );
 }
@@ -540,6 +574,7 @@ TEST_F( StateMachineFixture, TimeoutTransitionsAreTakenAfterTheTimeout )
 	LoadNetwork();
 
 	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	instance.Update( THREE_QUARTERS );
 	instance.Evaluate();
@@ -566,6 +601,7 @@ TEST_F( StateMachineFixture, NonLoopingAnimationsFinishTheirState )
 	LoadNetwork();
 
 	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	instance.Update( ONE_AND_A_HALF );
 	instance.Evaluate();
@@ -602,6 +638,7 @@ TEST_F( StateMachineFixture, StatesWithoutASingleAnimationNeverFinish )
 	LoadNetwork();
 
 	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	instance.Update( THREE );
 	instance.Evaluate();
@@ -617,9 +654,11 @@ TEST_F( StateMachineFixture, TransitionsWithADurationBlendTheStates )
 	LoadNetwork();
 
 	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	instance.Update( QUARTER );
 	instance.SetParameter( go, 1.f );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	EXPECT_EQ( GetCurrentState( instance ), 1u );
 	ExpectPose( instance, Sample( MOVE_INDEX, QUARTER ) );
@@ -644,11 +683,14 @@ TEST_F( StateMachineFixture, SeveralStatesCanFadeOutAtTheSameTime )
 	LoadNetwork();
 
 	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	instance.SetParameter( go, 1.f );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	instance.Update( HALF );
 	instance.SetParameter( go, TWO );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	EXPECT_EQ( GetCurrentState( instance ), 2u );
 	ExpectPose( instance, Blend( Sample( MOVE_INDEX, HALF ), Sample( LIFT_INDEX, HALF ), HALF ) );
@@ -681,15 +723,19 @@ TEST_F( StateMachineFixture, ReactivatedMachineRestartsOrResumes )
 
 	auto run = [&]( bool expectResume ) {
 		cmf::AnimationNetworkInstance instance( network );
+		instance.Update( 0.f );
 		instance.Evaluate();
 		instance.SetParameter( go, 1.f );
+		instance.Update( 0.f );
 		instance.Evaluate();
 		instance.SetParameter( go, 0.f );
 		EXPECT_EQ( GetCurrentState( instance ), 1u );
 		instance.SetParameter( weight, 0.f );
+		instance.Update( 0.f );
 		instance.Evaluate();
 		ExpectPose( instance, RestPose() );
 		instance.SetParameter( weight, 1.f );
+		instance.Update( 0.f );
 		instance.Evaluate();
 		EXPECT_EQ( GetCurrentState( instance ), expectResume ? 1u : 0u );
 	};
@@ -717,11 +763,13 @@ TEST_F( StateMachineFixture, StateMachinesCanBeNested )
 	EXPECT_EQ( builder.GetSaveLayout().size(), 4u );
 
 	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	EXPECT_EQ( GetCurrentState( instance ), 0u );
 	EXPECT_EQ( GetCurrentState( instance, *outerState, innerMachine ), 0u );
 	ExpectPose( instance, Sample( MOVE_INDEX, 0.f ) );
 	instance.SetParameter( inner, 1.f );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	EXPECT_EQ( GetCurrentState( instance, *outerState, innerMachine ), 1u );
 	ExpectPose( instance, Sample( LIFT_INDEX, 0.f ) );

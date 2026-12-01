@@ -1038,6 +1038,7 @@ InstanceLayout ComputeInstanceLayout( const CompiledNetwork& compiled )
 {
 	BlockLayout layout;
 	InstanceLayout result;
+	result.parameters = layout.Add<float>( compiled.parameterCount );
 	result.floatSlots = layout.Add<float>( compiled.floatSlotCount );
 	result.playheads = layout.Add<Playhead>( compiled.sampleCount );
 	result.vectorCaches = layout.Add<CurveEvaluationCache<Vector3>>( compiled.vectorCurveCount );
@@ -1047,6 +1048,7 @@ InstanceLayout ComputeInstanceLayout( const CompiledNetwork& compiled )
 	result.stateMachineLayers = layout.Add<StateMachineLayer>( static_cast<size_t>( compiled.stateMachineCount ) * MAX_STATE_MACHINE_LAYERS );
 	result.opOutputs = layout.Add<const Transform*>( compiled.poseOpCount );
 	result.opFlags = layout.Add<uint8_t>( compiled.poseOpCount );
+	result.opSelections = layout.Add<uint32_t>( compiled.poseOpCount );
 	result.poseSlots = layout.Add<Transform>( static_cast<size_t>( compiled.poseSlotCount ) * compiled.boneCount );
 	result.arena = layout.Add<std::byte>( compiled.arenaSize );
 	result.size = layout.GetSize();

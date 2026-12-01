@@ -435,6 +435,7 @@ TEST_F( ReferenceFixture, ConnectedInputsFeedTheReferencedParameter )
 	cmf::AnimationNetworkInstance instance( network );
 	EXPECT_EQ( instance.FindParameter( TIME_PARAMETER ), cmf::AnimationNetworkInstance::INVALID_PARAMETER );
 	instance.SetParameter( instance.FindParameter( "hostTime" ), QUARTER );
+	instance.Update( 0.f );
 	ASSERT_TRUE( instance.Evaluate() );
 	EXPECT_NEAR( instance.GetLocalTransforms()[CHILD_BONE].position.x, QUARTER, EPSILON );
 }

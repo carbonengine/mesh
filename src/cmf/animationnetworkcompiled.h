@@ -192,10 +192,8 @@ struct RandomSwitchState
 {
 	/** Index of the selected input. */
 	uint32_t selected = 0;
-	/** The operation was used in the last evaluation. */
+	/** The operation contributed to the pose in the last update. */
 	bool active = false;
-	/** Update count when the selected input last finished a cycle; limits rerolls to one per update. */
-	uint32_t lastCycleUpdate = 0;
 };
 
 /** Maximum number of states a state machine blends at the same time; when a transition with a duration is taken while
@@ -260,7 +258,7 @@ struct StateMachineState
 	float stateTime = 0.f;
 	/** Number of layers; the last one is the current state. */
 	uint32_t layerCount = 0;
-	/** The operation was used in the last evaluation. */
+	/** The operation contributed to the pose in the last update. */
 	bool active = false;
 	/** The machine has entered its start state at least once. */
 	bool started = false;
@@ -270,6 +268,7 @@ struct StateMachineState
 struct InstanceLayout
 {
 	size_t size = 0;
+	size_t parameters = 0;
 	size_t floatSlots = 0;
 	size_t playheads = 0;
 	size_t vectorCaches = 0;
@@ -279,6 +278,7 @@ struct InstanceLayout
 	size_t stateMachineLayers = 0;
 	size_t opOutputs = 0;
 	size_t opFlags = 0;
+	size_t opSelections = 0;
 	size_t poseSlots = 0;
 	size_t arena = 0;
 };

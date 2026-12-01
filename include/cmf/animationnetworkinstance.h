@@ -29,8 +29,10 @@ enum class PoseOpType : uint8_t;
 * time and Evaluate to compute the pose. The instance keeps the playback state of the network: the playhead of every
 * AnimationSample node, the selection of every RandomSwitch node and the states of every StateMachine node.
 *
-* StateMachine nodes take transitions in Evaluate. Update advances the time spent in the current state and the blends
-* of state machines that contributed to the last evaluated pose.
+* Update advances the time and makes all decisions: it applies the parameter values, takes StateMachine transitions,
+* rerolls RandomSwitch nodes and decides which nodes contribute to the pose. Evaluate only computes the pose decided
+* by the last Update and changes no state, so it can be skipped, for example for objects that are not visible, or
+* called several times. Parameters set after Update take effect at the next Update.
 *
 * All instance data is stored in a single memory allocation made by the constructor; Update and Evaluate don't
 * allocate memory. Instances of the same network can be used on different threads at the same time; a single
@@ -64,20 +66,27 @@ public:
 	* with SetParameter every frame. */
 	[[nodiscard]] CARBON_MESH_EXPORT uint32_t FindParameter( std::string_view name ) const;
 
-	/** @brief Sets a control parameter. The value is clamped to the parameter range. */
+	/** @brief Sets a control parameter. The value is clamped to the parameter range and takes effect at the next
+	* Update. */
 	CARBON_MESH_EXPORT void SetParameter( uint32_t index, float value );
 
-	/** @brief Returns the current value of a control parameter. */
+	/** @brief Returns the value of a control parameter, including changes not yet applied by Update. */
 	[[nodiscard]] CARBON_MESH_EXPORT float GetParameter( uint32_t index ) const;
 
-	/** @brief Advances the playheads of all AnimationSample nodes by deltaTime multiplied by their speed input.
-	* Playheads advance whether or not their node contributes to the current pose, so that a node that becomes
-	* active again continues in sync. */
+	/** @brief Advances the network by deltaTime and decides the pose that Evaluate computes.
+	*
+	* Applies the parameter values, advances the playheads of all AnimationSample nodes by deltaTime multiplied by
+	* their speed input, advances the StateMachine nodes that contributed to the pose, takes StateMachine transitions,
+	* rerolls RandomSwitch nodes and decides which nodes contribute to the pose. Playheads advance whether or not their
+	* node contributes to the pose, so that a node that becomes active again continues in sync. Update( 0 ) applies
+	* changed parameters without advancing time.
+	*/
 	CARBON_MESH_EXPORT void Update( float deltaTime );
 
-	/** @brief Computes the pose for the current parameters and playheads. Only nodes that contribute to the result
-	* are evaluated.
-	* @return false if the instance is invalid.
+	/** @brief Computes the pose decided by the last Update. Only nodes that contribute to the result are evaluated.
+	*
+	* Evaluate doesn't change the state of the instance.
+	* @return false if the instance is invalid or Update hasn't been called yet.
 	*/
 	CARBON_MESH_EXPORT bool Evaluate();
 
@@ -98,8 +107,8 @@ public:
 	* @param graphIndex Index of the graph containing the node in can::NetworkData::graphs (the same as the index in
 	* AnimationNetworkBuilder::GetSaveLayout).
 	* @param nodeIndex Index of the node in the graph.
-	* @return Index of the current state, or INVALID_STATE if the node is not a StateMachine node or hasn't been
-	* evaluated yet.
+	* @return Index of the current state, or INVALID_STATE if the node is not a StateMachine node or hasn't contributed
+	* to the pose yet.
 	*/
 	[[nodiscard]] CARBON_MESH_EXPORT uint32_t GetCurrentState( uint32_t graphIndex, uint32_t nodeIndex ) const;
 
@@ -113,18 +122,25 @@ private:
 	{
 		/** Marks the inputs the operation needs; called for all operations, needed or not, in reverse order. */
 		void ( AnimationNetworkInstance::*markInputs )( uint32_t opIndex, bool needed ) = nullptr;
-		/** Computes the output of a needed operation; returns true if the output finished an animation cycle. */
-		bool ( AnimationNetworkInstance::*execute )( uint32_t opIndex ) = nullptr;
+		/** Returns true if the output of a needed operation finishes an animation cycle in this update; called in
+		* evaluation order. */
+		bool ( AnimationNetworkInstance::*cycles )( uint32_t opIndex ) = nullptr;
+		/** Computes the output of a needed operation. */
+		void ( AnimationNetworkInstance::*execute )( uint32_t opIndex ) = nullptr;
 	};
 
 	static OperationHandlers GetOperationHandlers( detail::PoseOpType type );
 	static const OperationHandlers& GetHandlers( detail::PoseOpType type );
 
+	void AdvancePlayheads( float deltaTime );
 	void MarkNeededOperations();
+	void PropagateCycles();
 	void ExecuteOperations();
 	[[nodiscard]] Transform* GetPoseSlot( uint32_t slot ) const;
 	void MarkInput( uint32_t inputOpIndex );
-	bool PassThrough( uint32_t opIndex, uint32_t inputOpIndex );
+	void PassThrough( uint32_t opIndex, uint32_t inputOpIndex );
+	[[nodiscard]] bool InputCycles( uint32_t inputOpIndex ) const;
+	[[nodiscard]] uint32_t GetTopLayerInput( uint32_t opIndex ) const;
 
 	void MarkNoInputs( uint32_t opIndex, bool needed );
 	void MarkBlendInputs( uint32_t opIndex, bool needed );
@@ -133,13 +149,20 @@ private:
 	void MarkRandomSwitchInputs( uint32_t opIndex, bool needed );
 	void MarkStateMachineInputs( uint32_t opIndex, bool needed );
 
-	bool ExecuteSample( uint32_t opIndex );
-	bool ExecuteRestPose( uint32_t opIndex );
-	bool ExecuteBlend( uint32_t opIndex );
-	bool ExecuteAdditiveBlend( uint32_t opIndex );
-	bool ExecuteSwitch( uint32_t opIndex );
-	bool ExecuteRandomSwitch( uint32_t opIndex );
-	bool ExecuteStateMachine( uint32_t opIndex );
+	bool SampleCycles( uint32_t opIndex );
+	bool NeverCycles( uint32_t opIndex );
+	bool BlendCycles( uint32_t opIndex );
+	bool AdditiveBlendCycles( uint32_t opIndex );
+	bool SelectionCycles( uint32_t opIndex );
+	bool RandomSwitchCycles( uint32_t opIndex );
+	bool StateMachineCycles( uint32_t opIndex );
+
+	void ExecuteSample( uint32_t opIndex );
+	void ExecuteRestPose( uint32_t opIndex );
+	void ExecuteBlend( uint32_t opIndex );
+	void ExecuteAdditiveBlend( uint32_t opIndex );
+	void ExecuteSelection( uint32_t opIndex );
+	void ExecuteStateMachine( uint32_t opIndex );
 	void UpdateStateMachines( float deltaTime );
 	[[nodiscard]] bool IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex );
 	void EnterState( uint32_t machineIndex, uint32_t state, float duration );
@@ -153,6 +176,8 @@ private:
 	const detail::CompiledNetwork* m_compiled = nullptr;
 	uint32_t m_loadId = 0;
 	std::unique_ptr<std::byte[]> m_block; // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays): owner of the raw memory block
+	/** Parameter values set by SetParameter; Update copies them to the float slots. */
+	float* m_parameters = nullptr;
 	float* m_floats = nullptr;
 	detail::Playhead* m_playheads = nullptr;
 	CurveEvaluationCache<Vector3>* m_vectorCaches = nullptr;
@@ -162,12 +187,15 @@ private:
 	detail::StateMachineLayer* m_stateMachineLayers = nullptr;
 	const Transform** m_opOutputs = nullptr;
 	uint8_t* m_opFlags = nullptr;
+	/** Switch, RandomSwitch: the input selected by the last Update. */
+	uint32_t* m_opSelections = nullptr;
 	Transform* m_poseSlots = nullptr;
 	void* m_arena = nullptr;
 	const Transform* m_output = nullptr;
 	float m_time = 0.f;
 	uint32_t m_random = 0;
-	uint32_t m_updateCount = 0;
+	/** Update has been called at least once, so the operations to evaluate are decided. */
+	bool m_updated = false;
 };
 
 }

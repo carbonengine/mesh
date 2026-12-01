@@ -147,6 +147,7 @@ TEST_F( InstanceFixture, RestPoseNetworkOutputsRestPose )
 	LoadNetwork( graph.AddNode( cmf::AnimationNodeType::RestPose ) );
 	cmf::AnimationNetworkInstance instance( network );
 	ASSERT_TRUE( instance.IsValid() );
+	instance.Update( 0.f );
 	ASSERT_TRUE( instance.Evaluate() );
 	ExpectPose( instance, RestPose() );
 
@@ -274,6 +275,7 @@ TEST_F( InstanceFixture, BlendMixesPosesAndKeepsUnusedPlayheadsRunning )
 	ExpectPose( instance, Sample( MOVE_INDEX, 1.f ) );
 
 	instance.SetParameter( alphaIndex, QUARTER );
+	instance.Update( 0.f );
 	instance.Evaluate();
 	ExpectPose( instance, Blend( Sample( MOVE_INDEX, 1.f ), Sample( LIFT_INDEX, 1.f ), QUARTER ) );
 
@@ -347,6 +349,7 @@ TEST_F( InstanceFixture, SwitchSelectsAnInputBySelectorValue )
 	for( const auto& [value, expected] : cases )
 	{
 		instance.SetParameter( selectorIndex, value );
+		instance.Update( 0.f );
 		instance.Evaluate();
 		ExpectPose( instance, expected );
 	}
@@ -416,9 +419,11 @@ TEST_F( InstanceFixture, RandomSwitchRerollsWhenItBecomesActive )
 	for( int i = 0; i < REPETITIONS; ++i )
 	{
 		instance.SetParameter( activeIndex, 1.f );
+		instance.Update( 0.f );
 		instance.Evaluate();
 		selected.insert( GetAnimation( instance ) );
 		instance.SetParameter( activeIndex, 0.f );
+		instance.Update( 0.f );
 		instance.Evaluate();
 		ExpectPose( instance, RestPose() );
 	}
@@ -536,6 +541,71 @@ TEST_F( InstanceFixture, ReloadingTheNetworkInvalidatesInstances )
 	ExpectOk( network.Load( SaveNetwork( builder ) ) );
 	EXPECT_FALSE( instance.IsValid() );
 	EXPECT_FALSE( instance.Evaluate() );
+}
+
+TEST_F( InstanceFixture, EvaluateNeedsAnUpdate )
+{
+	LoadNetwork( graph.AddNode( cmf::AnimationNodeType::RestPose ) );
+	cmf::AnimationNetworkInstance instance( network );
+	ASSERT_TRUE( instance.IsValid() );
+	EXPECT_FALSE( instance.Evaluate() ) << "nothing is decided before the first Update";
+	EXPECT_EQ( instance.GetLocalTransforms(), nullptr );
+	instance.Update( 0.f );
+	ASSERT_TRUE( instance.Evaluate() );
+	ExpectPose( instance, RestPose() );
+}
+
+TEST_F( InstanceFixture, ParametersTakeEffectAtTheNextUpdate )
+{
+	const auto selector = AddParameter( "selector", 0.f );
+	const auto alpha = AddParameter( "alpha", 0.f, 0.f, 1.f );
+	const auto switchNode = graph.AddNode( cmf::AnimationNodeType::Switch );
+	const auto blend = graph.AddNode( cmf::AnimationNodeType::Blend );
+	Connect( AddParameterNode( selector ), switchNode, 0 );
+	Connect( AddSample( MOVE_ANIMATION ), switchNode, 1 );
+	Connect( AddSample( LIFT_ANIMATION ), switchNode, 2 );
+	Connect( switchNode, blend, 0 );
+	Connect( graph.AddNode( cmf::AnimationNodeType::RestPose ), blend, 1 );
+	Connect( AddParameterNode( alpha ), blend, 2 );
+	LoadNetwork( blend );
+
+	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 1.f );
+	ASSERT_TRUE( instance.Evaluate() );
+	ExpectPose( instance, Sample( MOVE_INDEX, 1.f ) );
+
+	// The Lift sample and the rest pose were not decided by the last Update, so Evaluate keeps the decided pose
+	instance.SetParameter( instance.FindParameter( "selector" ), 1.f );
+	instance.SetParameter( instance.FindParameter( "alpha" ), HALF );
+	EXPECT_EQ( instance.GetParameter( instance.FindParameter( "selector" ) ), 1.f );
+	ASSERT_TRUE( instance.Evaluate() );
+	ExpectPose( instance, Sample( MOVE_INDEX, 1.f ) );
+
+	instance.Update( 0.f );
+	ASSERT_TRUE( instance.Evaluate() );
+	ExpectPose( instance, Blend( Sample( LIFT_INDEX, 1.f ), RestPose(), HALF ) );
+}
+
+TEST_F( InstanceFixture, EvaluateDoesNotChangeTheState )
+{
+	const auto random = graph.AddNode( cmf::AnimationNodeType::RandomSwitch );
+	Connect( AddSample( MOVE_ANIMATION ), random, 0 );
+	Connect( AddSample( LIFT_ANIMATION ), random, 1 );
+	LoadNetwork( random );
+
+	cmf::AnimationNetworkInstance instance( network, 1 );
+	for( int cycle = 0; cycle < REPETITIONS; ++cycle )
+	{
+		// The update that finishes a cycle rerolls; repeated evaluations show the pose decided by that update
+		instance.Update( ANIMATION_DURATION );
+		ASSERT_TRUE( instance.Evaluate() );
+		const auto first = GetAnimation( instance );
+		for( int i = 0; i < REPETITIONS; ++i )
+		{
+			ASSERT_TRUE( instance.Evaluate() );
+			EXPECT_EQ( GetAnimation( instance ), first );
+		}
+	}
 }
 
 TEST_F( InstanceFixture, NetworkBecomesReadyWhenDeferredAssetsArrive )

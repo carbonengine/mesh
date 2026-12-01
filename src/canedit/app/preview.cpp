@@ -212,8 +212,6 @@ void PreviewController::SeekTo( float time )
 	{
 		const auto step = std::min( SEEK_STEP, time - m_time );
 		m_instance->Update( step );
-		// State machines take their transitions when the pose is evaluated, so evaluate every step like playback does
-		m_instance->Evaluate();
 		m_time += step;
 	}
 }
@@ -290,6 +288,11 @@ void PreviewController::Update( float deltaTime, Document& document )
 		m_instance->Update( step );
 		m_time += step;
 		m_timelineLength = std::max( m_timelineLength, m_time );
+	}
+	else if( m_instance )
+	{
+		// Parameters take effect in Update: apply edited values while paused without advancing time
+		m_instance->Update( 0.f );
 	}
 	ApplyPose( document.GetNetwork() );
 	m_camera.Update( deltaTime );
