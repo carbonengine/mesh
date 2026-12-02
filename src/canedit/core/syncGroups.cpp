@@ -42,7 +42,7 @@ void AddNetworkDataSyncGroups( const cmf::AnimationNetworkBuilder& network, cons
 	}
 }
 
-void AddNodeSyncGroups( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, std::set<std::string>& groups ); // NOLINT(misc-no-recursion): recursion follows the finite nesting of graphs
+void AddNodeSyncGroups( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, std::set<std::string>& groups );
 
 void AddGraphSyncGroups( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationGraphBuilder& graph, std::set<std::string>& groups ) // NOLINT(misc-no-recursion): recursion follows the finite nesting of graphs
 {

@@ -32,7 +32,7 @@ int main( int argc, char** argv )
 		}
 		if( argc > 1 )
 		{
-			application.OpenFile( argv[1] ); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic): command line arguments
+			application.OpenFile( argv[1] );
 		}
 		application.Run();
 		return EXIT_SUCCESS;

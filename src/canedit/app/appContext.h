@@ -15,8 +15,8 @@
 namespace canedit
 {
 
-class PreviewController; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase class
-class SyncHighlight; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase class
+class PreviewController;
+class SyncHighlight;
 
 /** Drag and drop payload carrying a node type (uint32_t) from the palette. */
 constexpr const char* NODE_TYPE_PAYLOAD = "CANEDIT_NODE_TYPE";

@@ -73,6 +73,81 @@ void DiagnoseReference( const cmf::AnimationGraphBuilder& graph, cmf::AnimationN
 		issues.warnings.emplace_back( "The inputs don't match the parameters of the network; use Refresh Inputs" );
 	}
 }
+
+void DiagnoseInputs( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, NodeIssues& issues )
+{
+	for( uint32_t socket = 0; socket < graph.GetInputCount( node ); ++socket )
+	{
+		if( graph.GetInputType( { node, socket } ) == cmf::AnimationSocketType::Pose && !graph.GetConnection( { node, socket } ) )
+		{
+			issues.errors.push_back( "Input '" + graph.GetInputName( { node, socket } ) + "' is not connected" );
+		}
+	}
+}
+
+void DiagnoseBoneWeights( const cmf::Skeleton* skeleton, const cmf::AnimationBoneWeightsSettings& weights, NodeIssues& issues )
+{
+	if( skeleton == nullptr )
+	{
+		return;
+	}
+	for( const auto& weight : weights.weights )
+	{
+		if( !HasBone( *skeleton, weight.bone ) )
+		{
+			issues.warnings.push_back( "Bone '" + weight.bone + "' not found" );
+		}
+	}
+}
+
+void DiagnoseStateMachine( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationStateMachineSettings& stateMachine, NodeIssues& issues )
+{
+	if( stateMachine.stateNames.empty() )
+	{
+		issues.errors.emplace_back( "The state machine has no states" );
+	}
+	for( uint32_t state = 0; state < stateMachine.stateNames.size(); ++state )
+	{
+		for( const auto& error : DiagnoseState( graph, node, state ) )
+		{
+			issues.errors.push_back( GetStateTitle( stateMachine, state ) + ": " + error );
+		}
+	}
+	for( const auto& transition : stateMachine.transitions )
+	{
+		if( const auto error = DiagnoseTransition( graph, node, transition ) )
+		{
+			issues.errors.push_back( "Transition " + GetStateTitle( stateMachine, transition.fromState ) + " to " + GetStateTitle( stateMachine, transition.toState ) + ": " + *error );
+		}
+	}
+}
+
+/// Returns the file name part of an asset path
+std::string GetFileName( const std::string& path )
+{
+	const auto slash = path.find_last_of( "/\\:" );
+	return slash == std::string::npos ? path : path.substr( slash + 1 );
+}
+
+std::string GetSampleSummary( const cmf::AnimationSampleSettings& sample )
+{
+	if( sample.assetPath.empty() )
+	{
+		return "<no animation>";
+	}
+	const auto file = GetFileName( sample.assetPath );
+	return sample.animationName.empty() ? file : sample.animationName + " (" + file + ")";
+}
+
+std::string GetStateMachineSummary( const cmf::AnimationStateMachineSettings& stateMachine )
+{
+	const auto count = stateMachine.stateNames.size();
+	if( count == 0 )
+	{
+		return "<no states>";
+	}
+	return std::to_string( count ) + ( count == 1 ? " state, start: " : " states, start: " ) + GetStateTitle( stateMachine, stateMachine.startState );
+}
 }
 
 const std::vector<NodeCategory>& GetNodeCategories()
@@ -189,13 +264,7 @@ std::string GetNodeSummary( const cmf::AnimationGraphBuilder& graph, cmf::Animat
 	}
 	if( const auto* sample = std::get_if<cmf::AnimationSampleSettings>( &data->settings ) )
 	{
-		if( sample->assetPath.empty() )
-		{
-			return "<no animation>";
-		}
-		const auto slash = sample->assetPath.find_last_of( "/\\:" );
-		const auto file = slash == std::string::npos ? sample->assetPath : sample->assetPath.substr( slash + 1 );
-		return sample->animationName.empty() ? file : sample->animationName + " (" + file + ")";
+		return GetSampleSummary( *sample );
 	}
 	if( const auto* parameter = std::get_if<cmf::AnimationParameterSettings>( &data->settings ) )
 	{
@@ -216,21 +285,11 @@ std::string GetNodeSummary( const cmf::AnimationGraphBuilder& graph, cmf::Animat
 	}
 	if( const auto* reference = std::get_if<cmf::AnimationNetworkReferenceSettings>( &data->settings ) )
 	{
-		if( reference->networkPath.empty() )
-		{
-			return "<no network>";
-		}
-		const auto slash = reference->networkPath.find_last_of( "/\\:" );
-		return slash == std::string::npos ? reference->networkPath : reference->networkPath.substr( slash + 1 );
+		return reference->networkPath.empty() ? "<no network>" : GetFileName( reference->networkPath );
 	}
 	if( const auto* stateMachine = std::get_if<cmf::AnimationStateMachineSettings>( &data->settings ) )
 	{
-		const auto count = stateMachine->stateNames.size();
-		if( count == 0 )
-		{
-			return "<no states>";
-		}
-		return std::to_string( count ) + ( count == 1 ? " state, start: " : " states, start: " ) + GetStateTitle( *stateMachine, stateMachine->startState );
+		return GetStateMachineSummary( *stateMachine );
 	}
 	return {};
 }
@@ -314,13 +373,7 @@ NodeIssues DiagnoseNode( const cmf::AnimationGraphBuilder& graph, cmf::Animation
 	{
 		return issues;
 	}
-	for( uint32_t socket = 0; socket < graph.GetInputCount( node ); ++socket )
-	{
-		if( graph.GetInputType( { node, socket } ) == cmf::AnimationSocketType::Pose && !graph.GetConnection( { node, socket } ) )
-		{
-			issues.errors.push_back( "Input '" + graph.GetInputName( { node, socket } ) + "' is not connected" );
-		}
-	}
+	DiagnoseInputs( graph, node, issues );
 	const auto& network = graph.GetNetwork();
 	const auto* skeleton = network.GetSkeleton();
 	if( const auto* sample = std::get_if<cmf::AnimationSampleSettings>( &data->settings ) )
@@ -336,13 +389,7 @@ NodeIssues DiagnoseNode( const cmf::AnimationGraphBuilder& graph, cmf::Animation
 	}
 	else if( const auto* weights = std::get_if<cmf::AnimationBoneWeightsSettings>( &data->settings ) )
 	{
-		for( const auto& weight : weights->weights )
-		{
-			if( skeleton != nullptr && !HasBone( *skeleton, weight.bone ) )
-			{
-				issues.warnings.push_back( "Bone '" + weight.bone + "' not found" );
-			}
-		}
+		DiagnoseBoneWeights( skeleton, *weights, issues );
 	}
 	else if( const auto* expression = std::get_if<cmf::AnimationExpressionSettings>( &data->settings ) )
 	{
@@ -364,24 +411,7 @@ NodeIssues DiagnoseNode( const cmf::AnimationGraphBuilder& graph, cmf::Animation
 	}
 	else if( const auto* stateMachine = std::get_if<cmf::AnimationStateMachineSettings>( &data->settings ) )
 	{
-		if( stateMachine->stateNames.empty() )
-		{
-			issues.errors.emplace_back( "The state machine has no states" );
-		}
-		for( uint32_t state = 0; state < stateMachine->stateNames.size(); ++state )
-		{
-			for( const auto& error : DiagnoseState( graph, node, state ) )
-			{
-				issues.errors.push_back( GetStateTitle( *stateMachine, state ) + ": " + error );
-			}
-		}
-		for( const auto& transition : stateMachine->transitions )
-		{
-			if( const auto error = DiagnoseTransition( graph, node, transition ) )
-			{
-				issues.errors.push_back( "Transition " + GetStateTitle( *stateMachine, transition.fromState ) + " to " + GetStateTitle( *stateMachine, transition.toState ) + ": " + *error );
-			}
-		}
+		DiagnoseStateMachine( graph, node, *stateMachine, issues );
 	}
 	return issues;
 }

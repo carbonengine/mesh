@@ -75,7 +75,7 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 	const auto& compiled = *m_compiled;
 	const auto& layout = compiled.instanceLayout;
 
-	m_block.reset( new std::byte[layout.size] ); // NOLINT(cppcoreguidelines-owning-memory,cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays): raw memory block owned by the unique_ptr
+	m_block.reset( new std::byte[layout.size] ); // NOLINT(cppcoreguidelines-owning-memory): raw memory block owned by the unique_ptr
 	auto* block = m_block.get();
 	m_parameters = detail::ConstructArray<float>( block, layout.parameters, compiled.parameterCount );
 	m_floats = detail::ConstructArray<float>( block, layout.floatSlots, compiled.floatSlotCount );

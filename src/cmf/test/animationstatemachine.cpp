@@ -114,7 +114,7 @@ struct StateMachineFixture : public ::testing::Test
 
 	/** Adds a state whose graph outputs the node created by makeNode. */
 	template <typename MakeNode>
-	static uint32_t AddState( cmf::AnimationGraphBuilder& owner, cmf::AnimationNodeId node, const char* name, const MakeNode& makeNode ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+	static uint32_t AddState( cmf::AnimationGraphBuilder& owner, cmf::AnimationNodeId node, const char* name, const MakeNode& makeNode )
 	{
 		const auto state = owner.AddState( node, name );
 		EXPECT_NE( state, cmf::AnimationGraphBuilder::INVALID_INDEX );

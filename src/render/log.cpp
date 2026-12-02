@@ -5,7 +5,7 @@
 #include <cstdarg>
 #include <cstdio>
 
-namespace Log // NOLINT(readability-identifier-naming) established name used throughout the tools
+namespace Log
 {
 
 void Write( Level level, const char* format, ... ) // NOLINT(modernize-avoid-variadic-functions) the single printf style sink behind the typed functions in log.h
@@ -33,9 +33,9 @@ void Write( Level level, const char* format, ... ) // NOLINT(modernize-avoid-var
 	}
 	printf( "%s", prefix ); // NOLINT(cppcoreguidelines-pro-type-vararg)
 	va_list args; // NOLINT(cppcoreguidelines-pro-type-vararg,cppcoreguidelines-init-variables) initialized by va_start
-	va_start( args, format ); // NOLINT(cppcoreguidelines-pro-type-vararg,cppcoreguidelines-pro-bounds-array-to-pointer-decay)
-	vprintf( format, args ); // NOLINT(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
-	va_end( args ); // NOLINT(cppcoreguidelines-pro-type-vararg,cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+	va_start( args, format );
+	vprintf( format, args );
+	va_end( args );
 	printf( "\n" ); // NOLINT(cppcoreguidelines-pro-type-vararg)
 }
 

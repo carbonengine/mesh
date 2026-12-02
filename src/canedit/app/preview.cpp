@@ -9,9 +9,6 @@
 #include <algorithm>
 #include <cmath>
 
-// ImGui uses C-style variadic functions for formatted text
-// NOLINTBEGIN(cppcoreguidelines-pro-type-vararg)
-
 namespace canedit
 {
 namespace
@@ -495,5 +492,3 @@ void PreviewController::ResetParameterValue( const std::string& name )
 }
 
 }
-
-// NOLINTEND(cppcoreguidelines-pro-type-vararg)

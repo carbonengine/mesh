@@ -20,7 +20,7 @@ namespace cmf
 
 namespace detail
 {
-struct SyncGroupMember; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
+struct SyncGroupMember;
 }
 
 class AnimationNetworkBuilder;
@@ -294,7 +294,7 @@ public:
 	/** @brief Returns the type specific settings of a node, or nullptr if the handle is invalid or the node has
 	* settings of a different type. For example: `graph.GetSettings<AnimationSampleSettings>( node )`. */
 	template <typename T>
-	[[nodiscard]] const T* GetSettings( AnimationNodeId node ) const // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+	[[nodiscard]] const T* GetSettings( AnimationNodeId node ) const
 	{
 		const auto* data = GetNode( node );
 		return data ? std::get_if<T>( &data->settings ) : nullptr;
@@ -499,7 +499,7 @@ private:
 
 	/** Calls visitor for each graph contained in a slot: its subgraph and its state graphs. */
 	template <typename Visitor>
-	static void ForEachChildGraph( const Slot& slot, const Visitor& visitor ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+	static void ForEachChildGraph( const Slot& slot, const Visitor& visitor )
 	{
 		if( slot.subgraph )
 		{
@@ -693,7 +693,7 @@ public:
 
 private:
 	friend class AnimationGraphBuilder;
-	class Serializer; // NOLINT(readability-identifier-naming): nested class name follows ClassCase
+	class Serializer;
 
 	enum class AssetState : uint8_t
 	{

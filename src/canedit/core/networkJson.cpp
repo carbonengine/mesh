@@ -591,9 +591,7 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 	case cmf::AnimationNodeType::Blend:
 	case cmf::AnimationNodeType::AdditiveBlend:
 	case cmf::AnimationNodeType::Subgraph:
-		break;
-	case cmf::AnimationNodeType::StateMachine:
-		// The settings refer to the states, which are created by ReadStateMachine
+	case cmf::AnimationNodeType::StateMachine: // The state machine settings refer to the states, which are created by ReadStateMachine
 		break;
 	case cmf::AnimationNodeType::NetworkReference: {
 		Check( graph.SetNetworkReference( id, json.value( "network", "" ) ) );

@@ -15,12 +15,12 @@ namespace cmf
 
 namespace detail
 {
-struct CompiledNetwork; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
-struct Playhead; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
-struct RandomSwitchState; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
-struct StateMachineState; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
-struct StateMachineLayer; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
-struct SyncGroupState; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
+struct CompiledNetwork;
+struct Playhead;
+struct RandomSwitchState;
+struct StateMachineState;
+struct StateMachineLayer;
+struct SyncGroupState;
 enum class PoseOpType : uint8_t;
 }
 

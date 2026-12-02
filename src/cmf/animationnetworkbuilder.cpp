@@ -37,7 +37,7 @@ bool IsInputConnected( const can::Graph& graph, uint32_t node, uint32_t socket )
 // Adds the sync group members of a loaded network and of the networks it plays; stack ends the recursion at reference
 // cycles, which are reported separately
 template <typename Resolve>
-void CollectReferencedSyncGroupMembers( const can::Networks& file, uint32_t networkIndex, const std::string& prefix, const Resolve& resolve, std::vector<const can::NetworkData*>& stack, std::vector<detail::SyncGroupMember>& members ) // NOLINT(misc-no-recursion,readability-identifier-naming): bounded by the cycle check; clang-tidy classifies function templates as Default (camelBack)
+void CollectReferencedSyncGroupMembers( const can::Networks& file, uint32_t networkIndex, const std::string& prefix, const Resolve& resolve, std::vector<const can::NetworkData*>& stack, std::vector<detail::SyncGroupMember>& members ) // NOLINT(misc-no-recursion): bounded by the cycle check
 {
 	const auto& data = file.networks[networkIndex];
 	if( std::find( stack.begin(), stack.end(), &data ) != stack.end() )
@@ -161,6 +161,33 @@ void ValidateRandomWeights( const AnimationRandomSwitchSettings& settings, const
 	}
 }
 
+void ValidateBoneMask( const cmf::Skeleton* skeleton, const AnimationNamedBoneWeightsSettings& settings, const std::string& prefix, std::vector<std::string>& warnings )
+{
+	if( settings.maskName.empty() )
+	{
+		warnings.push_back( prefix + "no bone mask is set" );
+	}
+	else if( skeleton && !detail::FindBoneMask( *skeleton, settings.maskName ) )
+	{
+		warnings.push_back( prefix + "bone mask '" + settings.maskName + "' not found in the skeleton" );
+	}
+}
+
+void ValidateBoneWeights( const cmf::Skeleton* skeleton, const AnimationBoneWeightsSettings& settings, const std::string& prefix, std::vector<std::string>& warnings )
+{
+	if( !skeleton )
+	{
+		return;
+	}
+	for( const auto& weight : settings.weights )
+	{
+		if( detail::FindBone( *skeleton, weight.bone ) == can::NO_INDEX )
+		{
+			warnings.push_back( prefix + "bone '" + weight.bone + "' not found in the skeleton" );
+		}
+	}
+}
+
 AnimationNodeSettings CreateSettings( AnimationNodeType type )
 {
 	// Every node type needs a case; there is deliberately no default case
@@ -265,7 +292,7 @@ void ResizeInputConstants( AnimationNode& node, uint32_t inputCount )
 
 // Calls visitor for the graph and all its subgraphs and state graphs, depth first
 template <typename Graph, typename Visitor>
-void ForEachGraph( Graph& root, const Visitor& visitor ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+void ForEachGraph( Graph& root, const Visitor& visitor )
 {
 	std::vector<Graph*> stack = { &root };
 	while( !stack.empty() )
@@ -421,7 +448,7 @@ AnimationNodeId AnimationGraphBuilder::AddNode( AnimationNodeType type )
 
 	if( type == AnimationNodeType::Subgraph )
 	{
-		slot.subgraph = std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *m_network, this, id, true ) ); // NOLINT(modernize-make-unique): the constructor is private
+		slot.subgraph = std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *m_network, this, id, true ) );
 	}
 	else if( type == AnimationNodeType::SubgraphInput )
 	{
@@ -1163,7 +1190,7 @@ uint32_t AnimationGraphBuilder::AddState( AnimationNodeId node, std::string_view
 	}
 	auto& settings = std::get<AnimationStateMachineSettings>( slot->node.settings );
 	settings.stateNames.emplace_back( name );
-	slot->states.push_back( std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *m_network, this, node, false ) ) ); // NOLINT(modernize-make-unique): the constructor is private
+	slot->states.push_back( std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *m_network, this, node, false ) ) );
 	MarkModified();
 	return static_cast<uint32_t>( settings.stateNames.size() - 1 );
 }
@@ -1420,7 +1447,7 @@ void AnimationGraphBuilder::MarkModified()
 AnimationNetworkBuilder::AnimationNetworkBuilder( AnimationAssetLoader& loader ) :
 	m_loader( &loader ),
 	m_aliveToken( std::make_shared<bool>( true ) ),
-	m_rootGraph( new AnimationGraphBuilder( *this, nullptr, {}, false ) ) // NOLINT(modernize-make-unique): the constructor is private
+	m_rootGraph( new AnimationGraphBuilder( *this, nullptr, {}, false ) )
 {
 }
 
@@ -2161,24 +2188,11 @@ void AnimationNetworkBuilder::ValidateNode( const AnimationGraphBuilder& graph, 
 	}
 	else if( const auto* mask = std::get_if<AnimationNamedBoneWeightsSettings>( &node.settings ) )
 	{
-		if( mask->maskName.empty() )
-		{
-			warnings.push_back( prefix + "no bone mask is set" );
-		}
-		else if( skeleton && !detail::FindBoneMask( *skeleton, mask->maskName ) )
-		{
-			warnings.push_back( prefix + "bone mask '" + mask->maskName + "' not found in the skeleton" );
-		}
+		ValidateBoneMask( skeleton, *mask, prefix, warnings );
 	}
 	else if( const auto* weights = std::get_if<AnimationBoneWeightsSettings>( &node.settings ) )
 	{
-		for( const auto& weight : weights->weights )
-		{
-			if( skeleton && detail::FindBone( *skeleton, weight.bone ) == can::NO_INDEX )
-			{
-				warnings.push_back( prefix + "bone '" + weight.bone + "' not found in the skeleton" );
-			}
-		}
+		ValidateBoneWeights( skeleton, *weights, prefix, warnings );
 	}
 	else if( const auto* parameter = std::get_if<AnimationParameterSettings>( &node.settings ) )
 	{
@@ -2638,7 +2652,7 @@ private:
 
 	// Appends node data to a graph table and returns its index
 	template <typename T>
-	uint32_t AddNodeData( Span<T>& table, const T& data ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+	uint32_t AddNodeData( Span<T>& table, const T& data )
 	{
 		Modify( table, m_allocator ).push_back( data );
 		return static_cast<uint32_t>( table.size() - 1 );
@@ -2973,7 +2987,7 @@ void AnimationNetworkBuilder::Clear()
 	}
 	m_skeletonPath.clear();
 	m_skeletonName.clear();
-	m_rootGraph = std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *this, nullptr, {}, false ) ); // NOLINT(modernize-make-unique): the constructor is private
+	m_rootGraph = std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *this, nullptr, {}, false ) );
 	m_parameters.clear();
 	m_metadata.clear();
 	// The networks referenced by the nodes were released with the nodes; the embedded ones go now

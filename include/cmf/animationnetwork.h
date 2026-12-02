@@ -20,13 +20,13 @@ namespace cmf
 
 namespace detail
 {
-struct CompiledNetwork; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
-struct LoadedNetwork; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
-struct LoadedNetworkFile; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
-struct NetworkAccess; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase struct
+struct CompiledNetwork;
+struct LoadedNetwork;
+struct LoadedNetworkFile;
+struct NetworkAccess;
 }
 
-class AnimationNetworkInstance; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase class
+class AnimationNetworkInstance;
 
 /** @brief Type of an animation network node. See can::v1::NodeType for the sockets of each type. */
 using AnimationNodeType = can::NodeType;
@@ -256,7 +256,7 @@ public:
 	[[nodiscard]] CARBON_MESH_EXPORT bool IsReady() const;
 
 private:
-	struct Problems; // NOLINT(readability-identifier-naming): nested struct name follows ClassCase
+	struct Problems;
 
 	friend class AnimationNetworkInstance;
 	friend struct detail::NetworkAccess;

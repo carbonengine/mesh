@@ -57,7 +57,7 @@ inline Interval FindKnotInterval( const Knots& knots, float time )
 }
 
 template <typename T>
-Interval FindKnotInterval( const Knots& knots, float time, cmf::CurveEvaluationCache<T>& cache ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+Interval FindKnotInterval( const Knots& knots, float time, cmf::CurveEvaluationCache<T>& cache )
 {
 	Interval interval = {};
 	if( knots.size() == 0 )
@@ -126,7 +126,7 @@ inline Knots GetKnotStream( const cmf::AnimationCurve& curve )
 }
 
 template <typename T>
-cmf::ConstBufferElementStream<T> GetValueStream( const cmf::AnimationCurve& curve ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+cmf::ConstBufferElementStream<T> GetValueStream( const cmf::AnimationCurve& curve )
 {
 	cmf::VertexElement element = {};
 	element.type = curve.valueType;
@@ -136,7 +136,7 @@ cmf::ConstBufferElementStream<T> GetValueStream( const cmf::AnimationCurve& curv
 }
 
 template <typename T>
-T SampleCurve( const cmf::AnimationCurve& curve, float time ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+T SampleCurve( const cmf::AnimationCurve& curve, float time )
 {
 	const auto knotStream = GetKnotStream( curve );
 	const auto interval = FindKnotInterval( knotStream, time );
@@ -157,7 +157,7 @@ T SampleCurve( const cmf::AnimationCurve& curve, float time ) // NOLINT(readabil
 }
 
 template <typename T>
-T SampleCurve( const Knots& knots, const cmf::ConstBufferElementStream<T>& values, cmf::Interpolation interpolation, float time ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+T SampleCurve( const Knots& knots, const cmf::ConstBufferElementStream<T>& values, cmf::Interpolation interpolation, float time )
 {
 	const auto interval = FindKnotInterval( knots, time );
 	switch( interpolation )
@@ -175,7 +175,7 @@ T SampleCurve( const Knots& knots, const cmf::ConstBufferElementStream<T>& value
 }
 
 template <typename T>
-T SampleCurve( const Knots& knots, const cmf::ConstBufferElementStream<T>& values, cmf::Interpolation interpolation, float time, cmf::CurveEvaluationCache<T>& cache ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+T SampleCurve( const Knots& knots, const cmf::ConstBufferElementStream<T>& values, cmf::Interpolation interpolation, float time, cmf::CurveEvaluationCache<T>& cache )
 {
 	auto prevKnot = cache.knotIndex;
 	const auto interval = FindKnotInterval( knots, time, cache );

@@ -158,7 +158,7 @@ size_t GetNodeTableSize( const can::Graph& graph, can::NodeType type );
 
 /** Returns the graph table holding node data of type T. */
 template <typename T>
-const Span<T>& GetNodeTable( const can::Graph& graph ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+const Span<T>& GetNodeTable( const can::Graph& graph )
 {
 	if constexpr( std::is_same_v<T, can::InterfaceNode> )
 	{
@@ -209,7 +209,7 @@ const Span<T>& GetNodeTable( const can::Graph& graph ) // NOLINT(readability-ide
 
 /** Returns the type specific data of a node in a validated graph. */
 template <typename T>
-const T& GetNodeData( const can::Graph& graph, const can::Node& node ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+const T& GetNodeData( const can::Graph& graph, const can::Node& node )
 {
 	return GetNodeTable<T>( graph )[node.dataIndex];
 }

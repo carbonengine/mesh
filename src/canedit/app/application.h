@@ -44,6 +44,8 @@ public:
 private:
 	void Shutdown();
 	void OnFramebufferResize();
+	/// Renders the preview and the UI; returns false if rendering failed
+	bool RenderFrame();
 	void OnDrop( const std::vector<std::string>& paths );
 	void ApplyUiScale( float scale );
 

@@ -28,7 +28,7 @@ std::filesystem::path GetEnvironmentPath( const char* name )
 	free( value ); // NOLINT(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory): _dupenv_s allocates with malloc
 	return result;
 #else
-	const char* value = std::getenv( name ); // NOLINT(concurrency-mt-unsafe): read once at startup
+	const char* value = std::getenv( name );
 	return value != nullptr ? std::filesystem::path( value ) : std::filesystem::path();
 #endif
 }

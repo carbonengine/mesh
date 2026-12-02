@@ -43,7 +43,7 @@ constexpr std::array<SocketInfo, 1> SWITCH_INPUTS = { { { "selector", can::Socke
 static_assert( SAMPLE_INPUTS.size() == SAMPLE_SPEED_INPUT + 1 && BLEND_INPUTS.size() == BLEND_WEIGHTS_INPUT + 1 && ADDITIVE_INPUTS.size() == ADDITIVE_WEIGHTS_INPUT + 1, "Socket tables must match the socket index constants" );
 
 template <size_t Count>
-NodeTypeInfo MakeInfo( const char* name, SocketLayout layout, const std::array<SocketInfo, Count>& inputs, can::SocketType outputType, const char* outputName, bool hasData ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+NodeTypeInfo MakeInfo( const char* name, SocketLayout layout, const std::array<SocketInfo, Count>& inputs, can::SocketType outputType, const char* outputName, bool hasData )
 {
 	return { name, layout, inputs.data(), static_cast<uint32_t>( Count ), true, outputType, outputName, hasData };
 }
@@ -199,7 +199,7 @@ std::string ValidateAssets( const can::NetworkData& data )
 
 // Calls visitor with the index of every graph contained in a graph: the graphs of its Subgraph nodes and states
 template <typename Visitor>
-void ForEachChildGraph( const can::Graph& graph, const Visitor& visitor ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+void ForEachChildGraph( const can::Graph& graph, const Visitor& visitor )
 {
 	for( const auto& subgraph : graph.subgraphNodes )
 	{
@@ -615,6 +615,46 @@ std::string ValidateEmbeddedReferences( const can::Networks& networks )
 	}
 	return {};
 }
+
+// Validates every network of a file whose span pointers are valid; returns an error message or an empty string
+std::string ValidateNetworks( const can::Networks& networks )
+{
+	if( networks.networks.empty() )
+	{
+		return "The file has no network";
+	}
+	for( uint32_t i = 0; i < networks.networks.size(); ++i )
+	{
+		const auto& network = networks.networks[i];
+		auto error = ValidateNetworkData( network, networks.networks.size() );
+		if( error.empty() && i > 0 && !network.skeleton.empty() )
+		{
+			error = "Embedded networks must not embed a skeleton";
+		}
+		if( !error.empty() )
+		{
+			return i > 0 ? "Embedded network " + std::to_string( i ) + ": " + error : error;
+		}
+	}
+	return ValidateEmbeddedReferences( networks );
+}
+
+// Validates the network section of a file with a valid header; returns an error message or an empty string
+std::string ValidateNetworkSection( const uint8_t* bytes )
+{
+	const auto& section = GetHeader( bytes ).sections[0];
+	if( section.size < sizeof( can::Networks ) )
+	{
+		return "Network section is too small";
+	}
+	const auto& networks = GetNetworks( bytes );
+	const auto error = AreSpanPointersValid( networks, &networks, section.size );
+	if( !error.empty() )
+	{
+		return "Invalid network data: " + error;
+	}
+	return ValidateNetworks( networks );
+}
 }
 
 NodeTypeInfo GetNodeTypeInfo( can::NodeType type )
@@ -705,7 +745,7 @@ can::SocketType GetInputType( const NodeShape& shape, uint32_t socket )
 	switch( info.layout )
 	{
 	case SocketLayout::Fixed:
-		return info.inputs[socket].type;
+		return socket < info.inputCount ? info.inputs[socket].type : can::SocketType::Float;
 	case SocketLayout::Interface:
 		return shape.interfaceType;
 	case SocketLayout::Switch:
@@ -731,7 +771,7 @@ std::string GetInputName( const NodeShape& shape, uint32_t socket )
 	{
 	case SocketLayout::Fixed:
 	case SocketLayout::Interface:
-		return info.inputs[socket].name;
+		return socket < info.inputCount ? info.inputs[socket].name : std::string();
 	case SocketLayout::Switch:
 		return socket < info.inputCount ? info.inputs[socket].name : "pose" + std::to_string( socket - info.inputCount );
 	case SocketLayout::Expression:
@@ -935,41 +975,7 @@ ValidationResult ValidateCanFile( const void* data, size_t size )
 	auto error = ValidateHeader( bytes, size );
 	if( error.empty() )
 	{
-		const auto& section = GetHeader( bytes ).sections[0];
-		if( section.size < sizeof( can::Networks ) )
-		{
-			error = "Network section is too small";
-		}
-		else
-		{
-			const auto& networks = GetNetworks( bytes );
-			error = AreSpanPointersValid( networks, &networks, section.size );
-			if( !error.empty() )
-			{
-				error = "Invalid network data: " + error;
-			}
-			else if( networks.networks.empty() )
-			{
-				error = "The file has no network";
-			}
-			for( uint32_t i = 0; i < networks.networks.size() && error.empty(); ++i )
-			{
-				const auto& network = networks.networks[i];
-				error = ValidateNetworkData( network, networks.networks.size() );
-				if( error.empty() && i > 0 && !network.skeleton.empty() )
-				{
-					error = "Embedded networks must not embed a skeleton";
-				}
-				if( !error.empty() && i > 0 )
-				{
-					error.insert( 0, "Embedded network " + std::to_string( i ) + ": " );
-				}
-			}
-			if( error.empty() )
-			{
-				error = ValidateEmbeddedReferences( networks );
-			}
-		}
+		error = ValidateNetworkSection( bytes );
 	}
 	if( error.empty() )
 	{

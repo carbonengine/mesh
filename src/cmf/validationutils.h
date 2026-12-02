@@ -26,7 +26,7 @@ std::string ValidateMetadata( const cmf::Metadata& metadata, size_t sectionSize 
 /** Recursively checks that every span reachable from value is aligned and lies within [base, base + totalSize).
  * Returns an empty string when valid, otherwise a description of the first problem found. */
 template <typename T>
-std::string AreSpanPointersValid( const T& value, const void* base, size_t totalSize ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+std::string AreSpanPointersValid( const T& value, const void* base, size_t totalSize )
 {
 	if constexpr( std::is_base_of_v<cmf::SpanRepr, T> )
 	{

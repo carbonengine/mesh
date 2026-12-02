@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-namespace Log // NOLINT(readability-identifier-naming) established name used throughout the tools
+namespace Log
 {
 
 enum class Level : uint8_t
@@ -20,30 +20,29 @@ void Write( Level level, const char* format, ... );
 
 // The functions below are templates rather than C-style vararg functions so that calls to them are type checked
 // by the compiler like any other call; Write is the single vararg sink.
-// Function templates are always reported by readability-identifier-naming, hence the NOLINTs.
 
 template <typename... Args>
-void Error( const char* format, Args... args ) // NOLINT(readability-identifier-naming)
+void Error( const char* format, Args... args )
 {
-	Write( Level::Error, format, args... ); // NOLINT(cppcoreguidelines-pro-type-vararg)
+	Write( Level::Error, format, args... );
 }
 
 template <typename... Args>
-void Warning( const char* format, Args... args ) // NOLINT(readability-identifier-naming)
+void Warning( const char* format, Args... args )
 {
-	Write( Level::Warning, format, args... ); // NOLINT(cppcoreguidelines-pro-type-vararg)
+	Write( Level::Warning, format, args... );
 }
 
 template <typename... Args>
-void Info( const char* format, Args... args ) // NOLINT(readability-identifier-naming)
+void Info( const char* format, Args... args )
 {
-	Write( Level::Info, format, args... ); // NOLINT(cppcoreguidelines-pro-type-vararg)
+	Write( Level::Info, format, args... );
 }
 
 template <typename... Args>
-void Debug( const char* format, Args... args ) // NOLINT(readability-identifier-naming)
+void Debug( const char* format, Args... args )
 {
-	Write( Level::Debug, format, args... ); // NOLINT(cppcoreguidelines-pro-type-vararg)
+	Write( Level::Debug, format, args... );
 }
 
 }

@@ -161,7 +161,7 @@ constexpr bool NodeTypesAreComplete()
 
 static_assert( detail::NodeTypesAreComplete(), "NODE_TYPES must list every NodeType in enum order" );
 
-// NOLINTBEGIN(readability-identifier-naming,cppcoreguidelines-missing-std-forward): TypeName and EnumerateMembers follow the CMF reflection pattern used by cmf::EnumerateMembers
+// NOLINTBEGIN(cppcoreguidelines-missing-std-forward): EnumerateMembers follows the CMF reflection pattern used by cmf::EnumerateMembers
 
 /** @brief Reference to an input or output socket of a node in the same graph. */
 struct SocketRef
@@ -779,7 +779,7 @@ struct Header
 	}
 };
 
-// NOLINTEND(readability-identifier-naming,cppcoreguidelines-missing-std-forward)
+// NOLINTEND(cppcoreguidelines-missing-std-forward)
 
 }
 

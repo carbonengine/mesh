@@ -30,7 +30,7 @@ class BlockLayout
 public:
 	/** Reserves space for count elements of type T and returns their byte offset in the block. */
 	template <typename T>
-	size_t Add( size_t count ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+	size_t Add( size_t count )
 	{
 		static_assert( std::is_trivially_destructible_v<T>, "Block arrays are never destroyed" );
 		static_assert( alignof( T ) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__, "Block memory is aligned to the default new alignment" );
@@ -50,12 +50,12 @@ private:
 
 /** Value-initializes count elements of type T at a byte offset of a block and returns a pointer to the first one. */
 template <typename T>
-T* ConstructArray( std::byte* block, size_t offset, size_t count ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+T* ConstructArray( std::byte* block, size_t offset, size_t count )
 {
 	auto* first = reinterpret_cast<T*>( block + offset ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): the layout reserved properly aligned space for the array
 	for( size_t i = 0; i < count; ++i )
 	{
-		new( static_cast<void*>( first + i ) ) T(); // NOLINT(cppcoreguidelines-owning-memory): objects live in the block and are trivially destructible
+		new( static_cast<void*>( first + i ) ) T();
 	}
 	return first;
 }
@@ -140,7 +140,7 @@ struct FloatOp
 
 /** Curve of an animation bound to a bone. */
 template <typename T>
-struct CurveBinding // NOLINT(readability-identifier-naming): clang-tidy classifies class templates as Default (camelBack); name follows StructCase
+struct CurveBinding
 {
 	ConstBufferElementStream<float> knots;
 	ConstBufferElementStream<T> values;

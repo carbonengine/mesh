@@ -128,7 +128,7 @@ bool Application::Initialize()
 	uint32_t extensionCount = 0;
 	const char** glfwExtensions = glfwGetRequiredInstanceExtensions( &extensionCount );
 	// NOLINTNEXTLINE(misc-const-correctness): extended on Apple platforms
-	std::vector<const char*> extensions( glfwExtensions, glfwExtensions + extensionCount ); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic): GLFW returns a C array
+	std::vector<const char*> extensions( glfwExtensions, glfwExtensions + extensionCount );
 #ifdef APPLE
 	extensions.push_back( VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME );
 #endif
@@ -187,7 +187,7 @@ bool Application::Initialize()
 		GetApplication( window )->m_closeRequested = true;
 	} );
 	glfwSetDropCallback( m_window, []( GLFWwindow* window, int count, const char** paths ) {
-		const std::vector<std::string> files( paths, paths + count ); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic): GLFW passes a C array
+		const std::vector<std::string> files( paths, paths + count );
 		GetApplication( window )->OnDrop( files );
 	} );
 	return true;
@@ -331,26 +331,35 @@ void Application::Run()
 		}
 		m_context.syncHighlight = m_highlightSyncGroups ? &m_syncHighlight : nullptr;
 
-		if( m_renderer->BeginCompute() != VK_SUCCESS )
+		if( !RenderFrame() )
 		{
-			Log::Error( "Failed to begin the compute pass" );
-			break;
-		}
-		m_preview->PrePass();
-		if( m_renderer->EndCompute() != VK_SUCCESS || m_renderer->BeginRender() != VK_SUCCESS )
-		{
-			Log::Error( "Failed to begin rendering" );
-			break;
-		}
-		m_preview->Render();
-		m_imgui->Render();
-		if( m_renderer->EndRender() != VK_SUCCESS )
-		{
-			Log::Error( "Failed to end rendering" );
 			break;
 		}
 		UpdateTitle();
 	}
+}
+
+bool Application::RenderFrame()
+{
+	if( m_renderer->BeginCompute() != VK_SUCCESS )
+	{
+		Log::Error( "Failed to begin the compute pass" );
+		return false;
+	}
+	m_preview->PrePass();
+	if( m_renderer->EndCompute() != VK_SUCCESS || m_renderer->BeginRender() != VK_SUCCESS )
+	{
+		Log::Error( "Failed to begin rendering" );
+		return false;
+	}
+	m_preview->Render();
+	m_imgui->Render();
+	if( m_renderer->EndRender() != VK_SUCCESS )
+	{
+		Log::Error( "Failed to end rendering" );
+		return false;
+	}
+	return true;
 }
 
 void Application::UpdateTitle()

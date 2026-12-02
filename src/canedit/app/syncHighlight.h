@@ -14,7 +14,7 @@
 namespace canedit
 {
 
-class PreviewController; // NOLINT(readability-identifier-naming): forward declaration of a CamelCase class
+class PreviewController;
 
 /** What the sync group highlighting mode shows: the color of each sync group and where the current leaders of the
 * preview are. Rebuilt every frame while the mode is on. */

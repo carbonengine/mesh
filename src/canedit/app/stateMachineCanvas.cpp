@@ -215,6 +215,34 @@ void DrawIssueMarker( ImDrawList& drawList, ImVec2 min, ImVec2 max, float zoom, 
 	}
 }
 
+// Draws the border of a state box, which shows whether the state is the start state, hovered or selected
+void DrawStateBorder( ImDrawList& drawList, ImVec2 min, ImVec2 max, float rounding, bool isStart, bool isHovered, bool isSelected )
+{
+	auto borderColor = isStart ? START_COLOR : BORDER_COLOR;
+	auto borderThickness = isStart ? START_BORDER_THICKNESS : BORDER_THICKNESS;
+	borderColor = isHovered && !isStart ? DIM_TEXT_COLOR : borderColor;
+	if( isSelected )
+	{
+		borderColor = SELECTION_COLOR;
+		borderThickness = SELECTED_BORDER_THICKNESS;
+	}
+	drawList.AddRect( min, max, borderColor, rounding, 0, borderThickness );
+}
+
+// Returns the note shown below the name of a state, or nullptr if there is none
+const char* GetStateNote( bool isCurrent, bool isStart )
+{
+	if( isCurrent )
+	{
+		return "current";
+	}
+	if( isStart )
+	{
+		return "start";
+	}
+	return nullptr;
+}
+
 }
 
 StateMachineCanvas::StateMachineCanvas( AppContext& context ) :
@@ -821,28 +849,11 @@ void StateMachineCanvas::DrawStates( ImDrawList& drawList, const cmf::AnimationG
 		}
 
 		drawList.AddRectFilled( geometry.min, geometry.max, isCurrent ? CURRENT_STATE_COLOR : STATE_BODY_COLOR, rounding );
-		auto borderColor = isStart ? START_COLOR : BORDER_COLOR;
-		auto borderThickness = isStart ? START_BORDER_THICKNESS : BORDER_THICKNESS;
-		borderColor = isHovered && !isStart ? DIM_TEXT_COLOR : borderColor;
-		if( isSelected )
-		{
-			borderColor = SELECTION_COLOR;
-			borderThickness = SELECTED_BORDER_THICKNESS;
-		}
-		drawList.AddRect( geometry.min, geometry.max, borderColor, rounding, 0, borderThickness );
+		DrawStateBorder( drawList, geometry.min, geometry.max, rounding, isStart, isHovered, isSelected );
 
 		if( drawText )
 		{
-			const char* note = nullptr;
-			if( isCurrent )
-			{
-				note = "current";
-			}
-			else if( isStart )
-			{
-				note = "start";
-			}
-			DrawStateText( drawList, geometry.min, geometry.max, zoom, GetStateTitle( settings, state ), note );
+			DrawStateText( drawList, geometry.min, geometry.max, zoom, GetStateTitle( settings, state ), GetStateNote( isCurrent, isStart ) );
 		}
 		if( used && !DiagnoseState( graph, node, state ).empty() )
 		{

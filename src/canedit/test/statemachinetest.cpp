@@ -71,7 +71,7 @@ struct StateMachineFixture : public EditorFixture
 		ASSERT_EQ( session.AddState( RUN_POSITION ), 1u );
 		PlayInState( 0, networktest::MOVE_ANIMATION );
 		PlayInState( 1, networktest::LIFT_ANIMATION );
-		const auto speed = document.GetNetwork().AddParameter( { "speed", 0.f, 0.f, 10.f } ); // NOLINT(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): parameter range
+		const auto speed = document.GetNetwork().AddParameter( { "speed", 0.f, 0.f, 10.f } );
 		ASSERT_NE( speed, cmf::AnimationNetworkBuilder::INVALID_PARAMETER );
 		ASSERT_EQ( session.AddTransition( 0, 1 ), 0u );
 		cmf::AnimationTransition transition = Settings().transitions[0];

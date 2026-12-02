@@ -217,7 +217,7 @@ private:
 
 	// Follows edges through SubgraphInput, Subgraph, Output and NetworkReference nodes and the parameters of referenced
 	// networks to the node producing the value of an input
-	[[nodiscard]] Source ResolveInput( NodeRef node, uint32_t socket ) const
+	[[nodiscard]] Source ResolveInput( NodeRef node, uint32_t socket ) const // NOLINT(misc-no-recursion): recurses only through ResolveParameter, which continues in the parent scope
 	{
 		while( true )
 		{
@@ -815,7 +815,7 @@ private:
 
 
 	template <typename Visitor>
-	void ForEachPoseInput( const PoseOp& op, const Visitor& visitor ) const // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+	void ForEachPoseInput( const PoseOp& op, const Visitor& visitor ) const
 	{
 		for( const auto input : op.inputs )
 		{
@@ -911,7 +911,7 @@ private:
 		const auto stateMachines = layout.Add<StateMachineInfo>( m_stateMachines.size() );
 		const auto states = layout.Add<StateInfo>( m_states.size() );
 		const auto transitions = layout.Add<TransitionInfo>( m_transitions.size() );
-		compiled.block.reset( new std::byte[layout.GetSize()] ); // NOLINT(cppcoreguidelines-owning-memory,cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays): raw memory block owned by the unique_ptr
+		compiled.block.reset( new std::byte[layout.GetSize()] ); // NOLINT(cppcoreguidelines-owning-memory): raw memory block owned by the unique_ptr
 
 		compiled.constants = Copy( compiled, constants, m_constants );
 		compiled.floatOps = Copy( compiled, floatOps, m_floatOps );
@@ -940,13 +940,13 @@ private:
 	}
 
 	template <typename T>
-	static const T* Copy( CompiledNetwork& compiled, size_t offset, const std::vector<T>& source ) // NOLINT(readability-identifier-naming): clang-tidy classifies function templates as Default (camelBack); name follows FunctionCase
+	static const T* Copy( CompiledNetwork& compiled, size_t offset, const std::vector<T>& source )
 	{
 		static_assert( std::is_trivially_destructible_v<T>, "Block arrays are never destroyed" );
 		auto* target = reinterpret_cast<T*>( compiled.block.get() + offset ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): the layout reserved properly aligned space for the array
 		for( size_t i = 0; i < source.size(); ++i )
 		{
-			new( target + i ) T( source[i] ); // NOLINT(cppcoreguidelines-owning-memory): objects live in the block and are trivially destructible
+			new( target + i ) T( source[i] );
 		}
 		return target;
 	}
