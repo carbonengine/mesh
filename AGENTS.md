@@ -68,7 +68,10 @@ When you add a test file, add it to `CMF_TEST_SOURCES` in `src/cmf/test/CMakeLis
 
 ## Code style
 
-Formatting comes from `.clang-format`, and CI (`.github/workflows/cpp_format.yml`) **fails PRs that aren't clang-format clean**. Check it with `python scripts/run_clang_tidy.py`, which runs the clang-format check on your changed lines before clang-tidy (see [Static analysis](#static-analysis-clang-tidy)). Use `--fix-format` to reformat your changed lines and `--format-only` for a quick check without a build. Don't run `clang-format -i` on whole files, because it can reformat code you didn't change. Locally the script uses the clang-format that ships with Visual Studio (22.1.3 at the time of writing). CI uses the cpp-linter action's default version. If CI reports something the local check didn't, CI is authoritative. Key points:
+Formatting comes from `.clang-format`, and CI (`.github/workflows/cpp_format.yml`) **fails PRs that aren't clang-format clean**. Check it with `python agent_scripts/run_clang_tidy.py`, 
+which runs the clang-format check on your changed lines before clang-tidy (see [Static analysis](#static-analysis-clang-tidy)). Use `--fix-format` to reformat your changed lines 
+and `--format-only` for a quick check without a build. Don't run `clang-format -i` on whole files, because it can reformat code you didn't change. Locally the script uses the 
+clang-format that ships with Visual Studio (22.1.3 at the time of writing). CI uses the cpp-linter action's default version. If CI reports something the local check didn't, CI is authoritative. Key points:
 
 - **Tabs** for indentation (width 4). Files use **CRLF** line endings and UTF-8.
 - Allman braces: the opening brace goes on its own line for functions, classes, control statements and namespaces.
@@ -82,7 +85,7 @@ Naming (from `.clang-tidy`):
 - Variables and parameters: `camelBack`
 - Private/member fields: `m_` prefix (`m_options`)
 - Global constants: `UPPER_CASE` (`FILE_VERSION`). Globals: `g_` prefix.
-- Namespaces: lowercase (`cmf`, `cmf::v1`)
+- Namespaces: `camelBack` (`cmf`, `cmf::v1`)
 
 Other conventions:
 
@@ -93,7 +96,7 @@ Other conventions:
 
 ## Static analysis (clang-tidy)
 
-**Run clang-tidy on every C++ change before you call it done.** Your new or modified code must produce **no clang-tidy errors or warnings**, using the checks in `.clang-tidy`.
+**Run clang-tidy on every C++ change before you call it done.** Your new or modified code must produce **no clang-tidy errors or warnings**, using the checks in `.clang-tidy`. Run it once your change builds, and again after any later code edit; you don't need to run it after each intermediate edit.
 
 - Scope: the existing code already has many warnings (about 2,600 at the time of writing). You must fix every warning on lines you add or modify. Don't fix warnings in code you didn't touch unless that is the task, because it bloats the diff.
 - Fix the code rather than silencing the check. If a warning is a genuine false positive, use a check-specific `// NOLINT(<check-name>)` on that line and add a short reason.
@@ -101,15 +104,15 @@ Other conventions:
 
 ### How to run it
 
-Use `scripts/run_clang_tidy.py` from the repo root. It runs the clang-format check first, then clang-tidy:
+Use `agent_scripts/run_clang_tidy.py` from the repo root. It runs the clang-format check first, then clang-tidy:
 
 ```sh
-python scripts/run_clang_tidy.py                      # all changes vs merge-base with origin/main (or main)
-python scripts/run_clang_tidy.py --base HEAD          # only uncommitted changes
-python scripts/run_clang_tidy.py src/cmf/writer.cpp   # limit to specific files (still changed lines only)
-python scripts/run_clang_tidy.py --all-lines src/cmf/writer.cpp   # every warning in the file
-python scripts/run_clang_tidy.py --fix-format         # reformat your changed lines, then run clang-tidy
-python scripts/run_clang_tidy.py --format-only        # formatting check only (fast, no build)
+python agent_scripts/run_clang_tidy.py                      # all changes vs merge-base with origin/main (or main)
+python agent_scripts/run_clang_tidy.py --base HEAD          # only uncommitted changes
+python agent_scripts/run_clang_tidy.py src/cmf/writer.cpp   # limit to specific files (still changed lines only)
+python agent_scripts/run_clang_tidy.py --all-lines src/cmf/writer.cpp   # every warning in the file
+python agent_scripts/run_clang_tidy.py --fix-format         # reformat your changed lines, then run clang-tidy
+python agent_scripts/run_clang_tidy.py --format-only        # formatting check only (fast, no build)
 ```
 
 **Exit code 0 means clean.** 1 means there are clang-format or clang-tidy findings, which are printed with their source context. 2 means a setup or tool failure; fix it rather than treating the check as passed.
@@ -122,7 +125,7 @@ What it does, so you don't have to:
 - Strips flags clang-tidy can't handle from the compile database: the viewer's precompiled-header flags, plus MSVC `/MP` and `/GL`.
 - Reports only diagnostics on changed lines. Compiler errors are always reported, wherever they are.
 
-Run `python scripts/run_clang_tidy.py --help` for all options (`--preset`, `--build-dir`, `--with-simplygon`, `-j`, ...).
+Run `python agent_scripts/run_clang_tidy.py --help` for all options (`--preset`, `--build-dir`, `--with-simplygon`, `-j`, ...).
 
 ## Architecture notes
 
@@ -137,7 +140,7 @@ Run `python scripts/run_clang_tidy.py --help` for all options (`--preset`, `--bu
 - **Render library** (`src/render/`): the Vulkan renderer, renderables, camera and CMF content loading used by the viewer and CanEdit. Renderables have plain setters and don't know about any application state. Sources are collected with `GLOB_RECURSE`. GLSL shaders in `src/render/assets/shaders/` are compiled to SPIR-V headers at build time by `glslc`, and `src/render/scripts/shaderCacheCreator.py` bundles them into a cache. Shared shader code goes in `.inc` files. Headers rely on `renderpch.h`; tools include it from their own precompiled header.
 - **Viewer**: sources are collected with `GLOB_RECURSE`, so new files are picked up on the next re-configure. `ViewerBinding` connects the viewer `AppState` to the render library. The viewer uses a precompiled header (`stdafx.h`).
 - **CanEdit** (`src/canedit/`): `core/` holds the UI independent editing logic (document, undo, clipboard, path prefixes, asset loading) and is tested by `canedittest` in `test/`; `app/` is the ImGui application. Documents are JSON `.cane` files (`Document`, `networkJson`) holding the network and editor state; `.can` files are only exported or imported. New files must be added to the source lists in the CMakeLists.txt of `core/`, `test/` or `app/`. User guide: `doc/source/canedit/canedit.rst`.
-- The project is using C++17. Using `std` library is permitted, escept `iostream`-related features in the library itself (can still be used in tools).
+- The project is using C++17. Using `std` library is permitted, except `iostream`-related features in the library itself (can still be used in tools).
 - Do not use `printf` or any other logging in the library, can only do that in tools.
 - Do not throw or catch C++ exceptions in the library code, but can use then in tools.
 
@@ -151,14 +154,16 @@ Run `python scripts/run_clang_tidy.py --help` for all options (`--preset`, `--bu
 
 A C++ change is done only when **all** of these pass. In your summary, report what you ran and the result of each step. If you skipped a step, say which one and why.
 
-1. **Format and static analysis**: `python scripts/run_clang_tidy.py` exits 0. Use `--fix-format` if formatting fails, and fix clang-tidy findings in the code.
-2. **Build with no compiler warnings**: build every target your change affects, in an existing build directory configured with `BUILD_TOOLS=ON` (a preset directory or your own local one), using the configuration that matches it (see [Build](#build)). A library change affects every target. A tool change affects only that tool. Warnings are errors, so a successful build means no warnings. The glslc `GL_KHR_vulkan_glsl` warning is the known exception.
+1. **Build with no compiler warnings**: build every target your change affects, in an existing build directory configured with `BUILD_TOOLS=ON` (a preset directory or your own local one), using the configuration that matches it (see [Build](#build)). A library change affects every target. A tool change affects only that tool. Warnings are errors, so a successful build means no warnings. The glslc `GL_KHR_vulkan_glsl` warning is the known exception.
+2. **Format and static analysis**: `python agent_scripts/run_clang_tidy.py` exits 0. Use `--fix-format` if formatting fails, and fix clang-tidy findings in the code.
 3. **Tests**: for library changes, add or update tests in `src/cmf/test/` and run `ctest --test-dir <build-dir> -C <config>`. All tests must pass.
 4. **Related updates**:
    - Docs in `doc/source/` for new or changed features (see [Documentation](#documentation)).
    - New source files added to their `CMakeLists.txt` lists.
    - `CMF_PROCESSOR_VERSION` bumped for user-visible `cmfprocessor` changes.
    - Ask before any change to the on-disk format (`v1.h`).
+
+If you change code during or after a step, repeat the earlier steps for that code. For example, rebuild and rerun the tests after fixing clang-tidy findings, and rerun clang-tidy after fixing a test failure. Formatting-only changes from `--fix-format` are the exception: they don't need a rebuild or a test run.
 
 ## Workflow
 
