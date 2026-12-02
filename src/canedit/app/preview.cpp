@@ -453,6 +453,16 @@ bool PreviewController::IsSyncLeader( const cmf::AnimationNetworkBuilder& builde
 	return m_instance->IsSyncLeader( location.graph, location.node );
 }
 
+bool PreviewController::GetBlend1DInput( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, float& value, float& target ) const
+{
+	// Locations of a network that changed since the preview was built may refer to other nodes
+	if( !m_instance || builder.GetGeneration() != m_builtGeneration )
+	{
+		return false;
+	}
+	return m_instance->GetBlend1DInput( location.graph, location.node, value, target );
+}
+
 const std::vector<std::string>& PreviewController::GetModelErrors() const
 {
 	return m_modelErrors;

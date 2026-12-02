@@ -21,6 +21,7 @@ struct RandomSwitchState;
 struct StateMachineState;
 struct StateMachineLayer;
 struct SyncGroupState;
+struct Blend1DState;
 enum class PoseOpType : uint8_t;
 }
 
@@ -28,7 +29,8 @@ enum class PoseOpType : uint8_t;
 *
 * Create one instance per animated object. Each frame, set the control parameters, call Update with the elapsed
 * time and Evaluate to compute the pose. The instance keeps the playback state of the network: the playhead of every
-* AnimationSample node, the selection of every RandomSwitch node and the states of every StateMachine node.
+* AnimationSample node and of every animation of the Blend1D nodes, the smoothed input of every Blend1D node, the
+* selection of every RandomSwitch node and the states of every StateMachine node.
 *
 * Update advances the time and makes all decisions: it applies the parameter values, takes StateMachine transitions,
 * rerolls RandomSwitch nodes and decides which nodes contribute to the pose. Evaluate only computes the pose decided
@@ -76,11 +78,12 @@ public:
 
 	/** @brief Advances the network by deltaTime and decides the pose that Evaluate computes.
 	*
-	* Applies the parameter values, advances the playheads of all AnimationSample nodes by deltaTime multiplied by
-	* their speed input, advances the StateMachine nodes that contributed to the pose, takes StateMachine transitions,
-	* rerolls RandomSwitch nodes and decides which nodes contribute to the pose. Playheads advance whether or not their
-	* node contributes to the pose, so that a node that becomes active again continues in sync. Update( 0 ) applies
-	* changed parameters without advancing time.
+	* Applies the parameter values, smooths the x inputs of the Blend1D nodes, advances the playheads of all
+	* AnimationSample nodes and Blend1D animations by deltaTime multiplied by their speed input, advances the
+	* StateMachine nodes that contributed to the pose, takes StateMachine transitions, rerolls RandomSwitch nodes and
+	* decides which nodes contribute to the pose. Playheads advance whether or not their node contributes to the pose,
+	* so that a node that becomes active again continues in sync. Update( 0 ) applies changed parameters without
+	* advancing time; smoothed Blend1D inputs don't move then.
 	*/
 	CARBON_MESH_EXPORT void Update( float deltaTime );
 
@@ -126,6 +129,20 @@ public:
 	*/
 	[[nodiscard]] CARBON_MESH_EXPORT bool IsSyncLeader( uint32_t graphIndex, uint32_t nodeIndex ) const;
 
+	/** @brief Returns the value of the x input of a Blend1D node after smoothing, as used by the last Update, and the
+	* input value it moves towards, for example to show them in an editor. Use GetBlend1DWeights to get the weights of
+	* the animations at the value. Without smoothing, both are the same.
+	*
+	* Nodes of referenced networks can't be queried.
+	* @param graphIndex Index of the graph containing the node in can::NetworkData::graphs (the same as the index in
+	* AnimationNetworkBuilder::GetSaveLayout).
+	* @param nodeIndex Index of the node in the graph.
+	* @param value Receives the value after smoothing.
+	* @param target Receives the value of the x input before smoothing.
+	* @return false if the node is not a Blend1D node with animations or Update hasn't been called yet.
+	*/
+	[[nodiscard]] CARBON_MESH_EXPORT bool GetBlend1DInput( uint32_t graphIndex, uint32_t nodeIndex, float& value, float& target ) const;
+
 private:
 	void EvaluateFloats();
 	/** Functions implementing one pose operation type. */
@@ -144,6 +161,14 @@ private:
 	static const OperationHandlers& GetHandlers( detail::PoseOpType type );
 
 	void AdvancePlayheads( float deltaTime );
+	void AdvancePlayhead( uint32_t sampleIndex, float timeDelta, bool loop );
+	void UpdateBlend1Ds( float deltaTime );
+	void SmoothBlend1DInput( uint32_t blendIndex, float deltaTime );
+	void UpdateBlend1DSegment( uint32_t blendIndex );
+	void AdvanceSynchronizedBlend1D( uint32_t blendIndex, float timeDelta, bool loop );
+	void ResetBlend1D( uint32_t blendIndex );
+	[[nodiscard]] uint32_t GetBlend1DDominantInput( uint32_t opIndex ) const;
+	[[nodiscard]] bool IsBlend1DFinished( uint32_t blendIndex ) const;
 	void MarkNeededOperations();
 	void PropagateCycles();
 	void ExecuteOperations();
@@ -163,6 +188,7 @@ private:
 	void MarkSwitchInputs( uint32_t opIndex, bool needed );
 	void MarkRandomSwitchInputs( uint32_t opIndex, bool needed );
 	void MarkStateMachineInputs( uint32_t opIndex, bool needed );
+	void MarkBlend1DInputs( uint32_t opIndex, bool needed );
 
 	bool SampleCycles( uint32_t opIndex );
 	bool NeverCycles( uint32_t opIndex );
@@ -171,6 +197,7 @@ private:
 	bool SelectionCycles( uint32_t opIndex );
 	bool RandomSwitchCycles( uint32_t opIndex );
 	bool StateMachineCycles( uint32_t opIndex );
+	bool Blend1DCycles( uint32_t opIndex );
 
 	void ExecuteSample( uint32_t opIndex );
 	void ExecuteRestPose( uint32_t opIndex );
@@ -178,6 +205,7 @@ private:
 	void ExecuteAdditiveBlend( uint32_t opIndex );
 	void ExecuteSelection( uint32_t opIndex );
 	void ExecuteStateMachine( uint32_t opIndex );
+	void ExecuteBlend1D( uint32_t opIndex );
 	void UpdateStateMachines( float deltaTime );
 	[[nodiscard]] bool IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex );
 	void EnterState( uint32_t machineIndex, uint32_t state, float duration );
@@ -200,6 +228,7 @@ private:
 	detail::RandomSwitchState* m_randomStates = nullptr;
 	detail::StateMachineState* m_stateMachineStates = nullptr;
 	detail::StateMachineLayer* m_stateMachineLayers = nullptr;
+	detail::Blend1DState* m_blend1DStates = nullptr;
 	const Transform** m_opOutputs = nullptr;
 	uint8_t* m_opFlags = nullptr;
 	/** Switch, RandomSwitch: the input selected by the last Update. */

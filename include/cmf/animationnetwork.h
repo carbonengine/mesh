@@ -40,6 +40,9 @@ using AnimationSocketType = can::SocketType;
 /** @brief Role of an AnimationSample node in its sync group. See can::v1::SyncRole. */
 using AnimationSyncRole = can::SyncRole;
 
+/** @brief How a Blend1D node smooths changes of its x input. See can::v1::Blend1DSmoothing. */
+using AnimationBlend1DSmoothing = can::Blend1DSmoothing;
+
 /** @brief How the sockets of an animation network node type are defined. */
 enum class AnimationSocketLayout : uint8_t
 {
@@ -108,6 +111,23 @@ struct AnimationNodeTypeInfo
 
 /** @brief Returns the description of a node type. The type must be defined (see can::IsDefinedNodeType). */
 [[nodiscard]] CARBON_MESH_EXPORT AnimationNodeTypeInfo GetAnimationNodeTypeInfo( AnimationNodeType type );
+
+/** @brief Returns the weights a Blend1D node gives its animations at an x value, for example to show them in an editor.
+*
+* An animation has weight 1 at its position, and its weight falls linearly to 0 at the positions of its neighbors.
+* Below the smallest position the animation there has weight 1, and above the largest position the animation there.
+* @param positions Positions of the animations, in any order. Positions must be unique.
+* @param x Value of the x input.
+* @return One weight per position, in the order of positions; the weights add up to 1, unless positions is empty.
+*/
+[[nodiscard]] CARBON_MESH_EXPORT std::vector<float> GetBlend1DWeights( const std::vector<float>& positions, float x );
+
+/** @brief Returns the factor a Blend1D node with speed extrapolation multiplies the playback speed by at an x value.
+*
+* The factor is x / maxX above maxX, x / minX below minX and 1 in between. It is never negative, and a bound of 0
+* disables the extrapolation on its side.
+*/
+[[nodiscard]] CARBON_MESH_EXPORT float GetBlend1DSpeedScale( float x, float minX, float maxX );
 
 /** @brief Resolves asset paths referenced by an animation network to loaded data: CMF files with skeletons and
 * animations, and CAN files with the networks referenced by NetworkReference nodes.
@@ -268,14 +288,15 @@ private:
 	void OnAssetLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cmf::Data* data );
 	void OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, const can::Networks* networks );
 	[[nodiscard]] const cmf::Data* GetAssetData( uint32_t networkIndex, uint32_t assetIndex ) const;
-	[[nodiscard]] const Animation* GetAnimation( uint32_t networkIndex, const can::AnimationSampleNode& node ) const;
+	[[nodiscard]] const Animation* GetAnimation( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName ) const;
 	[[nodiscard]] uint32_t GetReferencedNetwork( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;
 	[[nodiscard]] std::string GetReferencedNetworkName( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;
 	[[nodiscard]] bool IsPlayable( uint32_t networkIndex ) const;
 	void CollectProblems( std::vector<std::string>* errors, std::vector<std::string>* warnings ) const;
 	void CollectNetworkProblems( uint32_t networkIndex, std::vector<uint32_t>& stack, Problems& problems ) const;
 	void ValidateNode( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
-	void ValidateAnimationSample( uint32_t networkIndex, const can::AnimationSampleNode& node, const std::string& prefix, std::vector<std::string>& warnings ) const;
+	void ValidateAnimationReference( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName, const std::string& prefix, std::vector<std::string>& warnings ) const;
+	void ValidateBlend1D( uint32_t networkIndex, const can::Blend1DNode& node, const std::string& prefix, Problems& problems ) const;
 	void ValidateNetworkReference( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
 
 	AnimationAssetLoader* m_loader = nullptr;

@@ -45,6 +45,11 @@ constexpr uint32_t ADDITIVE_BASE_INPUT = 1;
 constexpr uint32_t ADDITIVE_ADDITIVE_INPUT = 2;
 constexpr uint32_t ADDITIVE_ALPHA_INPUT = 3;
 constexpr uint32_t ADDITIVE_WEIGHTS_INPUT = 4;
+constexpr uint32_t BLEND_1D_X_INPUT = 0;
+constexpr uint32_t BLEND_1D_LOOP_INPUT = 1;
+constexpr uint32_t BLEND_1D_SPEED_INPUT = 2;
+/** Name of the x input of Blend1D nodes that don't name it. */
+constexpr const char* BLEND_1D_DEFAULT_INPUT_NAME = "x";
 
 /** How the sockets of a node type are defined. */
 enum class SocketLayout : uint8_t
@@ -200,10 +205,14 @@ const Span<T>& GetNodeTable( const can::Graph& graph )
 	{
 		return graph.stateMachineNodes;
 	}
+	else if constexpr( std::is_same_v<T, can::NetworkReferenceNode> )
+	{
+		return graph.networkReferenceNodes;
+	}
 	else
 	{
-		static_assert( std::is_same_v<T, can::NetworkReferenceNode>, "Unknown node data type" );
-		return graph.networkReferenceNodes;
+		static_assert( std::is_same_v<T, can::Blend1DNode>, "Unknown node data type" );
+		return graph.blend1DNodes;
 	}
 }
 
@@ -259,4 +268,36 @@ uint32_t FindBone( const cmf::Skeleton& skeleton, std::string_view name );
 
 /** Returns the bone mask with the given name, or nullptr. */
 const cmf::BoneMask* FindBoneMask( const cmf::Skeleton& skeleton, std::string_view name );
+
+/** Returns the factor a Blend1D node with speed extrapolation multiplies the playback speed by at an x value. */
+float GetBlend1DSpeedScale( float x, float minX, float maxX );
+
+/** The animations of a Blend1D node that contribute to the pose at an x value: the animation at index lower and the
+* next one. */
+struct Blend1DSegment
+{
+	uint32_t lower = 0;
+	/** Weight of the animation after lower; lower has weight 1 - alpha. 0 if lower is the last animation. */
+	float alpha = 0.f;
+};
+
+/** Returns the animations of a Blend1D node that contribute to the pose at an x value. positions must be sorted in
+* increasing order and not empty. */
+Blend1DSegment FindBlend1DSegment( const float* positions, uint32_t count, float x );
+
+/** Settings of a Blend1D node checked by ValidateBlend1DSettings. */
+struct Blend1DValues
+{
+	/** Positions of the animations, in any order. */
+	std::vector<float> positions;
+	float minX = 0.f;
+	float maxX = 1.f;
+	float smoothingSpeed = 0.f;
+	bool extrapolateSpeed = false;
+};
+
+/** Adds the problems of the settings of a Blend1D node: errors for an empty or invalid x range, positions that are not
+* finite or not unique and an invalid smoothing speed; warnings for a node without animations and, with speed
+* extrapolation, positions outside the x range. */
+void ValidateBlend1DSettings( const Blend1DValues& values, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings );
 }

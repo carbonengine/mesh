@@ -4,6 +4,7 @@
 
 #include <tinyfiledialogs/tinyfiledialogs.h>
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 
@@ -69,6 +70,29 @@ std::optional<std::string> OpenCmf( const char* title )
 {
 	const std::array<const char*, 1> filter = { "*.cmf" };
 	return ToOptional( tinyfd_openFileDialog( title, nullptr, static_cast<int>( filter.size() ), filter.data(), "CMF Files (*.cmf)", 0 ) );
+}
+
+std::vector<std::string> OpenCmfFiles( const char* title )
+{
+	const std::array<const char*, 1> filter = { "*.cmf" };
+	const auto selection = ToOptional( tinyfd_openFileDialog( title, nullptr, static_cast<int>( filter.size() ), filter.data(), "CMF Files (*.cmf)", 1 ) );
+	std::vector<std::string> paths;
+	if( !selection )
+	{
+		return paths;
+	}
+	// Multiple selected files are separated by '|'
+	size_t start = 0;
+	while( start <= selection->size() )
+	{
+		const auto end = std::min( selection->find( '|', start ), selection->size() );
+		if( end > start )
+		{
+			paths.push_back( selection->substr( start, end - start ) );
+		}
+		start = end + 1;
+	}
+	return paths;
 }
 
 std::optional<std::string> OpenCan( const char* title )

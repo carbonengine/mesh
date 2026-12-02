@@ -75,6 +75,10 @@ State machines
    Double-click a StateMachine node, or select it and press Enter, to open the state machine view: states are drawn as
    boxes and transitions as arrows. See `Editing State Machines`_.
 
+1D blends
+   Double-click a Blend1D node, or select it and press Enter, to open its view with the x axis, the weights of its
+   animations and a table of them. See `Editing 1D Blends`_.
+
 Parameters
    The **Parameters** panel lists the control parameters of the network. Add a parameter by typing its name and
    pressing Add, and drag a parameter onto the graph to create a Parameter node for it. The ``...`` button edits its
@@ -115,6 +119,31 @@ whether it resumes its previous state when it becomes active again.
 
 Copying a StateMachine node copies its states, their graphs and its transitions, together with the parameters its
 transition expressions use. States themselves can't be copied.
+
+Editing 1D Blends
+^^^^^^^^^^^^^^^^^
+
+A Blend1D node, in the **Blending** category of the palette, blends animations placed along an axis by the value of
+its x input, for example walk, jog and run animations by speed (see :doc:`../cmf/animationNetwork` for how it
+behaves). Connect a Parameter or Expression node to its x input. The view opened from the node shows:
+
+* A graph of the weight of every animation along the x axis, in the color of the animation: each animation has full
+  weight at its position and blends linearly into its neighbors. The x range of the node is the lighter area; outside
+  it, the speed is marked if the node extrapolates it.
+* A marker below the axis for every animation, with its name above its peak. Click a marker to select the animation and
+  drag it to move the animation along the axis; hold Ctrl to snap to whole numbers. Delete removes the selected
+  animation, and Backspace goes back to the graph.
+* While the preview plays, a vertical line at the x value the node uses, after smoothing, with the weight of each
+  animation that contributes, and the speed factor when the speed is extrapolated. While the smoothed value is still
+  moving, a dashed line marks the value of the x input it moves towards, the target.
+* Below the graph, a table of the animations: their color, file, animation and position. **Add Animations...**
+  adds one animation for each selected file, placed after the existing ones with the same spacing. The first
+  animations of a node start at its minimum x, and the x range is set around them; after that the range only changes
+  when you edit it.
+
+The **Properties** panel edits the node: the name of the x input, the x range, whether the animations are
+synchronized, whether the speed is extrapolated outside the x range, and the smoothing mode and speed. Animations at
+the same position and an x range whose minimum isn't below its maximum are errors, shown in the panel.
 
 Referencing Networks
 ^^^^^^^^^^^^^^^^^^^^
@@ -174,7 +203,8 @@ Keyboard and Mouse
     * - Middle drag, right drag, Space + drag
       - Pan the graph
     * - Delete
-      - Delete the selected nodes or edge, or the selected states or transition
+      - Delete the selected nodes or edge, the selected states or transition, or the selected animation of a Blend1D
+        node
     * - Ctrl+C, Ctrl+X, Ctrl+V
       - Copy, cut and paste nodes (pasted at the mouse position)
     * - Ctrl+D
@@ -184,7 +214,7 @@ Keyboard and Mouse
     * - F, Home
       - Frame the selected nodes, frame all nodes
     * - Enter, Backspace
-      - Open the selected subgraph, state machine or state, go back
+      - Open the selected subgraph, state machine, Blend1D node or state, go back
     * - Ctrl+Z, Ctrl+Y (Ctrl+Shift+Z)
       - Undo, redo
     * - Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S

@@ -1205,7 +1205,16 @@ void GraphCanvas::DrawNodeMenu( const cmf::AnimationGraphBuilder& graph )
 		return;
 	}
 	auto& session = *m_context->session;
-	if( m_contextNode && session.CanEnter( *m_contextNode ) && ImGui::MenuItem( graph.GetSubgraph( *m_contextNode ) != nullptr ? "Open Subgraph" : "Open State Machine", "Enter" ) )
+	const char* openLabel = "Open State Machine";
+	if( m_contextNode && graph.GetSubgraph( *m_contextNode ) != nullptr )
+	{
+		openLabel = "Open Subgraph";
+	}
+	else if( m_contextNode && graph.GetSettings<cmf::AnimationBlend1DSettings>( *m_contextNode ) != nullptr )
+	{
+		openLabel = "Edit Animations";
+	}
+	if( m_contextNode && session.CanEnter( *m_contextNode ) && ImGui::MenuItem( openLabel, "Enter" ) )
 	{
 		session.EnterSubgraph( *m_contextNode );
 	}

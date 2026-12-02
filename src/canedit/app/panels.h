@@ -46,6 +46,7 @@ private:
 	static void DrawRandomSwitch( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationRandomSwitchSettings& settings );
 	static void DrawInputConstants( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
 	static void DrawStateMachine( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationStateMachineSettings& settings );
+	void DrawBlend1D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBlend1DSettings& settings );
 	/** Draws the properties in a state machine view: of the selected state or transition, or of the node. */
 	void DrawStateMachineView( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
 	void DrawState( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, uint32_t state );
@@ -55,6 +56,20 @@ private:
 	std::map<std::string, std::string> m_text;
 	std::string m_expressionError;
 	cmf::AnimationNodeId m_shownNode;
+};
+
+/** The animations of the open Blend1D node as a table: file, animation and position of each one. */
+class Blend1DEntriesPanel
+{
+public:
+	void Draw( AppContext& context );
+
+private:
+	/** Draws the row of an animation, applying changes to edited and the node. Returns true if the animation is to be removed. */
+	bool DrawRow( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, cmf::AnimationBlend1DSettings& edited, uint32_t i );
+
+	/** Text being edited, so that it is applied when editing ends. Keyed by field. */
+	std::map<std::string, std::string> m_text;
 };
 
 /** Control parameters: their definitions and preview values. */

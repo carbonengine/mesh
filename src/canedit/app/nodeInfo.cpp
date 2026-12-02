@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 
 namespace canedit
@@ -31,24 +32,62 @@ bool HasBone( const cmf::Skeleton& skeleton, const std::string& name )
 	return std::any_of( skeleton.bones.begin(), skeleton.bones.end(), [&name]( const cmf::String& bone ) { return cmf::ToStdString( bone ) == name; } );
 }
 
-void DiagnoseSample( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationSampleSettings& sample, NodeIssues& issues )
+// Adds warnings about an animation that plays the rest pose because it is missing; prefix names the animation
+void DiagnoseAnimation( const cmf::AnimationNetworkBuilder& network, const std::string& assetPath, const std::string& animationName, const std::string& prefix, const char* fallback, NodeIssues& issues )
 {
-	if( sample.assetPath.empty() )
+	if( assetPath.empty() )
 	{
-		issues.warnings.emplace_back( "No animation is set; the node plays the rest pose" );
+		issues.warnings.push_back( prefix + "No animation is set; " + fallback );
 		return;
 	}
-	const auto* data = network.GetAssetData( sample.assetPath );
+	const auto* data = network.GetAssetData( assetPath );
 	if( data == nullptr )
 	{
 		if( !network.HasPendingAssets() )
 		{
-			issues.warnings.push_back( "'" + sample.assetPath + "' failed to load; the node plays the rest pose" );
+			issues.warnings.push_back( prefix + "'" + assetPath + "' failed to load; " + fallback );
 		}
 	}
-	else if( FindAnimation( *data, sample.animationName ) == nullptr )
+	else if( FindAnimation( *data, animationName ) == nullptr )
 	{
-		issues.warnings.push_back( "Animation '" + sample.animationName + "' not found; the node plays the rest pose" );
+		issues.warnings.push_back( prefix + "Animation '" + animationName + "' not found; " + fallback );
+	}
+}
+
+void DiagnoseSample( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationSampleSettings& sample, NodeIssues& issues )
+{
+	DiagnoseAnimation( network, sample.assetPath, sample.animationName, {}, "the node plays the rest pose", issues );
+}
+
+void DiagnoseBlend1D( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationBlend1DSettings& blend, NodeIssues& issues )
+{
+	if( !( blend.minX < blend.maxX ) )
+	{
+		issues.errors.emplace_back( "The minimum x must be less than the maximum x" );
+	}
+	if( !( blend.smoothingSpeed >= 0.f ) )
+	{
+		issues.errors.emplace_back( "The smoothing speed must not be negative" );
+	}
+	if( blend.entries.empty() )
+	{
+		issues.warnings.emplace_back( "No animations are set; the node plays the rest pose" );
+		return;
+	}
+	std::vector<float> positions;
+	for( const auto& entry : blend.entries )
+	{
+		positions.push_back( entry.x );
+		DiagnoseAnimation( network, entry.assetPath, entry.animationName, GetBlend1DEntryTitle( entry ) + ": ", "it plays the rest pose", issues );
+	}
+	std::sort( positions.begin(), positions.end() );
+	if( std::adjacent_find( positions.begin(), positions.end() ) != positions.end() )
+	{
+		issues.errors.emplace_back( "Several animations are at the same x" );
+	}
+	if( blend.extrapolateSpeed && ( positions.front() < blend.minX || positions.back() > blend.maxX ) )
+	{
+		issues.warnings.emplace_back( "Animations outside the x range play at an extrapolated speed" );
 	}
 }
 
@@ -155,7 +194,7 @@ const std::vector<NodeCategory>& GetNodeCategories()
 	static const std::vector<NodeCategory> categories = {
 		{ "Interface", IM_COL32( 90, 90, 110, 255 ), { Type::Output, Type::SubgraphInput } },
 		{ "Poses", IM_COL32( 150, 105, 40, 255 ), { Type::AnimationSample, Type::RestPose } },
-		{ "Blending", IM_COL32( 160, 70, 60, 255 ), { Type::Blend, Type::AdditiveBlend, Type::Switch, Type::RandomSwitch } },
+		{ "Blending", IM_COL32( 160, 70, 60, 255 ), { Type::Blend, Type::Blend1D, Type::AdditiveBlend, Type::Switch, Type::RandomSwitch } },
 		{ "Values", IM_COL32( 60, 120, 70, 255 ), { Type::Parameter, Type::Expression } },
 		{ "Bone Weights", IM_COL32( 60, 90, 150, 255 ), { Type::NamedBoneWeights, Type::BoneWeights } },
 		{ "Structure", IM_COL32( 110, 70, 140, 255 ), { Type::Subgraph, Type::StateMachine, Type::NetworkReference } },
@@ -237,6 +276,8 @@ const char* GetNodeDescription( cmf::AnimationNodeType type )
 		return "Plays one of its states, each a nested graph, and switches between them along transitions. Double-click to open it.";
 	case Type::NetworkReference:
 		return "Plays another network, from an exported .can file. Its inputs feed the parameters of that network.";
+	case Type::Blend1D:
+		return "Blends animations placed along an axis by the value of its x input. Double-click to edit the animations.";
 	}
 	return "";
 }
@@ -291,7 +332,31 @@ std::string GetNodeSummary( const cmf::AnimationGraphBuilder& graph, cmf::Animat
 	{
 		return GetStateMachineSummary( *stateMachine );
 	}
+	if( const auto* blend = std::get_if<cmf::AnimationBlend1DSettings>( &data->settings ) )
+	{
+		const auto count = blend->entries.size();
+		return count == 0 ? std::string( "<no animations>" ) : std::to_string( count ) + ( count == 1 ? " animation" : " animations" );
+	}
 	return {};
+}
+
+std::string GetBlend1DEntryTitle( const cmf::AnimationBlend1DEntry& entry )
+{
+	if( !entry.animationName.empty() )
+	{
+		return entry.animationName;
+	}
+	return entry.assetPath.empty() ? std::string( "<no animation>" ) : GetFileName( entry.assetPath );
+}
+
+ImU32 GetBlend1DEntryColor( size_t index )
+{
+	// Hues spaced by the golden ratio stay distinct for any number of animations
+	constexpr float goldenRatio = 0.618034f;
+	constexpr float saturation = 0.55f;
+	constexpr float value = 0.95f;
+	const float hue = std::fmod( static_cast<float>( index ) * goldenRatio, 1.f );
+	return ImColor::HSV( hue, saturation, value );
 }
 
 std::string GetStateTitle( const cmf::AnimationStateMachineSettings& settings, uint32_t state )
@@ -412,6 +477,10 @@ NodeIssues DiagnoseNode( const cmf::AnimationGraphBuilder& graph, cmf::Animation
 	else if( const auto* stateMachine = std::get_if<cmf::AnimationStateMachineSettings>( &data->settings ) )
 	{
 		DiagnoseStateMachine( graph, node, *stateMachine, issues );
+	}
+	else if( const auto* blend = std::get_if<cmf::AnimationBlend1DSettings>( &data->settings ) )
+	{
+		DiagnoseBlend1D( network, *blend, issues );
 	}
 	return issues;
 }

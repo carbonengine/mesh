@@ -91,6 +91,16 @@ std::vector<AssetUse> GetAssetUses( const can::NetworkData& data, bool root )
 				uses[sample.assetIndex] = AssetUse::Cmf;
 			}
 		}
+		for( const auto& blend : graph.blend1DNodes )
+		{
+			for( const auto& entry : blend.entries )
+			{
+				if( entry.assetIndex != can::NO_INDEX )
+				{
+					uses[entry.assetIndex] = AssetUse::Cmf;
+				}
+			}
+		}
 		for( const auto& reference : graph.networkReferenceNodes )
 		{
 			if( reference.assetIndex != can::NO_INDEX )
@@ -377,17 +387,17 @@ const Skeleton* AnimationNetwork::GetSkeleton() const
 
 const Animation* AnimationNetwork::GetAnimation( const can::AnimationSampleNode& node ) const
 {
-	return m_data ? GetAnimation( 0, node ) : nullptr;
+	return m_data ? GetAnimation( 0, node.assetIndex, node.embeddedAnimation, ToStdStringView( node.animationName ) ) : nullptr;
 }
 
-const Animation* AnimationNetwork::GetAnimation( uint32_t networkIndex, const can::AnimationSampleNode& node ) const
+const Animation* AnimationNetwork::GetAnimation( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName ) const
 {
-	if( node.embeddedAnimation != can::NO_INDEX )
+	if( embeddedAnimation != can::NO_INDEX )
 	{
-		return &m_networks[networkIndex].data->animations[node.embeddedAnimation];
+		return &m_networks[networkIndex].data->animations[embeddedAnimation];
 	}
-	const auto* data = GetAssetData( networkIndex, node.assetIndex );
-	return data ? detail::FindAnimation( *data, ToStdStringView( node.animationName ) ) : nullptr;
+	const auto* data = GetAssetData( networkIndex, assetIndex );
+	return data ? detail::FindAnimation( *data, animationName ) : nullptr;
 }
 
 uint32_t AnimationNetwork::GetReferencedNetwork( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const
@@ -535,7 +545,7 @@ void AnimationNetwork::ValidateNode( uint32_t networkIndex, const can::Graph& gr
 	{
 	case can::NodeType::AnimationSample: {
 		const auto& sample = detail::GetNodeData<can::AnimationSampleNode>( graph, node );
-		ValidateAnimationSample( networkIndex, sample, prefix, warnings );
+		ValidateAnimationReference( networkIndex, sample.assetIndex, sample.embeddedAnimation, ToStdStringView( sample.animationName ), prefix, warnings );
 		if( !sample.syncGroup.empty() )
 		{
 			problems.syncMembers.push_back( { ToStdString( sample.syncGroup ), sample.syncRole, IsInputConnected( graph, nodeIndex, 0 ), prefix } );
@@ -563,6 +573,9 @@ void AnimationNetwork::ValidateNode( uint32_t networkIndex, const can::Graph& gr
 	case can::NodeType::NetworkReference:
 		ValidateNetworkReference( networkIndex, graph, nodeIndex, prefix, stack, problems );
 		break;
+	case can::NodeType::Blend1D:
+		ValidateBlend1D( networkIndex, detail::GetNodeData<can::Blend1DNode>( graph, node ), prefix, problems );
+		break;
 	case can::NodeType::Output:
 	case can::NodeType::SubgraphInput:
 	case can::NodeType::Parameter:
@@ -576,28 +589,44 @@ void AnimationNetwork::ValidateNode( uint32_t networkIndex, const can::Graph& gr
 	}
 }
 
-void AnimationNetwork::ValidateAnimationSample( uint32_t networkIndex, const can::AnimationSampleNode& node, const std::string& prefix, std::vector<std::string>& warnings ) const
+void AnimationNetwork::ValidateAnimationReference( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName, const std::string& prefix, std::vector<std::string>& warnings ) const
 {
 	const auto& network = m_networks[networkIndex];
-	if( node.embeddedAnimation != can::NO_INDEX )
+	if( embeddedAnimation != can::NO_INDEX )
 	{
 		return;
 	}
-	if( node.assetIndex == can::NO_INDEX )
+	if( assetIndex == can::NO_INDEX )
 	{
 		warnings.push_back( prefix + "no animation asset is set" );
 		return;
 	}
-	const auto state = network.assetStates[node.assetIndex];
-	const auto path = ToStdString( network.data->assets[node.assetIndex].path );
+	const auto state = network.assetStates[assetIndex];
+	const auto path = ToStdString( network.data->assets[assetIndex].path );
 	if( state == detail::LoadState::Failed )
 	{
 		warnings.push_back( prefix + "failed to load animation asset '" + path + "'" );
 	}
-	else if( state == detail::LoadState::Loaded && !detail::FindAnimation( *network.assetData[node.assetIndex], ToStdStringView( node.animationName ) ) )
+	else if( state == detail::LoadState::Loaded && !detail::FindAnimation( *network.assetData[assetIndex], animationName ) )
 	{
-		warnings.push_back( prefix + "animation '" + ToStdString( node.animationName ) + "' not found in '" + path + "'" );
+		warnings.push_back( prefix + "animation '" + std::string( animationName ) + "' not found in '" + path + "'" );
 	}
+}
+
+void AnimationNetwork::ValidateBlend1D( uint32_t networkIndex, const can::Blend1DNode& node, const std::string& prefix, Problems& problems ) const
+{
+	detail::Blend1DValues values;
+	values.minX = node.minX;
+	values.maxX = node.maxX;
+	values.smoothingSpeed = node.smoothingSpeed;
+	values.extrapolateSpeed = ( node.flags & can::BLEND_1D_EXTRAPOLATE_SPEED ) != 0;
+	for( uint32_t i = 0; i < node.entries.size(); ++i )
+	{
+		const auto& entry = node.entries[i];
+		values.positions.push_back( entry.x );
+		ValidateAnimationReference( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ), prefix + "animation #" + std::to_string( i ) + ": ", problems.warnings );
+	}
+	detail::ValidateBlend1DSettings( values, prefix, problems.errors, problems.warnings );
 }
 
 void AnimationNetwork::ValidateNetworkReference( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const // NOLINT(misc-no-recursion): see CollectNetworkProblems
@@ -702,6 +731,36 @@ AnimationNodeTypeInfo GetAnimationNodeTypeInfo( AnimationNodeType type )
 	return result;
 }
 
+std::vector<float> GetBlend1DWeights( const std::vector<float>& positions, float x )
+{
+	std::vector<float> weights( positions.size(), 0.f );
+	if( positions.empty() )
+	{
+		return weights;
+	}
+	std::vector<uint32_t> order( positions.size() );
+	std::iota( order.begin(), order.end(), 0u );
+	std::sort( order.begin(), order.end(), [&positions]( uint32_t a, uint32_t b ) { return positions[a] < positions[b]; } );
+	std::vector<float> sorted;
+	sorted.reserve( positions.size() );
+	for( const auto index : order )
+	{
+		sorted.push_back( positions[index] );
+	}
+	const auto segment = detail::FindBlend1DSegment( sorted.data(), static_cast<uint32_t>( sorted.size() ), x );
+	weights[order[segment.lower]] = 1.f - segment.alpha;
+	if( segment.alpha > 0.f )
+	{
+		weights[order[segment.lower + 1]] = segment.alpha;
+	}
+	return weights;
+}
+
+float GetBlend1DSpeedScale( float x, float minX, float maxX )
+{
+	return detail::GetBlend1DSpeedScale( x, minX, maxX );
+}
+
 namespace can
 {
 ValidationResult ValidateFile( const void* data, size_t size )
@@ -724,7 +783,12 @@ const can::NetworkData& NetworkAccess::GetData( const AnimationNetwork& network,
 
 const Animation* NetworkAccess::GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AnimationSampleNode& node )
 {
-	return network.GetAnimation( networkIndex, node );
+	return network.GetAnimation( networkIndex, node.assetIndex, node.embeddedAnimation, ToStdStringView( node.animationName ) );
+}
+
+const Animation* NetworkAccess::GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::Blend1DEntry& entry )
+{
+	return network.GetAnimation( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ) );
 }
 
 uint32_t NetworkAccess::GetPlayedNetwork( const AnimationNetwork& network, uint32_t networkIndex, const can::NetworkReferenceNode& node )

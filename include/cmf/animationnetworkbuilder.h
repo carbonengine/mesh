@@ -198,6 +198,45 @@ struct AnimationNetworkReferenceSettings
 	std::vector<AnimationReferenceInput> inputs;
 };
 
+/** @brief An animation of a Blend1D node and its position on the x axis. */
+struct AnimationBlend1DEntry
+{
+	/** Asset path of the CMF file containing the animation, resolved by the network's asset loader or the embedded
+	* assets; empty plays the rest pose. */
+	std::string assetPath;
+	/** Animation name; empty selects the first animation. */
+	std::string animationName;
+	/** Position of the animation on the x axis. Positions must be unique within a node. */
+	float x = 0.f;
+
+	bool operator==( const AnimationBlend1DEntry& other ) const
+	{
+		return assetPath == other.assetPath && animationName == other.animationName && x == other.x;
+	}
+};
+
+/** @brief Settings of Blend1D nodes. See can::v1::Blend1DNode for how the animations are blended. */
+struct AnimationBlend1DSettings
+{
+	/** Animations, in any order; Save stores them sorted by position. */
+	std::vector<AnimationBlend1DEntry> entries;
+	/** Name of the x input socket; empty means "x". */
+	std::string inputName = "x";
+	/** Lower bound of the x axis. Editors show the axis between the bounds; with extrapolateSpeed, the bounds also
+	* define where the playback speed starts to change. */
+	float minX = 0.f;
+	/** Upper bound of the x axis. Must be greater than minX. */
+	float maxX = 1.f;
+	/** Play all animations in the same phase, with a cycle length blended from their durations by their weights. */
+	bool synchronized = false;
+	/** Change the playback speed when x is outside [minX, maxX], see GetBlend1DSpeedScale. */
+	bool extrapolateSpeed = false;
+	/** How changes of the x input are smoothed. */
+	AnimationBlend1DSmoothing smoothing = AnimationBlend1DSmoothing::None;
+	/** Smoothing speed in x units per second; 0 disables smoothing. */
+	float smoothingSpeed = 1.f;
+};
+
 /** @brief Kind of condition that activates a state machine transition. */
 using AnimationTransitionCondition = can::TransitionCondition;
 
@@ -237,7 +276,7 @@ struct AnimationStateMachineSettings
 /** @brief Type specific node settings. Node types without settings (RestPose, Blend, AdditiveBlend, Subgraph) hold
 * std::monostate; the graph of a Subgraph node is accessed with AnimationGraphBuilder::GetSubgraph and the state graphs
 * of a StateMachine node with AnimationGraphBuilder::GetStateGraph. */
-using AnimationNodeSettings = std::variant<std::monostate, AnimationInterfaceSettings, AnimationParameterSettings, AnimationSampleSettings, AnimationSwitchSettings, AnimationRandomSwitchSettings, AnimationNamedBoneWeightsSettings, AnimationBoneWeightsSettings, AnimationExpressionSettings, AnimationStateMachineSettings, AnimationNetworkReferenceSettings>;
+using AnimationNodeSettings = std::variant<std::monostate, AnimationInterfaceSettings, AnimationParameterSettings, AnimationSampleSettings, AnimationSwitchSettings, AnimationRandomSwitchSettings, AnimationNamedBoneWeightsSettings, AnimationBoneWeightsSettings, AnimationExpressionSettings, AnimationStateMachineSettings, AnimationNetworkReferenceSettings, AnimationBlend1DSettings>;
 
 /** @brief An animation network node. */
 struct AnimationNode
@@ -399,6 +438,13 @@ public:
 	/** @brief Returns true if the referenced network of a NetworkReference node is loaded and the inputs of the node
 	* don't match its parameters (see RefreshReferenceInputs). */
 	[[nodiscard]] CARBON_MESH_EXPORT bool AreReferenceInputsOutOfDate( AnimationNodeId node ) const;
+
+	/** @brief Sets all settings of a Blend1D node. Fails if the smoothing mode is not an enumerator.
+	*
+	* Settings that can't be evaluated, such as an empty x range or animations at the same position, are accepted so
+	* that editors can pass through them while the user edits; GetErrors reports them.
+	*/
+	CARBON_MESH_EXPORT ValidationResult SetBlend1D( AnimationNodeId node, AnimationBlend1DSettings settings );
 
 	/** @brief Sets the number of pose inputs of a Switch or RandomSwitch node. Edges to removed inputs are removed. */
 	CARBON_MESH_EXPORT ValidationResult SetPoseInputCount( AnimationNodeId node, uint32_t count );
@@ -754,7 +800,8 @@ private:
 	void ValidateNode( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
 	void ValidateStateMachine( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationStateMachineSettings& settings, const std::string& prefix, std::vector<std::string>& errors ) const;
 	[[nodiscard]] ValidationResult ParseTransitionExpression( const std::string& expression ) const;
-	void ValidateAnimationSample( const AnimationSampleSettings& settings, const std::string& prefix, std::vector<std::string>& warnings ) const;
+	void ValidateAnimationAsset( const std::string& assetPath, const std::string& animationName, const std::string& prefix, std::vector<std::string>& warnings ) const;
+	void ValidateBlend1D( const AnimationBlend1DSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
 	/** Adds the sync group members of a node: an AnimationSample node with a sync group, or the members in the loaded
 	* network played by a NetworkReference node. */
 	void CollectSyncGroupMembers( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<detail::SyncGroupMember>& members ) const;

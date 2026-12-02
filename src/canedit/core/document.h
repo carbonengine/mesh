@@ -81,7 +81,7 @@ struct GraphPathStep
 
 /** Path from the root graph to what the editor shows, outermost first. Each step enters the graph of a Subgraph node
 * or a state of a StateMachine node. A final step with NO_STATE on a StateMachine node shows its states and
-* transitions instead of a graph. */
+* transitions instead of a graph, and on a Blend1D node its animations. */
 using GraphPath = std::vector<GraphPathStep>;
 
 /** Location of a GraphPathStep that stays valid when the document is read again (see NodeLocation). */
@@ -126,6 +126,8 @@ public:
 	[[nodiscard]] const cmf::AnimationGraphBuilder* FindGraph( const GraphPath& path ) const;
 	/** Returns the StateMachine node whose view a valid path ends in, or an unset handle. */
 	[[nodiscard]] cmf::AnimationNodeId FindStateMachine( const GraphPath& path ) const;
+	/** Returns the Blend1D node whose view a valid path ends in, or an unset handle. */
+	[[nodiscard]] cmf::AnimationNodeId FindBlend1D( const GraphPath& path ) const;
 
 	/** Returns the position of a node, if it has one. */
 	[[nodiscard]] std::optional<Vec2> GetNodePosition( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;

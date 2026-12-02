@@ -214,6 +214,8 @@ AnimationNodeSettings CreateSettings( AnimationNodeType type )
 		return AnimationStateMachineSettings{};
 	case AnimationNodeType::NetworkReference:
 		return AnimationNetworkReferenceSettings{};
+	case AnimationNodeType::Blend1D:
+		return AnimationBlend1DSettings{};
 	case AnimationNodeType::RestPose:
 	case AnimationNodeType::Blend:
 	case AnimationNodeType::AdditiveBlend:
@@ -223,11 +225,28 @@ AnimationNodeSettings CreateSettings( AnimationNodeType type )
 	return std::monostate{};
 }
 
-// Returns the asset path of an AnimationSample node, or nullptr for other nodes
-const std::string* GetSampleAssetPath( const AnimationNode& node )
+// Calls visitor with each animation asset path of a node: the asset of an AnimationSample node or the assets of the
+// animations of a Blend1D node, once per reference. Empty paths are skipped.
+template <typename Visitor>
+void ForEachAnimationAsset( const AnimationNode& node, const Visitor& visitor )
 {
-	const auto* settings = std::get_if<AnimationSampleSettings>( &node.settings );
-	return settings && !settings->assetPath.empty() ? &settings->assetPath : nullptr;
+	if( const auto* sample = std::get_if<AnimationSampleSettings>( &node.settings ) )
+	{
+		if( !sample->assetPath.empty() )
+		{
+			visitor( sample->assetPath );
+		}
+	}
+	else if( const auto* blend = std::get_if<AnimationBlend1DSettings>( &node.settings ) )
+	{
+		for( const auto& entry : blend->entries )
+		{
+			if( !entry.assetPath.empty() )
+			{
+				visitor( entry.assetPath );
+			}
+		}
+	}
 }
 
 // Returns the network path of a NetworkReference node, or nullptr for other nodes
@@ -484,10 +503,7 @@ bool AnimationGraphBuilder::RemoveNode( AnimationNodeId node )
 
 	RemoveEdgesIf( [node]( const AnimationEdge& edge ) { return edge.from.node == node || edge.to.node == node; } );
 
-	if( const auto* assetPath = GetSampleAssetPath( slot->node ) )
-	{
-		m_network->ReleaseAsset( *assetPath );
-	}
+	ForEachAnimationAsset( slot->node, [this]( const std::string& assetPath ) { m_network->ReleaseAsset( assetPath ); } );
 	if( const auto* networkPath = GetNetworkPath( slot->node ) )
 	{
 		m_network->ReleaseNetwork( *networkPath );
@@ -655,6 +671,11 @@ std::string AnimationGraphBuilder::GetInputName( AnimationSocketRef input ) cons
 	case detail::SocketLayout::NetworkReference:
 		return std::get<AnimationNetworkReferenceSettings>( node.settings ).inputs[input.socket].name;
 	case detail::SocketLayout::Fixed:
+		if( const auto* blend = std::get_if<AnimationBlend1DSettings>( &node.settings ); blend && input.socket == detail::BLEND_1D_X_INPUT )
+		{
+			return blend->inputName.empty() ? detail::BLEND_1D_DEFAULT_INPUT_NAME : blend->inputName;
+		}
+		return detail::GetInputName( GetShape( node ), input.socket );
 	case detail::SocketLayout::Switch:
 		return detail::GetInputName( GetShape( node ), input.socket );
 	}
@@ -1002,6 +1023,26 @@ bool AnimationGraphBuilder::AreReferenceInputsOutOfDate( AnimationNodeId node ) 
 		}
 	}
 	return false;
+}
+
+ValidationResult AnimationGraphBuilder::SetBlend1D( AnimationNodeId node, AnimationBlend1DSettings settings )
+{
+	ValidationResult result;
+	auto* slot = FindSlot( node, AnimationNodeType::Blend1D, result );
+	if( !slot )
+	{
+		return result;
+	}
+	if( !can::IsDefinedBlend1DSmoothing( settings.smoothing ) )
+	{
+		return Error( "Invalid smoothing mode" );
+	}
+	// Acquire first so that assets shared with the old entries aren't released and requested again
+	ForEachAnimationAsset( AnimationNode{ AnimationNodeType::Blend1D, {}, {}, settings }, [this]( const std::string& assetPath ) { m_network->AcquireAsset( assetPath ); } );
+	ForEachAnimationAsset( slot->node, [this]( const std::string& assetPath ) { m_network->ReleaseAsset( assetPath ); } );
+	slot->node.settings = std::move( settings );
+	MarkModified();
+	return Ok();
 }
 
 ValidationResult AnimationGraphBuilder::SetPoseInputCount( AnimationNodeId node, uint32_t count )
@@ -1425,10 +1466,7 @@ void AnimationGraphBuilder::ReleaseAssets()
 		for( const auto id : graph.GetNodes() )
 		{
 			const auto& node = *graph.GetNode( id );
-			if( const auto* assetPath = GetSampleAssetPath( node ) )
-			{
-				m_network->ReleaseAsset( *assetPath );
-			}
+			ForEachAnimationAsset( node, [this]( const std::string& assetPath ) { m_network->ReleaseAsset( assetPath ); } );
 			if( const auto* networkPath = GetNetworkPath( node ) )
 			{
 				m_network->ReleaseNetwork( *networkPath );
@@ -2184,7 +2222,11 @@ void AnimationNetworkBuilder::ValidateNode( const AnimationGraphBuilder& graph, 
 	const auto* skeleton = GetSkeleton();
 	if( const auto* sample = std::get_if<AnimationSampleSettings>( &node.settings ) )
 	{
-		ValidateAnimationSample( *sample, prefix, warnings );
+		ValidateAnimationAsset( sample->assetPath, sample->animationName, prefix, warnings );
+	}
+	else if( const auto* blend = std::get_if<AnimationBlend1DSettings>( &node.settings ) )
+	{
+		ValidateBlend1D( *blend, prefix, errors, warnings );
 	}
 	else if( const auto* mask = std::get_if<AnimationNamedBoneWeightsSettings>( &node.settings ) )
 	{
@@ -2326,22 +2368,38 @@ ValidationResult AnimationNetworkBuilder::ParseTransitionExpression( const std::
 	return ParseExpression( expression, names );
 }
 
-void AnimationNetworkBuilder::ValidateAnimationSample( const AnimationSampleSettings& settings, const std::string& prefix, std::vector<std::string>& warnings ) const
+void AnimationNetworkBuilder::ValidateAnimationAsset( const std::string& assetPath, const std::string& animationName, const std::string& prefix, std::vector<std::string>& warnings ) const
 {
-	if( settings.assetPath.empty() )
+	if( assetPath.empty() )
 	{
 		warnings.push_back( prefix + "no animation asset is set" );
 		return;
 	}
-	const auto& entry = m_assets.find( settings.assetPath )->second;
+	const auto& entry = m_assets.find( assetPath )->second;
 	if( entry.state == AssetState::Failed || ( entry.state == AssetState::Loaded && entry.data == nullptr ) )
 	{
-		warnings.push_back( prefix + "failed to load animation asset '" + settings.assetPath + "'" );
+		warnings.push_back( prefix + "failed to load animation asset '" + assetPath + "'" );
 	}
-	else if( entry.state == AssetState::Loaded && !detail::FindAnimation( *entry.data, settings.animationName ) )
+	else if( entry.state == AssetState::Loaded && !detail::FindAnimation( *entry.data, animationName ) )
 	{
-		warnings.push_back( prefix + "animation '" + settings.animationName + "' not found in '" + settings.assetPath + "'" );
+		warnings.push_back( prefix + "animation '" + animationName + "' not found in '" + assetPath + "'" );
 	}
+}
+
+void AnimationNetworkBuilder::ValidateBlend1D( const AnimationBlend1DSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
+{
+	detail::Blend1DValues values;
+	values.minX = settings.minX;
+	values.maxX = settings.maxX;
+	values.smoothingSpeed = settings.smoothingSpeed;
+	values.extrapolateSpeed = settings.extrapolateSpeed;
+	for( size_t i = 0; i < settings.entries.size(); ++i )
+	{
+		const auto& entry = settings.entries[i];
+		values.positions.push_back( entry.x );
+		ValidateAnimationAsset( entry.assetPath, entry.animationName, prefix + "animation #" + std::to_string( i ) + ": ", warnings );
+	}
+	detail::ValidateBlend1DSettings( values, prefix, errors, warnings );
 }
 
 bool AnimationNetworkBuilder::IsParameterReferenced( uint32_t index ) const
@@ -2713,6 +2771,39 @@ private:
 			data.embeddedAnimation = GetEmbeddedAnimationIndex( embedded->first, embedded->second, settings.animationName );
 		}
 		return AddNodeData( graph.animationSampleNodes, data );
+	}
+
+	uint32_t WriteSettings( const AnimationBlend1DSettings& settings, can::Graph& graph )
+	{
+		can::Blend1DNode data;
+		data.minX = settings.minX;
+		data.maxX = settings.maxX;
+		data.smoothing = settings.smoothing;
+		data.smoothingSpeed = settings.smoothingSpeed;
+		data.flags = ( settings.synchronized ? can::BLEND_1D_SYNCHRONIZED : 0 ) | ( settings.extrapolateSpeed ? can::BLEND_1D_EXTRAPOLATE_SPEED : 0 );
+		data.inputName = m_allocator.AllocateString( settings.inputName );
+		auto entries = settings.entries;
+		std::stable_sort( entries.begin(), entries.end(), []( const AnimationBlend1DEntry& a, const AnimationBlend1DEntry& b ) { return a.x < b.x; } );
+		data.entries = m_allocator.AllocateSpan<can::Blend1DEntry>( entries.size() );
+		for( size_t i = 0; i < entries.size(); ++i )
+		{
+			const auto& entry = entries[i];
+			// The allocated memory is zeroed, which is not the default of the indices
+			auto& target = data.entries[i];
+			target = {};
+			target.x = entry.x;
+			target.animationName = m_allocator.AllocateString( entry.animationName );
+			const auto embedded = m_builder->m_embeddedAssets.find( entry.assetPath );
+			if( embedded == m_builder->m_embeddedAssets.end() )
+			{
+				target.assetIndex = GetAssetIndex( entry.assetPath );
+			}
+			else
+			{
+				target.embeddedAnimation = GetEmbeddedAnimationIndex( embedded->first, embedded->second, entry.animationName );
+			}
+		}
+		return AddNodeData( graph.blend1DNodes, data );
 	}
 
 	uint32_t WriteSettings( const AnimationSwitchSettings& settings, can::Graph& graph )

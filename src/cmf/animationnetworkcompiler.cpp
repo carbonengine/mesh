@@ -132,6 +132,9 @@ private:
 	std::vector<CcpParser::Program> m_programs;
 	std::vector<FloatOp> m_floatOps;
 	std::vector<StateMachineInfo> m_stateMachines;
+	std::vector<Blend1DInfo> m_blend1Ds;
+	std::vector<Blend1DEntryInfo> m_blend1DEntries;
+	std::vector<float> m_blend1DPositions;
 	std::vector<StateInfo> m_states;
 	std::vector<TransitionInfo> m_transitions;
 	/** Expression text of each Expression transition in m_transitions, with the index of its state machine. */
@@ -405,6 +408,8 @@ private:
 			return &Compiler::AddRandomSwitchOp;
 		case can::NodeType::StateMachine:
 			return &Compiler::AddStateMachineOp;
+		case can::NodeType::Blend1D:
+			return &Compiler::AddBlend1DOp;
 		case can::NodeType::Output:
 		case can::NodeType::SubgraphInput:
 		case can::NodeType::Subgraph:
@@ -534,6 +539,76 @@ private:
 		const auto opIndex = PushPoseOp( op );
 		m_samples[op.data].poseOp = opIndex;
 		return opIndex;
+	}
+
+	// Adds a Sample operation for each animation of the node, followed by the Blend1D operation blending them
+	uint32_t AddBlend1DOp( const NodeRef& ref )
+	{
+		const auto& data = GetNodeData<can::Blend1DNode>( GetGraph( ref ), GetNode( ref ) );
+		if( data.entries.empty() )
+		{
+			return AddRestPoseOp( ref );
+		}
+		Blend1DInfo info;
+		// Blend1D nodes of referenced networks can't be identified by the graph and node index of the root network
+		info.graph = ref.scope == 0 ? ref.graph : can::NO_INDEX;
+		info.node = ref.scope == 0 ? ref.node : can::NO_INDEX;
+		info.xSlot = GetFloatSlot( ref, BLEND_1D_X_INPUT );
+		info.loopSlot = GetFloatSlot( ref, BLEND_1D_LOOP_INPUT );
+		info.speedSlot = GetFloatSlot( ref, BLEND_1D_SPEED_INPUT );
+		info.minX = data.minX;
+		info.maxX = data.maxX;
+		info.smoothing = data.smoothing;
+		info.smoothingSpeed = data.smoothingSpeed;
+		info.synchronized = ( data.flags & can::BLEND_1D_SYNCHRONIZED ) != 0;
+		info.extrapolateSpeed = ( data.flags & can::BLEND_1D_EXTRAPOLATE_SPEED ) != 0;
+		const auto index = static_cast<uint32_t>( m_blend1Ds.size() );
+
+		// Files written by the builder are sorted already; positions are unique in networks without errors
+		std::vector<uint32_t> order( data.entries.size() );
+		std::iota( order.begin(), order.end(), 0u );
+		std::stable_sort( order.begin(), order.end(), [&data]( uint32_t a, uint32_t b ) { return data.entries[a].x < data.entries[b].x; } );
+		info.firstEntry = static_cast<uint32_t>( m_blend1DEntries.size() );
+		info.entryCount = static_cast<uint32_t>( order.size() );
+		std::vector<uint32_t> inputs;
+		for( const auto e : order )
+		{
+			const auto& entry = data.entries[e];
+			Blend1DEntryInfo entryInfo;
+			const auto* animation = NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry );
+			if( animation == nullptr )
+			{
+				// Animations that are not set, failed to load or are missing play the rest pose
+				inputs.push_back( AddRestPoseOp( ref ) );
+			}
+			else
+			{
+				SampleInfo sample;
+				sample.loopSlot = info.loopSlot;
+				sample.speedSlot = info.speedSlot;
+				// The time slot is never read, because the sample uses its playhead
+				sample.timeSlot = info.speedSlot;
+				sample.blend1D = index;
+				entryInfo.sample = AddSample( *animation, sample );
+				entryInfo.duration = animation->duration;
+				PoseOp op;
+				op.type = PoseOpType::Sample;
+				op.data = entryInfo.sample;
+				inputs.push_back( PushPoseOp( op ) );
+				m_samples[op.data].poseOp = inputs.back();
+			}
+			m_blend1DEntries.push_back( entryInfo );
+			m_blend1DPositions.push_back( entry.x );
+		}
+		m_blend1Ds.push_back( info );
+
+		PoseOp op;
+		op.type = PoseOpType::Blend1D;
+		op.data = index;
+		op.firstInput = static_cast<uint32_t>( m_switchInputs.size() );
+		op.inputCount = static_cast<uint32_t>( inputs.size() );
+		m_switchInputs.insert( m_switchInputs.end(), inputs.begin(), inputs.end() );
+		return PushPoseOp( op );
 	}
 
 	uint32_t AddRestPoseOp( const NodeRef& /*ref*/ )
@@ -701,6 +776,7 @@ private:
 		const auto& stateGraph = m_scopes[scope].data->graphs[graphIndex];
 		StateInfo state;
 		state.firstSample = static_cast<uint32_t>( m_samples.size() );
+		state.firstBlend1D = static_cast<uint32_t>( m_blend1Ds.size() );
 		const auto output = ResolveInput( { scope, graphIndex, stateGraph.interfaceOutputs[0] }, 0 );
 		if( Result( output.node ) == can::NO_INDEX )
 		{
@@ -708,16 +784,26 @@ private:
 		}
 		state.poseOp = Result( output.node );
 		state.sampleCount = static_cast<uint32_t>( m_samples.size() ) - state.firstSample;
+		state.blend1DCount = static_cast<uint32_t>( m_blend1Ds.size() ) - state.firstBlend1D;
 
 		// The state finishes with its animation if its output comes directly from a non-looping sample that uses its
-		// playhead
+		// playhead, or from a non-looping Blend1D node
 		const auto& op = m_poseOps[state.poseOp];
-		if( GetNode( output.node ).type == can::NodeType::AnimationSample && op.type == PoseOpType::Sample )
+		const auto outputType = GetNode( output.node ).type;
+		if( outputType == can::NodeType::AnimationSample && op.type == PoseOpType::Sample )
 		{
 			const auto loop = ResolveInput( output.node, SAMPLE_LOOP_INPUT );
 			if( loop.kind == Source::Kind::Constant && loop.constant == 0.f && !m_samples[op.data].timeConnected )
 			{
 				state.finishSample = op.data;
+			}
+		}
+		else if( outputType == can::NodeType::Blend1D && op.type == PoseOpType::Blend1D )
+		{
+			const auto loop = ResolveInput( output.node, BLEND_1D_LOOP_INPUT );
+			if( loop.kind == Source::Kind::Constant && loop.constant == 0.f )
+			{
+				state.finishBlend1D = op.data;
 			}
 		}
 		return state;
@@ -764,7 +850,6 @@ private:
 		const auto& animation = *GetAnimation( ref.scope, data );
 
 		SampleInfo sample;
-		sample.duration = animation.duration;
 		const auto time = ResolveInput( ref, SAMPLE_TIME_INPUT );
 		sample.timeConnected = time.kind == Source::Kind::Node || time.parameter;
 		sample.timeSlot = GetFloatSlot( ref, SAMPLE_TIME_INPUT );
@@ -772,7 +857,7 @@ private:
 		sample.speedSlot = GetFloatSlot( ref, SAMPLE_SPEED_INPUT );
 		sample.syncRole = data.syncRole;
 		// Samples without a duration have no phase to share
-		if( !data.syncGroup.empty() && sample.duration > 0.f )
+		if( !data.syncGroup.empty() && animation.duration > 0.f )
 		{
 			sample.syncGroup = m_syncGroups.emplace( ToStdString( data.syncGroup ), static_cast<uint32_t>( m_syncGroups.size() ) ).first->second;
 		}
@@ -781,6 +866,14 @@ private:
 			sample.graph = ref.graph;
 			sample.node = ref.node;
 		}
+		return AddSample( animation, sample );
+	}
+
+	// Binds the curves of an animation to the skeleton bones and adds the sample; the slots and sync settings of the
+	// sample are set by the caller
+	uint32_t AddSample( const Animation& animation, SampleInfo sample )
+	{
+		sample.duration = animation.duration;
 		sample.firstVectorCurve = static_cast<uint32_t>( m_vectorCurves.size() );
 		sample.firstQuaternionCurve = static_cast<uint32_t>( m_quaternionCurves.size() );
 		for( const auto& channel : animation.channels )
@@ -911,6 +1004,9 @@ private:
 		const auto stateMachines = layout.Add<StateMachineInfo>( m_stateMachines.size() );
 		const auto states = layout.Add<StateInfo>( m_states.size() );
 		const auto transitions = layout.Add<TransitionInfo>( m_transitions.size() );
+		const auto blend1Ds = layout.Add<Blend1DInfo>( m_blend1Ds.size() );
+		const auto blend1DEntries = layout.Add<Blend1DEntryInfo>( m_blend1DEntries.size() );
+		const auto blend1DPositions = layout.Add<float>( m_blend1DPositions.size() );
 		compiled.block.reset( new std::byte[layout.GetSize()] ); // NOLINT(cppcoreguidelines-owning-memory): raw memory block owned by the unique_ptr
 
 		compiled.constants = Copy( compiled, constants, m_constants );
@@ -935,6 +1031,10 @@ private:
 		compiled.stateMachineCount = static_cast<uint32_t>( m_stateMachines.size() );
 		compiled.states = Copy( compiled, states, m_states );
 		compiled.transitions = Copy( compiled, transitions, m_transitions );
+		compiled.blend1Ds = Copy( compiled, blend1Ds, m_blend1Ds );
+		compiled.blend1DCount = static_cast<uint32_t>( m_blend1Ds.size() );
+		compiled.blend1DEntries = Copy( compiled, blend1DEntries, m_blend1DEntries );
+		compiled.blend1DPositions = Copy( compiled, blend1DPositions, m_blend1DPositions );
 		compiled.instanceLayout = ComputeInstanceLayout( compiled );
 		return result;
 	}
@@ -973,6 +1073,12 @@ private:
 			resolve( sample.timeSlot );
 			resolve( sample.loopSlot );
 			resolve( sample.speedSlot );
+		}
+		for( auto& blend : m_blend1Ds )
+		{
+			resolve( blend.xSlot );
+			resolve( blend.loopSlot );
+			resolve( blend.speedSlot );
 		}
 		for( auto& inputs : m_expressionInputs )
 		{
@@ -1062,6 +1168,7 @@ InstanceLayout ComputeInstanceLayout( const CompiledNetwork& compiled )
 	result.randomStates = layout.Add<RandomSwitchState>( compiled.randomSwitchCount );
 	result.stateMachineStates = layout.Add<StateMachineState>( compiled.stateMachineCount );
 	result.stateMachineLayers = layout.Add<StateMachineLayer>( static_cast<size_t>( compiled.stateMachineCount ) * MAX_STATE_MACHINE_LAYERS );
+	result.blend1DStates = layout.Add<Blend1DState>( compiled.blend1DCount );
 	result.opOutputs = layout.Add<const Transform*>( compiled.poseOpCount );
 	result.opFlags = layout.Add<uint8_t>( compiled.poseOpCount );
 	result.opSelections = layout.Add<uint32_t>( compiled.poseOpCount );

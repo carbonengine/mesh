@@ -138,9 +138,9 @@ cmf::AnimationGraphBuilder* Document::FindGraph( const GraphPath& path )
 		{
 			graph = graph->GetStateGraph( step.node, step.state );
 		}
-		else if( graph->GetSettings<cmf::AnimationStateMachineSettings>( step.node ) != nullptr )
+		else if( graph->GetSettings<cmf::AnimationStateMachineSettings>( step.node ) != nullptr || graph->GetSettings<cmf::AnimationBlend1DSettings>( step.node ) != nullptr )
 		{
-			// A state machine view shows the states of the node; it can only be the last step
+			// State machine and Blend1D views show the node in its graph; they can only be the last step
 			if( i + 1 != path.size() )
 			{
 				return nullptr;
@@ -166,6 +166,20 @@ cmf::AnimationNodeId Document::FindStateMachine( const GraphPath& path ) const
 	}
 	const auto* graph = FindGraph( path );
 	if( graph == nullptr || graph->GetSettings<cmf::AnimationStateMachineSettings>( path.back().node ) == nullptr )
+	{
+		return {};
+	}
+	return path.back().node;
+}
+
+cmf::AnimationNodeId Document::FindBlend1D( const GraphPath& path ) const
+{
+	if( path.empty() || path.back().state != NO_STATE )
+	{
+		return {};
+	}
+	const auto* graph = FindGraph( path );
+	if( graph == nullptr || graph->GetSettings<cmf::AnimationBlend1DSettings>( path.back().node ) == nullptr )
 	{
 		return {};
 	}
@@ -797,8 +811,8 @@ GraphPath Document::FindPath( const std::vector<PathLocation>& locations )
 			break;
 		}
 		path.push_back( { id, location.state } );
-		// Only Subgraph and StateMachine nodes can be entered
-		if( FindGraph( path ) == nullptr || ( location.state == NO_STATE && graph->GetSubgraph( id ) == nullptr && !FindStateMachine( path ).IsSet() ) )
+		// Only Subgraph, StateMachine and Blend1D nodes can be entered
+		if( FindGraph( path ) == nullptr || ( location.state == NO_STATE && graph->GetSubgraph( id ) == nullptr && !FindStateMachine( path ).IsSet() && !FindBlend1D( path ).IsSet() ) )
 		{
 			path.pop_back();
 			break;

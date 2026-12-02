@@ -53,6 +53,37 @@ constexpr float INTEGER_DRAG_SPEED = 0.1f;
 /** Largest magnitude of integer fields: 2^24, up to which floats hold every whole number exactly. */
 constexpr int MAX_INTEGER = 1 << 24;
 
+/** Drag speed of Blend1D positions, relative to the x range of the node. */
+constexpr float POSITION_DRAG_SPEED = 0.005f;
+/** Width of the position column of the Blend1D animation table, relative to the font size. */
+constexpr float POSITION_COLUMN_WIDTH = 6.f;
+/** Width of the file column of the Blend1D animation table relative to the animation column. */
+constexpr float FILE_COLUMN_WEIGHT = 2.f;
+constexpr ImVec4 SELECTED_ROW = { 0.3f, 0.4f, 0.6f, 0.35f };
+constexpr std::array<cmf::AnimationBlend1DSmoothing, 3> SMOOTHING_MODES = { cmf::AnimationBlend1DSmoothing::None, cmf::AnimationBlend1DSmoothing::Linear, cmf::AnimationBlend1DSmoothing::EaseInOut };
+
+const char* GetSmoothingLabel( cmf::AnimationBlend1DSmoothing smoothing )
+{
+	// Every smoothing mode needs a case; there is deliberately no default case
+	switch( smoothing )
+	{
+	case cmf::AnimationBlend1DSmoothing::None:
+		return "None";
+	case cmf::AnimationBlend1DSmoothing::Linear:
+		return "Linear";
+	case cmf::AnimationBlend1DSmoothing::EaseInOut:
+		return "Ease in/out";
+	}
+	return "None";
+}
+
+/** Returns the drag speed of Blend1D positions, so that dragging across a field covers a useful part of the range. */
+float GetPositionDragSpeed( const cmf::AnimationBlend1DSettings& settings )
+{
+	const float range = settings.maxX - settings.minX;
+	return std::isfinite( range ) && range > 0.f ? range * POSITION_DRAG_SPEED : DRAG_SPEED;
+}
+
 /** Shows a hint in the hint color, wrapped at the edge of the window. */
 void HintText( const char* text )
 {
@@ -299,6 +330,146 @@ void PalettePanel::Draw( AppContext& context, GraphCanvas& canvas )
 	ImGui::EndDisabled();
 }
 
+// Blend1D animations
+
+void Blend1DEntriesPanel::Draw( AppContext& context )
+{
+	auto& session = *context.session;
+	const auto node = session.GetBlend1D();
+	if( !node.IsSet() )
+	{
+		return;
+	}
+	auto& graph = session.GetGraph();
+	auto edited = *graph.GetSettings<cmf::AnimationBlend1DSettings>( node );
+
+	ImGui::BeginDisabled( !session.CanEdit() );
+	if( ImGui::Button( "Add Animations..." ) )
+	{
+		std::vector<std::string> references;
+		for( const auto& path : dialogs::OpenCmfFiles( "Add Animations" ) )
+		{
+			references.push_back( context.resolver->MakeReference( std::filesystem::u8path( path ) ) );
+		}
+		session.AddBlend1DEntries( references );
+	}
+	ImGui::SameLine();
+	HintText( "Each animation has full weight at its x and blends linearly with its neighbors." );
+
+	constexpr auto tableFlags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp;
+	if( !ImGui::BeginTable( "blend1DAnimations", 5, tableFlags ) ) // NOLINT(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the columns set up below
+	{
+		ImGui::EndDisabled();
+		return;
+	}
+	const float fontSize = ImGui::GetFontSize();
+	ImGui::TableSetupScrollFreeze( 0, 1 );
+	ImGui::TableSetupColumn( "##color", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight() );
+	ImGui::TableSetupColumn( "File", ImGuiTableColumnFlags_WidthStretch, FILE_COLUMN_WEIGHT );
+	ImGui::TableSetupColumn( "Animation", ImGuiTableColumnFlags_WidthStretch, 1.f );
+	ImGui::TableSetupColumn( "x", ImGuiTableColumnFlags_WidthFixed, fontSize * POSITION_COLUMN_WIDTH );
+	ImGui::TableSetupColumn( "##remove", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize( "Remove" ).x + ImGui::GetStyle().FramePadding.x * TWO_SIDES );
+	ImGui::TableHeadersRow();
+	std::optional<uint32_t> removed;
+	for( uint32_t i = 0; i < edited.entries.size(); ++i )
+	{
+		if( DrawRow( context, graph, node, edited, i ) )
+		{
+			removed = i;
+		}
+	}
+	ImGui::EndTable();
+	if( removed )
+	{
+		session.RemoveBlend1DEntry( *removed );
+	}
+	ImGui::EndDisabled();
+}
+
+bool Blend1DEntriesPanel::DrawRow( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, cmf::AnimationBlend1DSettings& edited, uint32_t i )
+{
+	auto& session = *context.session;
+	const auto apply = [&context, &graph, node, &edited]() { ReportResult( context, graph.SetBlend1D( node, edited ) ); };
+	const float positionSpeed = GetPositionDragSpeed( edited );
+	auto& entry = edited.entries[i];
+	ImGui::PushID( static_cast<int>( i ) );
+	ImGui::TableNextRow();
+	const auto selected = session.GetSelectedBlend1DEntry();
+	if( selected && *selected == i )
+	{
+		ImGui::TableSetBgColor( ImGuiTableBgTarget_RowBg1, ImGui::ColorConvertFloat4ToU32( SELECTED_ROW ) );
+	}
+	const auto select = [&session, i]() {
+		if( ImGui::IsItemActivated() )
+		{
+			session.SelectBlend1DEntry( i );
+		}
+	};
+
+	ImGui::TableNextColumn();
+	const auto color = ImGui::ColorConvertU32ToFloat4( GetBlend1DEntryColor( i ) );
+	if( ImGui::ColorButton( "##color", color, ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop ) )
+	{
+		session.SelectBlend1DEntry( i );
+	}
+
+	ImGui::TableNextColumn();
+	std::string reference;
+	ImGui::SetNextItemWidth( -ImGui::CalcTextSize( "..." ).x - ImGui::GetStyle().FramePadding.x * TWO_SIDES - ImGui::GetStyle().ItemSpacing.x );
+	if( CommitText( m_text, "file" + std::to_string( i ), "##file", entry.assetPath, reference ) )
+	{
+		const ScopedEdit edit( session );
+		entry.assetPath = reference;
+		apply();
+	}
+	select();
+	ImGui::SameLine();
+	if( ImGui::Button( "..." ) )
+	{
+		session.SelectBlend1DEntry( i );
+		if( const auto browsed = BrowseReference( context, "Select Animation File" ) )
+		{
+			const ScopedEdit edit( session );
+			entry.assetPath = *browsed;
+			entry.animationName.clear();
+			apply();
+		}
+	}
+
+	ImGui::TableNextColumn();
+	std::vector<std::string> animations;
+	if( const auto* data = context.document->GetNetwork().GetAssetData( entry.assetPath ) )
+	{
+		for( const auto& animation : data->animations )
+		{
+			animations.push_back( cmf::ToStdString( animation.name ) );
+		}
+	}
+	std::string animation;
+	ImGui::SetNextItemWidth( -1.f );
+	if( NameCombo( "##animation", entry.animationName, animations, "(first animation)", animation ) )
+	{
+		const ScopedEdit edit( session );
+		entry.animationName = animation;
+		apply();
+	}
+	select();
+
+	ImGui::TableNextColumn();
+	ImGui::SetNextItemWidth( -1.f );
+	if( ImGui::DragFloat( "##x", &entry.x, positionSpeed ) )
+	{
+		apply();
+	}
+	TrackEdit( session );
+	select();
+
+	ImGui::TableNextColumn();
+	const bool remove = ImGui::Button( "Remove" );
+	ImGui::PopID();
+	return remove;
+}
+
 // Properties
 
 void PropertiesPanel::Draw( AppContext& context )
@@ -309,6 +480,13 @@ void PropertiesPanel::Draw( AppContext& context )
 	if( stateMachine.IsSet() )
 	{
 		DrawStateMachineView( context, graph, stateMachine );
+		return;
+	}
+	const auto blend = session.GetBlend1D();
+	if( blend.IsSet() )
+	{
+		DrawNode( context, graph, blend );
+		HintText( "Drag the markers below the graph to move the animations. Edit the files and animations in the table." );
 		return;
 	}
 	const auto& selection = session.GetSelection();
@@ -454,7 +632,16 @@ void PropertiesPanel::DrawNode( AppContext& context, cmf::AnimationGraphBuilder&
 		ReportResult( context, graph.SetNodeName( node, name ) );
 	}
 	ImGui::EndDisabled();
-	if( session.CanEnter( node ) && ImGui::Button( graph.GetSubgraph( node ) != nullptr ? "Open Subgraph" : "Open State Machine" ) )
+	const char* openLabel = "Open State Machine";
+	if( graph.GetSubgraph( node ) != nullptr )
+	{
+		openLabel = "Open Subgraph";
+	}
+	else if( data->type == cmf::AnimationNodeType::Blend1D )
+	{
+		openLabel = "Edit Animations";
+	}
+	if( session.CanEnter( node ) && ImGui::Button( openLabel ) )
 	{
 		session.EnterSubgraph( node );
 		return;
@@ -534,6 +721,80 @@ void PropertiesPanel::DrawSettings( AppContext& context, cmf::AnimationGraphBuil
 	else if( const auto* reference = std::get_if<cmf::AnimationNetworkReferenceSettings>( &settings ) )
 	{
 		DrawNetworkReference( context, graph, node, *reference );
+	}
+	else if( const auto* blend = std::get_if<cmf::AnimationBlend1DSettings>( &settings ) )
+	{
+		DrawBlend1D( context, graph, node, *blend );
+	}
+}
+
+void PropertiesPanel::DrawBlend1D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBlend1DSettings& settings )
+{
+	auto& session = *context.session;
+	auto edited = settings;
+	const auto apply = [&context, &graph, node, &edited]() { ReportResult( context, graph.SetBlend1D( node, edited ) ); };
+	const auto count = settings.entries.size();
+	ImGui::Text( "%zu %s", count, count == 1 ? "animation" : "animations" );
+
+	std::string name;
+	if( CommitText( m_text, "blend1DInput", "X input name", settings.inputName, name ) )
+	{
+		const ScopedEdit edit( session );
+		edited.inputName = name;
+		apply();
+	}
+	const float speed = GetPositionDragSpeed( settings );
+	if( ImGui::DragFloat( "Min x", &edited.minX, speed ) )
+	{
+		apply();
+	}
+	TrackEdit( session );
+	if( ImGui::DragFloat( "Max x", &edited.maxX, speed ) )
+	{
+		apply();
+	}
+	TrackEdit( session );
+	if( ImGui::Checkbox( "Synchronized", &edited.synchronized ) )
+	{
+		const ScopedEdit edit( session );
+		apply();
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Play all animations in the same phase, with a cycle length blended from their durations." );
+	}
+	if( ImGui::Checkbox( "Extrapolate speed", &edited.extrapolateSpeed ) )
+	{
+		const ScopedEdit edit( session );
+		apply();
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Above the maximum x, play faster by x / max x; below the minimum x, by x / min x." );
+	}
+	if( ImGui::BeginCombo( "Smoothing", GetSmoothingLabel( settings.smoothing ) ) )
+	{
+		for( const auto smoothing : SMOOTHING_MODES )
+		{
+			if( ImGui::Selectable( GetSmoothingLabel( smoothing ), smoothing == settings.smoothing ) && smoothing != settings.smoothing )
+			{
+				const ScopedEdit edit( session );
+				edited.smoothing = smoothing;
+				apply();
+			}
+		}
+		ImGui::EndCombo();
+	}
+	ImGui::BeginDisabled( settings.smoothing == cmf::AnimationBlend1DSmoothing::None );
+	if( ImGui::DragFloat( "Smoothing speed", &edited.smoothingSpeed, speed, 0.f, std::numeric_limits<float>::max() ) )
+	{
+		apply();
+	}
+	TrackEdit( session );
+	ImGui::EndDisabled();
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Largest change of the x value per second." );
 	}
 }
 

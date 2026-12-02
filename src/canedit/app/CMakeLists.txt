@@ -11,6 +11,8 @@ set(CANEDIT_SOURCES
     appContext.h
     application.cpp
     application.h
+    blend1DCanvas.cpp
+    blend1DCanvas.h
     fileDialogs.cpp
     fileDialogs.h
     graphCanvas.cpp

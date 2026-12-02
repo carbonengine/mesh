@@ -39,10 +39,14 @@ public:
 	[[nodiscard]] const cmf::AnimationGraphBuilder& GetGraph() const;
 	/** Returns the StateMachine node whose states are shown, or an unset handle if a graph is shown. */
 	[[nodiscard]] cmf::AnimationNodeId GetStateMachine() const;
+	/** Returns the Blend1D node whose animations are shown, or an unset handle. In a Blend1D view, GetGraph returns
+	* the graph containing the node. */
+	[[nodiscard]] cmf::AnimationNodeId GetBlend1D() const;
 	void OpenGraph( GraphPath path );
-	/** Returns true if a node of the open graph can be entered: a Subgraph or StateMachine node. */
+	/** Returns true if a node of the open graph can be entered: a Subgraph, StateMachine or Blend1D node. */
 	[[nodiscard]] bool CanEnter( cmf::AnimationNodeId node ) const;
-	/** Opens the graph of a Subgraph node or the state machine view of a StateMachine node of the open graph. */
+	/** Opens the graph of a Subgraph node, the state machine view of a StateMachine node or the Blend1D view of a
+	* Blend1D node of the open graph. */
 	bool EnterSubgraph( cmf::AnimationNodeId node );
 	/** Opens the graph of a state of the open state machine. */
 	bool EnterState( uint32_t state );
@@ -73,6 +77,12 @@ public:
 	/** The selected transition. Selecting a transition clears the state selection. */
 	[[nodiscard]] const std::optional<uint32_t>& GetSelectedTransition() const;
 	void SelectTransition( uint32_t transition );
+
+	// Selection in a Blend1D view (one animation, by its index in the node settings)
+
+	[[nodiscard]] const std::optional<uint32_t>& GetSelectedBlend1DEntry() const;
+	/** Selects an animation of the open Blend1D node; nullopt clears the selection. */
+	void SelectBlend1DEntry( std::optional<uint32_t> entry );
 
 	// Edits and history
 
@@ -124,6 +134,17 @@ public:
 	uint32_t AddTransition( uint32_t from, uint32_t to );
 	bool SetStartState( uint32_t state );
 
+	// Blend1D operations on the open Blend1D node; each is a single undo step
+
+	/** Adds one animation per asset path, after the existing ones: spaced like the existing animations, or one unit
+	* apart. Animations added to a node without animations start at its minimum x, and the x range of the node is set
+	* to include them with a margin of one unit. Selects the last added animation. */
+	void AddBlend1DEntries( const std::vector<std::string>& assetPaths );
+	/** Removes an animation of the open Blend1D node. */
+	bool RemoveBlend1DEntry( uint32_t entry );
+	/** Moves an animation of the open Blend1D node. Call within an edit to combine a drag into one undo step. */
+	bool SetBlend1DEntryPosition( uint32_t entry, float x );
+
 private:
 	[[nodiscard]] Snapshot Capture();
 	void Restore( const Snapshot& snapshot );
@@ -139,6 +160,7 @@ private:
 	std::optional<cmf::AnimationSocketRef> m_selectedEdge;
 	std::vector<uint32_t> m_selectedStates;
 	std::optional<uint32_t> m_selectedTransition;
+	std::optional<uint32_t> m_selectedBlend1DEntry;
 	int m_editDepth = 0;
 	Snapshot m_editStart;
 	uint64_t m_editStartRevision = 0;

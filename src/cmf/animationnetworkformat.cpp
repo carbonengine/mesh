@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <map>
@@ -39,8 +40,13 @@ constexpr std::array<SocketInfo, 5> ADDITIVE_INPUTS = { {
 	{ "weights", can::SocketType::BoneWeights, 0.f },
 } };
 constexpr std::array<SocketInfo, 1> SWITCH_INPUTS = { { { "selector", can::SocketType::Float, 0.f, ValueKind::Integer } } };
+constexpr std::array<SocketInfo, 3> BLEND_1D_INPUTS = { {
+	{ "x", can::SocketType::Float, 0.f },
+	{ "loop", can::SocketType::Float, 1.f, ValueKind::Boolean },
+	{ "speed", can::SocketType::Float, 1.f },
+} };
 
-static_assert( SAMPLE_INPUTS.size() == SAMPLE_SPEED_INPUT + 1 && BLEND_INPUTS.size() == BLEND_WEIGHTS_INPUT + 1 && ADDITIVE_INPUTS.size() == ADDITIVE_WEIGHTS_INPUT + 1, "Socket tables must match the socket index constants" );
+static_assert( SAMPLE_INPUTS.size() == SAMPLE_SPEED_INPUT + 1 && BLEND_INPUTS.size() == BLEND_WEIGHTS_INPUT + 1 && ADDITIVE_INPUTS.size() == ADDITIVE_WEIGHTS_INPUT + 1 && BLEND_1D_INPUTS.size() == BLEND_1D_SPEED_INPUT + 1, "Socket tables must match the socket index constants" );
 
 template <size_t Count>
 NodeTypeInfo MakeInfo( const char* name, SocketLayout layout, const std::array<SocketInfo, Count>& inputs, can::SocketType outputType, const char* outputName, bool hasData )
@@ -346,6 +352,42 @@ std::string ValidateNetworkReference( const can::NetworkData& data, const can::N
 	return {};
 }
 
+// Checks the reference of an animation: an external asset, an embedded animation or neither
+std::string ValidateAnimationReference( const can::NetworkData& data, uint32_t assetIndex, uint32_t embeddedAnimation )
+{
+	if( assetIndex != can::NO_INDEX && assetIndex >= data.assets.size() )
+	{
+		return "invalid asset index";
+	}
+	if( embeddedAnimation != can::NO_INDEX && embeddedAnimation >= data.animations.size() )
+	{
+		return "invalid embedded animation index";
+	}
+	if( assetIndex != can::NO_INDEX && embeddedAnimation != can::NO_INDEX )
+	{
+		return "the animation is both external and embedded";
+	}
+	return {};
+}
+
+std::string ValidateBlend1D( const can::NetworkData& data, const can::Blend1DNode& blend )
+{
+	if( !can::IsDefinedBlend1DSmoothing( blend.smoothing ) )
+	{
+		return "invalid smoothing mode";
+	}
+	for( uint32_t i = 0; i < blend.entries.size(); ++i )
+	{
+		const auto& entry = blend.entries[i];
+		auto error = ValidateAnimationReference( data, entry.assetIndex, entry.embeddedAnimation );
+		if( !error.empty() )
+		{
+			return "animation " + std::to_string( i ) + ": " + error;
+		}
+	}
+	return {};
+}
+
 std::string ValidateNode( const can::NetworkData& data, size_t networkCount, const can::Graph& graph, const can::Node& node )
 {
 	if( node.type == can::NodeType::Parameter && GetNodeData<can::ParameterNode>( graph, node ).parameterIndex >= data.parameters.size() )
@@ -355,17 +397,10 @@ std::string ValidateNode( const can::NetworkData& data, size_t networkCount, con
 	if( node.type == can::NodeType::AnimationSample )
 	{
 		const auto& sample = GetNodeData<can::AnimationSampleNode>( graph, node );
-		if( sample.assetIndex != can::NO_INDEX && sample.assetIndex >= data.assets.size() )
+		auto error = ValidateAnimationReference( data, sample.assetIndex, sample.embeddedAnimation );
+		if( !error.empty() )
 		{
-			return "invalid asset index";
-		}
-		if( sample.embeddedAnimation != can::NO_INDEX && sample.embeddedAnimation >= data.animations.size() )
-		{
-			return "invalid embedded animation index";
-		}
-		if( sample.assetIndex != can::NO_INDEX && sample.embeddedAnimation != can::NO_INDEX )
-		{
-			return "the animation is both external and embedded";
+			return error;
 		}
 		if( !can::IsDefinedSyncRole( sample.syncRole ) )
 		{
@@ -383,6 +418,14 @@ std::string ValidateNode( const can::NetworkData& data, size_t networkCount, con
 	if( node.type == can::NodeType::NetworkReference )
 	{
 		auto error = ValidateNetworkReference( data, GetNodeData<can::NetworkReferenceNode>( graph, node ), networkCount );
+		if( !error.empty() )
+		{
+			return error;
+		}
+	}
+	if( node.type == can::NodeType::Blend1D )
+	{
+		auto error = ValidateBlend1D( data, GetNodeData<can::Blend1DNode>( graph, node ) );
 		if( !error.empty() )
 		{
 			return error;
@@ -483,6 +526,16 @@ std::string ValidateAssetKinds( const can::NetworkData& data )
 			if( sample.assetIndex != can::NO_INDEX )
 			{
 				cmf[sample.assetIndex] = true;
+			}
+		}
+		for( const auto& blend : graph.blend1DNodes )
+		{
+			for( const auto& entry : blend.entries )
+			{
+				if( entry.assetIndex != can::NO_INDEX )
+				{
+					cmf[entry.assetIndex] = true;
+				}
 			}
 		}
 		for( const auto& reference : graph.networkReferenceNodes )
@@ -695,6 +748,8 @@ NodeTypeInfo GetNodeTypeInfo( can::NodeType type )
 		return MakeInfo( "StateMachine", SocketLayout::Fixed, can::SocketType::Pose, "pose", true );
 	case can::NodeType::NetworkReference:
 		return MakeInfo( "NetworkReference", SocketLayout::NetworkReference, can::SocketType::Pose, "pose", true );
+	case can::NodeType::Blend1D:
+		return MakeInfo( "Blend1D", SocketLayout::Fixed, BLEND_1D_INPUTS, can::SocketType::Pose, "pose", true );
 	}
 	return MakeInfo( "Unknown", SocketLayout::Fixed, can::SocketType::Pose, "", false );
 }
@@ -865,6 +920,8 @@ size_t GetNodeTableSize( const can::Graph& graph, can::NodeType type )
 		return graph.stateMachineNodes.size();
 	case can::NodeType::NetworkReference:
 		return graph.networkReferenceNodes.size();
+	case can::NodeType::Blend1D:
+		return graph.blend1DNodes.size();
 	case can::NodeType::RestPose:
 	case can::NodeType::Blend:
 	case can::NodeType::AdditiveBlend:
@@ -963,6 +1020,12 @@ std::string GetInputName( const can::NetworkData& data, const can::Graph& graph,
 		return name.empty() ? GetInputName( GetShape( graph, node ), socket ) : ToStdString( name );
 	}
 	case SocketLayout::Fixed:
+		if( node.type == can::NodeType::Blend1D && socket == BLEND_1D_X_INPUT )
+		{
+			const auto& name = GetNodeData<can::Blend1DNode>( graph, node ).inputName;
+			return name.empty() ? BLEND_1D_DEFAULT_INPUT_NAME : ToStdString( name );
+		}
+		return GetInputName( GetShape( graph, node ), socket );
 	case SocketLayout::Switch:
 		return GetInputName( GetShape( graph, node ), socket );
 	}
@@ -1036,5 +1099,75 @@ const cmf::BoneMask* FindBoneMask( const cmf::Skeleton& skeleton, std::string_vi
 {
 	const auto* it = std::find_if( skeleton.boneMasks.begin(), skeleton.boneMasks.end(), [name]( const cmf::BoneMask& mask ) { return ToStdStringView( mask.name ) == name; } );
 	return it == skeleton.boneMasks.end() ? nullptr : &*it;
+}
+
+float GetBlend1DSpeedScale( float x, float minX, float maxX )
+{
+	// A bound of 0 disables the extrapolation on its side; the comparisons are false for NaN, which keeps the speed
+	float scale = 1.f;
+	if( x > maxX && maxX != 0.f )
+	{
+		scale = x / maxX;
+	}
+	else if( x < minX && minX != 0.f )
+	{
+		scale = x / minX;
+	}
+	return scale > 0.f ? scale : 0.f;
+}
+
+void ValidateBlend1DSettings( const Blend1DValues& values, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings )
+{
+	if( !std::isfinite( values.minX ) || !std::isfinite( values.maxX ) || !( values.minX < values.maxX ) )
+	{
+		errors.push_back( prefix + "the minimum x must be less than the maximum x" );
+	}
+	if( !std::isfinite( values.smoothingSpeed ) || values.smoothingSpeed < 0.f )
+	{
+		errors.push_back( prefix + "the smoothing speed must not be negative" );
+	}
+	if( values.positions.empty() )
+	{
+		warnings.push_back( prefix + "no animations are set" );
+		return;
+	}
+	auto sorted = values.positions;
+	if( std::any_of( sorted.begin(), sorted.end(), []( float x ) { return !std::isfinite( x ); } ) )
+	{
+		errors.push_back( prefix + "animation positions must be finite" );
+		return;
+	}
+	std::sort( sorted.begin(), sorted.end() );
+	const auto duplicate = std::adjacent_find( sorted.begin(), sorted.end() );
+	if( duplicate != sorted.end() )
+	{
+		errors.push_back( prefix + "several animations are at x = " + std::to_string( *duplicate ) );
+	}
+	if( values.extrapolateSpeed && ( sorted.front() < values.minX || sorted.back() > values.maxX ) )
+	{
+		warnings.push_back( prefix + "animations outside the x range play at an extrapolated speed" );
+	}
+}
+
+Blend1DSegment FindBlend1DSegment( const float* positions, uint32_t count, float x )
+{
+	if( std::isnan( x ) )
+	{
+		return { 0, 0.f };
+	}
+	const auto* end = positions + count; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic): positions points to count values
+	// The first position greater than x; positions below and at x lie before it
+	const auto* upper = std::upper_bound( positions, end, x );
+	if( upper == positions )
+	{
+		return { 0, 0.f };
+	}
+	if( upper == end )
+	{
+		return { count - 1, 0.f };
+	}
+	const auto lower = static_cast<uint32_t>( upper - positions - 1 );
+	const float from = positions[lower]; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic): lower is below count
+	return { lower, ( x - from ) / ( *upper - from ) };
 }
 }

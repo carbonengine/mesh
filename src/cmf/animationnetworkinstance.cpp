@@ -4,6 +4,7 @@
 
 #include "animationinternal.h"
 #include "animationnetworkcompiled.h"
+#include "animationnetworkformat.h"
 #include "posekernels.h"
 
 #include <algorithm>
@@ -23,6 +24,13 @@ constexpr float HALF = 0.5f;
 /** Scale converting the upper 24 bits of a random number to [0, 1). */
 constexpr float RANDOM_SCALE = 1.f / 16777216.f;
 constexpr uint32_t RANDOM_SHIFT = 8;
+/** EaseInOut smoothing of Blend1D inputs: the smooth time of the spring, as a fraction of the time the smoothing speed
+* takes to cross the x range. A critically damped spring starting at rest peaks at distance * omega / e, so with 2 / e
+* a move across the whole range peaks at the smoothing speed and shorter moves stay below it. */
+constexpr float EASE_IN_OUT_TIME_FRACTION = 0.7357589f;
+/** Coefficients of the polynomial approximating the exponential decay of a critically damped spring. */
+constexpr float DAMPING_SQUARE = 0.48f;
+constexpr float DAMPING_CUBE = 0.235f;
 
 float Clamp01( float value )
 {
@@ -85,6 +93,7 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 	m_randomStates = detail::ConstructArray<detail::RandomSwitchState>( block, layout.randomStates, compiled.randomSwitchCount );
 	m_stateMachineStates = detail::ConstructArray<detail::StateMachineState>( block, layout.stateMachineStates, compiled.stateMachineCount );
 	m_stateMachineLayers = detail::ConstructArray<detail::StateMachineLayer>( block, layout.stateMachineLayers, static_cast<size_t>( compiled.stateMachineCount ) * detail::MAX_STATE_MACHINE_LAYERS );
+	m_blend1DStates = detail::ConstructArray<detail::Blend1DState>( block, layout.blend1DStates, compiled.blend1DCount );
 	m_opOutputs = detail::ConstructArray<const Transform*>( block, layout.opOutputs, compiled.poseOpCount );
 	m_opFlags = detail::ConstructArray<uint8_t>( block, layout.opFlags, compiled.poseOpCount );
 	m_opSelections = detail::ConstructArray<uint32_t>( block, layout.opSelections, compiled.poseOpCount );
@@ -162,6 +171,7 @@ void AnimationNetworkInstance::Update( float deltaTime )
 	std::copy( m_parameters, m_parameters + m_compiled->parameterCount, m_floats );
 	EvaluateFloats();
 	AdvancePlayheads( deltaTime );
+	UpdateBlend1Ds( deltaTime );
 	UpdateStateMachines( deltaTime );
 	// Expressions may read the state times that just advanced
 	EvaluateFloats();
@@ -179,26 +189,202 @@ void AnimationNetworkInstance::AdvancePlayheads( float deltaTime )
 		auto& playhead = m_playheads[i];
 		playhead.cycled = false;
 		playhead.wasEnded = playhead.ended;
-		if( sample.timeConnected || sample.duration <= 0.f )
+		// The playheads of Blend1D animations are advanced by UpdateBlend1Ds
+		if( sample.timeConnected || sample.blend1D != can::NO_INDEX )
 		{
 			continue;
 		}
-		const bool loop = m_floats[sample.loopSlot] != 0.f;
-		const float time = playhead.time + deltaTime * m_floats[sample.speedSlot];
+		AdvancePlayhead( i, deltaTime * m_floats[sample.speedSlot], m_floats[sample.loopSlot] != 0.f );
+	}
+}
+
+void AnimationNetworkInstance::AdvancePlayhead( uint32_t sampleIndex, float timeDelta, bool loop )
+{
+	const auto& sample = m_compiled->samples[sampleIndex];
+	auto& playhead = m_playheads[sampleIndex];
+	if( sample.duration <= 0.f )
+	{
+		return;
+	}
+	const float time = playhead.time + timeDelta;
+	if( loop )
+	{
+		playhead.cycled = time >= sample.duration || time < 0.f;
+		playhead.ended = false;
+		playhead.time = ToLocalTime( time, sample.duration, true );
+	}
+	else
+	{
+		const bool ended = time >= sample.duration;
+		playhead.cycled = ended && !playhead.ended;
+		playhead.ended = ended;
+		playhead.time = ToLocalTime( time, sample.duration, false );
+	}
+}
+
+// Smooths the x inputs of the Blend1D nodes, finds the animations that contribute to the pose and advances their
+// playheads
+void AnimationNetworkInstance::UpdateBlend1Ds( float deltaTime )
+{
+	const auto& compiled = *m_compiled;
+	for( uint32_t b = 0; b < compiled.blend1DCount; ++b )
+	{
+		const auto& info = compiled.blend1Ds[b];
+		const auto& state = m_blend1DStates[b];
+		SmoothBlend1DInput( b, deltaTime );
+		UpdateBlend1DSegment( b );
+		float speed = m_floats[info.speedSlot];
+		if( info.extrapolateSpeed )
+		{
+			speed *= detail::GetBlend1DSpeedScale( state.x, info.minX, info.maxX );
+		}
+		const bool loop = m_floats[info.loopSlot] != 0.f;
+		if( info.synchronized )
+		{
+			AdvanceSynchronizedBlend1D( b, deltaTime * speed, loop );
+			continue;
+		}
+		for( uint32_t e = 0; e < info.entryCount; ++e )
+		{
+			const auto sample = compiled.blend1DEntries[info.firstEntry + e].sample;
+			if( sample != can::NO_INDEX )
+			{
+				AdvancePlayhead( sample, deltaTime * speed, loop );
+			}
+		}
+	}
+}
+
+// Moves the smoothed x value of a Blend1D node towards its input. Inactive nodes take the input value directly, so
+// that a node starts from the current value when it becomes active.
+void AnimationNetworkInstance::SmoothBlend1DInput( uint32_t blendIndex, float deltaTime )
+{
+	const auto& info = m_compiled->blend1Ds[blendIndex];
+	auto& state = m_blend1DStates[blendIndex];
+	const float target = m_floats[info.xSlot];
+	const float previous = state.x;
+	state.target = target;
+	if( !state.active || info.smoothing == can::Blend1DSmoothing::None || !( info.smoothingSpeed > 0.f ) || !std::isfinite( previous ) || !std::isfinite( target ) )
+	{
+		state.x = target;
+		state.velocity = 0.f;
+		return;
+	}
+	if( !( deltaTime > 0.f ) )
+	{
+		return;
+	}
+	const float maxStep = info.smoothingSpeed * deltaTime;
+	// Every smoothing mode needs a case; there is deliberately no default case
+	switch( info.smoothing )
+	{
+	case can::Blend1DSmoothing::None:
+		state.x = target;
+		break;
+	case can::Blend1DSmoothing::Linear:
+		state.x = std::abs( target - previous ) <= maxStep ? target : previous + std::copysign( maxStep, target - previous );
+		break;
+	case can::Blend1DSmoothing::EaseInOut: {
+		// Critically damped spring (Game Programming Gems 4, 1.10), limited to the smoothing speed
+		const float smoothTime = EASE_IN_OUT_TIME_FRACTION * ( info.maxX - info.minX ) / info.smoothingSpeed;
+		const float omega = 2.f / smoothTime;
+		const float k = omega * deltaTime;
+		const float decay = 1.f / ( 1.f + k + DAMPING_SQUARE * k * k + DAMPING_CUBE * k * k * k );
+		const float change = previous - target;
+		const float temp = ( state.velocity + omega * change ) * deltaTime;
+		state.velocity = ( state.velocity - omega * temp ) * decay;
+		float x = target + ( change + temp ) * decay;
+		if( ( target > previous ) == ( x > target ) )
+		{
+			// Overshot the target
+			x = target;
+			state.velocity = 0.f;
+		}
+		if( std::abs( x - previous ) > maxStep )
+		{
+			x = previous + std::copysign( maxStep, x - previous );
+			state.velocity = ( x - previous ) / deltaTime;
+		}
+		state.x = x;
+		break;
+	}
+	}
+}
+
+void AnimationNetworkInstance::UpdateBlend1DSegment( uint32_t blendIndex )
+{
+	const auto& compiled = *m_compiled;
+	const auto& info = compiled.blend1Ds[blendIndex];
+	auto& state = m_blend1DStates[blendIndex];
+	const auto segment = detail::FindBlend1DSegment( compiled.blend1DPositions + info.firstEntry, info.entryCount, state.x );
+	state.lower = segment.lower;
+	state.alpha = segment.alpha;
+}
+
+// Advances the shared phase of a synchronized Blend1D node. The cycle length is the duration of the contributing
+// animations, weighted by their contribution; all animations play at the same phase.
+void AnimationNetworkInstance::AdvanceSynchronizedBlend1D( uint32_t blendIndex, float timeDelta, bool loop )
+{
+	const auto& compiled = *m_compiled;
+	const auto& info = compiled.blend1Ds[blendIndex];
+	auto& state = m_blend1DStates[blendIndex];
+	const auto* entries = compiled.blend1DEntries + info.firstEntry;
+	float weightSum = 0.f;
+	float durationSum = 0.f;
+	const auto addContribution = [entries, &weightSum, &durationSum]( uint32_t entry, float weight ) {
+		// Missing animations have no duration and don't change the cycle length
+		const float duration = entries[entry].duration;
+		if( weight > 0.f && duration > 0.f )
+		{
+			weightSum += weight;
+			durationSum += weight * duration;
+		}
+	};
+	addContribution( state.lower, 1.f - state.alpha );
+	if( state.alpha > 0.f )
+	{
+		addContribution( state.lower + 1, state.alpha );
+	}
+	const bool wasEnded = state.ended;
+	state.cycled = false;
+	if( durationSum > 0.f )
+	{
+		const float phase = state.phase + timeDelta * weightSum / durationSum;
 		if( loop )
 		{
-			playhead.cycled = time >= sample.duration || time < 0.f;
-			playhead.ended = false;
-			playhead.time = ToLocalTime( time, sample.duration, true );
+			state.cycled = phase >= 1.f || phase < 0.f;
+			state.ended = false;
+			state.phase = phase - std::floor( phase );
 		}
 		else
 		{
-			const bool ended = time >= sample.duration;
-			playhead.cycled = ended && !playhead.ended;
-			playhead.ended = ended;
-			playhead.time = ToLocalTime( time, sample.duration, false );
+			state.ended = phase >= 1.f;
+			state.cycled = state.ended && !wasEnded;
+			state.phase = std::clamp( phase, 0.f, 1.f );
 		}
 	}
+	for( uint32_t e = 0; e < info.entryCount; ++e )
+	{
+		const auto& entry = entries[e];
+		if( entry.sample == can::NO_INDEX )
+		{
+			continue;
+		}
+		auto& playhead = m_playheads[entry.sample];
+		playhead.time = state.phase * entry.duration;
+		playhead.cycled = state.cycled;
+		playhead.ended = state.ended;
+	}
+}
+
+// Restarts a Blend1D node: its x value takes the input value and a synchronized node starts at phase 0
+void AnimationNetworkInstance::ResetBlend1D( uint32_t blendIndex )
+{
+	auto& state = m_blend1DStates[blendIndex];
+	state = {};
+	state.x = m_floats[m_compiled->blend1Ds[blendIndex].xSlot];
+	state.target = state.x;
+	UpdateBlend1DSegment( blendIndex );
 }
 
 void AnimationNetworkInstance::UpdateStateMachines( float deltaTime )
@@ -311,6 +497,8 @@ AnimationNetworkInstance::OperationHandlers AnimationNetworkInstance::GetOperati
 		return { &Instance::MarkRandomSwitchInputs, &Instance::RandomSwitchCycles, &Instance::ExecuteSelection };
 	case detail::PoseOpType::StateMachine:
 		return { &Instance::MarkStateMachineInputs, &Instance::StateMachineCycles, &Instance::ExecuteStateMachine };
+	case detail::PoseOpType::Blend1D:
+		return { &Instance::MarkBlend1DInputs, &Instance::Blend1DCycles, &Instance::ExecuteBlend1D };
 	case detail::PoseOpType::Count:
 		break;
 	}
@@ -503,6 +691,28 @@ void AnimationNetworkInstance::MarkStateMachineInputs( uint32_t opIndex, bool ne
 	}
 }
 
+void AnimationNetworkInstance::MarkBlend1DInputs( uint32_t opIndex, bool needed )
+{
+	const auto& compiled = *m_compiled;
+	const auto& op = compiled.poseOps[opIndex];
+	auto& state = m_blend1DStates[op.data];
+	state.active = needed;
+	if( !needed )
+	{
+		return;
+	}
+	const float weight = m_opWeights[opIndex];
+	const auto* inputs = compiled.switchInputs + op.firstInput;
+	if( state.alpha < 1.f )
+	{
+		MarkInput( inputs[state.lower], weight * ( 1.f - state.alpha ) );
+	}
+	if( state.alpha > 0.f )
+	{
+		MarkInput( inputs[state.lower + 1], weight * state.alpha );
+	}
+}
+
 bool AnimationNetworkInstance::IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex )
 {
 	const auto& compiled = *m_compiled;
@@ -519,6 +729,10 @@ bool AnimationNetworkInstance::IsTransitionSatisfied( uint32_t machineIndex, uin
 		const auto& machine = compiled.stateMachines[machineIndex];
 		const auto* layers = m_stateMachineLayers + static_cast<size_t>( machineIndex ) * detail::MAX_STATE_MACHINE_LAYERS;
 		const auto& current = compiled.states[machine.firstState + layers[state.layerCount - 1].state];
+		if( current.finishBlend1D != can::NO_INDEX )
+		{
+			return IsBlend1DFinished( current.finishBlend1D );
+		}
 		if( current.finishSample == can::NO_INDEX )
 		{
 			return false;
@@ -541,6 +755,10 @@ void AnimationNetworkInstance::EnterState( uint32_t machineIndex, uint32_t state
 	const auto& machine = compiled.stateMachines[machineIndex];
 	const auto& info = compiled.states[machine.firstState + stateIndex];
 	std::fill( m_playheads + info.firstSample, m_playheads + info.firstSample + info.sampleCount, detail::Playhead{} );
+	for( uint32_t b = info.firstBlend1D; b < info.firstBlend1D + info.blend1DCount; ++b )
+	{
+		ResetBlend1D( b );
+	}
 
 	auto& state = m_stateMachineStates[machineIndex];
 	state.stateTime = 0.f;
@@ -617,6 +835,81 @@ bool AnimationNetworkInstance::RandomSwitchCycles( uint32_t opIndex )
 bool AnimationNetworkInstance::StateMachineCycles( uint32_t opIndex )
 {
 	return InputCycles( GetTopLayerInput( opIndex ) );
+}
+
+// Returns the input operation with the larger contribution to a Blend1D operation
+uint32_t AnimationNetworkInstance::GetBlend1DDominantInput( uint32_t opIndex ) const
+{
+	const auto& op = m_compiled->poseOps[opIndex];
+	const auto& state = m_blend1DStates[op.data];
+	return m_compiled->switchInputs[op.firstInput + state.lower + ( state.alpha < HALF ? 0 : 1 )];
+}
+
+bool AnimationNetworkInstance::Blend1DCycles( uint32_t opIndex )
+{
+	const auto& op = m_compiled->poseOps[opIndex];
+	if( m_compiled->blend1Ds[op.data].synchronized )
+	{
+		return m_blend1DStates[op.data].cycled;
+	}
+	// The cycle signal comes from the animation with the larger contribution
+	return InputCycles( GetBlend1DDominantInput( opIndex ) );
+}
+
+// A synchronized node finishes when its phase reaches the end; otherwise it finishes with the animation that has the
+// larger contribution
+bool AnimationNetworkInstance::IsBlend1DFinished( uint32_t blendIndex ) const
+{
+	const auto& compiled = *m_compiled;
+	const auto& info = compiled.blend1Ds[blendIndex];
+	const auto& state = m_blend1DStates[blendIndex];
+	if( info.synchronized )
+	{
+		return state.ended;
+	}
+	const auto entry = state.lower + ( state.alpha < HALF ? 0 : 1 );
+	const auto sample = compiled.blend1DEntries[info.firstEntry + entry].sample;
+	return sample != can::NO_INDEX && m_playheads[sample].ended;
+}
+
+void AnimationNetworkInstance::ExecuteBlend1D( uint32_t opIndex )
+{
+	const auto& compiled = *m_compiled;
+	const auto& op = compiled.poseOps[opIndex];
+	const auto& state = m_blend1DStates[op.data];
+	const auto* inputs = compiled.switchInputs + op.firstInput;
+	if( state.alpha <= 0.f )
+	{
+		PassThrough( opIndex, inputs[state.lower] );
+		return;
+	}
+	if( state.alpha >= 1.f )
+	{
+		PassThrough( opIndex, inputs[state.lower + 1] );
+		return;
+	}
+	auto* output = GetPoseSlot( op.outputSlot );
+	detail::BlendTransforms( output, m_opOutputs[inputs[state.lower]], m_opOutputs[inputs[state.lower + 1]], compiled.boneCount, state.alpha );
+	m_opOutputs[opIndex] = output;
+}
+
+bool AnimationNetworkInstance::GetBlend1DInput( uint32_t graphIndex, uint32_t nodeIndex, float& value, float& target ) const
+{
+	if( !IsValid() || !m_updated )
+	{
+		return false;
+	}
+	for( uint32_t b = 0; b < m_compiled->blend1DCount; ++b )
+	{
+		const auto& info = m_compiled->blend1Ds[b];
+		if( info.graph == graphIndex && info.node == nodeIndex )
+		{
+			value = m_blend1DStates[b].x;
+			target = m_blend1DStates[b].target;
+			return true;
+		}
+	}
+	return false;
 }
 
 void AnimationNetworkInstance::ExecuteStateMachine( uint32_t opIndex )

@@ -102,12 +102,13 @@ The conditions are:
   ``speed > 2 || stateTime > 5``. A parameter named ``stateTime`` hides the built-in variable.
 * **Animation finished**: true when the animation of the current state reaches its end. Only states whose Output node
   is connected directly to an AnimationSample node (possibly through subgraphs) with an unconnected ``loop`` input of
-  0 and an unconnected ``time`` input finish; other nodes may drive its ``speed``. All other states, for example
+  0 and an unconnected ``time`` input finish; other nodes may drive its ``speed``. States connected directly to a
+  Blend1D node with an unconnected ``loop`` input of 0 finish too, see `1D Blends`_. All other states, for example
   looping or blended animations, never finish.
 * **Timeout**: true when the machine has spent the timeout in the current state.
 
-Entering a state restarts the playheads of all AnimationSample nodes in its graph, including nested subgraphs and
-state machines, so that the state plays its animations from the start.
+Entering a state restarts the playheads of all AnimationSample and Blend1D nodes in its graph, including nested
+subgraphs and state machines, so that the state plays its animations from the start.
 
 A transition with a duration blends from the previous pose to the new state over that time: the new state fades in
 on top of the pose so far. If another transition is taken while a state is still fading in, the new state fades in
@@ -186,11 +187,63 @@ name, and every NetworkReference node adds the members of its network again.
 ``GetWarnings`` reports groups that are probably set up by mistake: a group with a single node, a group with only
 Followers, and Followers whose ``time`` input is connected.
 
+1D Blends
+^^^^^^^^^
+
+A Blend1D node blends several animations by a single value, its ``x`` input, for example walk, jog and run animations
+by the speed of a character. Each animation is placed at a position on the x axis. An animation has full weight when
+``x`` is at its position, and its weight falls linearly to 0 at the positions of its neighbors, so at most two
+animations contribute at a time. Below the first position the first animation has full weight, and above the last
+position the last one. For animations at 10, 60 and 110:
+
+.. list-table::
+    :header-rows: 1
+
+    * - x
+      - Pose
+    * - 0 or 10
+      - 100% of the first animation
+    * - 35
+      - 50% of the first and 50% of the second animation
+    * - 70
+      - 80% of the second and 20% of the third animation
+    * - 110 or more
+      - 100% of the third animation
+
+The x input is an ordinary Float input; its name, ``x`` by default, is a setting of the node, so that the node shows
+what it blends by. The ``loop`` and ``speed`` inputs apply to all animations of the node, like the inputs of
+AnimationSample. There is no ``time`` input: the animations always play from their playheads, which advance whether
+the animations contribute to the pose or not. Positions must be unique, and missing animations play the rest pose.
+
+The node has these settings:
+
+* **Synchronized**: the animations play in the same phase, like the members of a sync group. The length of a cycle is
+  the duration of the contributing animations weighted by their contribution: halfway between a 1 second walk and a
+  2 second run, a cycle takes 1.5 seconds, and both animations play through exactly once. The playback speed changes
+  smoothly as ``x`` moves. A non-looping synchronized node finishes when the shared phase reaches the end.
+  Unsynchronized animations play at their own pace, and a non-looping node finishes when the animation with the
+  larger weight reaches its end.
+* **Min x** and **max x**: the x range of the node, shown by editors. Values of ``x`` outside the range are not
+  clamped.
+* **Extrapolate speed**: above max x, the playback speed is multiplied by ``x / maxX``, and below min x by
+  ``x / minX``. The factor is never negative, and a bound of 0 doesn't extrapolate on its side. With max x at 100 and
+  ``x`` at 200, the last animation plays at full weight and twice its speed. ``cmf::GetBlend1DSpeedScale`` computes
+  the factor.
+* **Smoothing** and **smoothing speed**: how the node follows changes of ``x``. With **None** it uses the input as is.
+  **Linear** moves towards the input at the smoothing speed, in x units per second. **EaseInOut** follows the input
+  like a critically damped spring that speeds up and slows down smoothly and moves at most at the smoothing speed; a
+  move across the whole x range reaches about the smoothing speed. A node that becomes active again, for example when
+  its state is entered, starts at the current input value instead of smoothing towards it.
+
+``cmf::GetBlend1DWeights`` returns the weights of the animations at a value of ``x``, for example to show them in an
+editor. ``GetErrors`` reports positions that are not unique and an x range whose minimum is not below its maximum;
+``GetWarnings`` reports nodes without animations and, with speed extrapolation, animations outside the x range.
+
 Assets
 ^^^^^^
 
-The network references a CMF file with the skeleton it animates, and AnimationSample nodes reference CMF files with
-animations. NetworkReference nodes reference CAN files. Files are referenced by asset path. Paths are resolved by an
+The network references a CMF file with the skeleton it animates, and AnimationSample and Blend1D nodes reference CMF
+files with animations. NetworkReference nodes reference CAN files. Files are referenced by asset path. Paths are resolved by an
 asset loader that the application provides (see `The Asset Loader`_), unless a file with the same path is embedded in
 the network (see `Embedding Assets`_).
 
@@ -268,6 +321,10 @@ Node Reference
       - One Float per parameter of the referenced network
       - Pose
       - Network path, input names, overridden inputs
+    * - Blend1D
+      - x (named by the node), loop (Boolean, default 1), speed (default 1) (Float)
+      - Pose
+      - Animations with their positions, input name, x range, synchronized, extrapolate speed, smoothing
 
 The nodes behave as follows:
 
@@ -288,6 +345,8 @@ The nodes behave as follows:
 * **StateMachine** outputs the pose of its current state, blended with fading states, see `State Machines`_.
 * **NetworkReference** outputs the pose of the referenced network, see `Network References`_. A node whose network is
   not set, failed to load or has errors plays the rest pose.
+* **Blend1D** blends the two animations around the value of its x input, see `1D Blends`_. A node without animations
+  plays the rest pose.
 
 Building Networks
 -----------------
@@ -420,6 +479,34 @@ Setting Up Sync Groups
     // A breathing layer that never sets the pace
     graph.SetSyncGroup( breathe, "locomotion" );
     graph.SetSyncRole( breathe, cmf::AnimationSyncRole::Follower );
+
+Building 1D Blends
+^^^^^^^^^^^^^^^^^^
+
+``SetBlend1D`` sets all settings of a Blend1D node at once (see `1D Blends`_). The builder loads the animation files
+through the asset loader, like the files of AnimationSample nodes. ``Save`` stores the animations sorted by position:
+
+.. code-block:: cpp
+
+    const auto locomotion = graph.AddNode( cmf::AnimationNodeType::Blend1D );
+    cmf::AnimationBlend1DSettings settings;
+    settings.entries = {
+        { "characters/soldier_anims.cmf", "walk", 1.5f },
+        { "characters/soldier_anims.cmf", "jog", 3.f },
+        { "characters/soldier_anims.cmf", "run", 6.f },
+    };
+    settings.inputName = "speed";
+    settings.minX = 0.f;
+    settings.maxX = 6.f;
+    settings.synchronized = true;
+    settings.extrapolateSpeed = true; // a speed of 9 plays the run one and a half times as fast
+    settings.smoothing = cmf::AnimationBlend1DSmoothing::Linear;
+    settings.smoothingSpeed = 4.f; // x units per second
+    graph.SetBlend1D( locomotion, settings );
+    graph.Connect( { speedNode, 0 }, { locomotion, 0 } );
+
+``SetBlend1D`` accepts settings that can't be evaluated yet, such as two animations at the same position while the
+user drags one of them, so that editors can pass through them; ``GetErrors`` reports them.
 
 Referencing Networks
 ^^^^^^^^^^^^^^^^^^^^
@@ -650,7 +737,9 @@ reproducible results.
 
 ``GetCurrentState`` returns the current state of a StateMachine node, identified by its graph and node index in the
 file (the indices of ``GetSaveLayout``), for example to show it in an editor. ``IsSyncLeader`` tells, the same way,
-whether an AnimationSample node leads its sync group in the last update.
+whether an AnimationSample node leads its sync group in the last update. ``GetBlend1DInput`` returns the x value a
+Blend1D node used in the last update, after smoothing, and the input value it moves towards; pass the first to
+``cmf::GetBlend1DWeights`` to get the weights of its animations.
 
 The Asset Loader
 ----------------

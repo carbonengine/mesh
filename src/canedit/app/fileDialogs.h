@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace canedit::dialogs
 {
@@ -17,6 +18,8 @@ std::optional<std::string> SaveNetwork( const std::string& defaultPath );
 std::optional<std::string> ExportNetwork( const std::string& defaultPath );
 /** Asks for a CMF file, for example a skeleton, animation or preview mesh. */
 std::optional<std::string> OpenCmf( const char* title );
+/** Asks for one or more CMF files. Returns an empty list if the dialog was canceled. */
+std::vector<std::string> OpenCmfFiles( const char* title );
 /** Asks for an exported animation network (.can), for example for a NetworkReference node. */
 std::optional<std::string> OpenCan( const char* title );
 /** Asks for a CMF or CAN file to embed. */
