@@ -26,6 +26,9 @@ from disk is a matter of reading the entire section into memory and then fixing 
 When writing a structured section to disk, the library collects all the memory chunks referenced by ``cmf::Span`` members into a continuous memory block and
 converts the pointers to offsets using ``cmf::PointersToOffsets``. After that, the block is ready to be written to disk. 
 
+Padding bytes inside the serialized structures (for example, the trailing bytes of ``cmf::MeshLod``) are always written as zero, so
+the output only depends on the field values and identical input data always produces byte-identical files.
+
 Offsets in the structured data may only point to data contained in the same section.
 
 For pointers between sections, the library uses ``cmf::BufferView`` structures, which contain the number of a section, an offset and a size. The offset is relative to the start of the target section.
