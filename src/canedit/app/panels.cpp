@@ -1261,7 +1261,7 @@ void PropertiesPanel::DrawTransition( AppContext& context, cmf::AnimationGraphBu
 			transition.expression = expression;
 			apply( transition );
 		}
-		HintText( "Taken when the expression is not 0. Use parameter names and stateTime, the seconds spent in the state." );
+		HintText( "Taken when the expression is not 0. Use parameter names, stateTime, the seconds spent in the state, and networkTime, the seconds since the network started." );
 		break;
 	}
 	case cmf::AnimationTransitionCondition::AnimationFinished:
@@ -1629,6 +1629,7 @@ void PropertiesPanel::DrawExpression( AppContext& context, cmf::AnimationGraphBu
 		ImGui::TextColored( ERROR_TEXT, "%s", m_expressionError.c_str() );
 	}
 	HintText( "Operators: + - * / < > == && || ?:  Functions: min max abs sqrt sin cos" );
+	HintText( "networkTime is the seconds since the network started; the preview restarts it after each edit." );
 }
 
 void PropertiesPanel::DrawInputConstants( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node )

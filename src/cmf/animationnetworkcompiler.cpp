@@ -96,6 +96,7 @@ public:
 		{
 			m_stateMachines[i].stateTimeSlot = firstStateTimeSlot + i;
 		}
+		m_networkTimeSlot = firstStateTimeSlot + static_cast<uint32_t>( m_stateMachines.size() );
 		ParseExpressions();
 		ParseTransitionExpressions();
 		if( !m_errors->empty() )
@@ -121,6 +122,8 @@ private:
 	std::vector<float> m_constants;
 	std::vector<NodeRef> m_expressionNodes;
 	std::vector<std::vector<uint32_t>> m_expressionInputs;
+	/** Float slot holding the network time; it follows the state time slots. */
+	uint32_t m_networkTimeSlot = 0;
 	std::vector<PoseOp> m_poseOps;
 	std::vector<uint32_t> m_switchInputs;
 	std::vector<SampleInfo> m_samples;
@@ -471,11 +474,18 @@ private:
 			std::vector<std::string> names;
 			std::vector<CcpParser::Variable> variables;
 			names.reserve( data.inputNames.size() );
-			variables.reserve( data.inputNames.size() );
+			variables.reserve( data.inputNames.size() + 1 );
+			bool networkTimeHidden = false;
 			for( uint32_t i = 0; i < data.inputNames.size(); ++i )
 			{
 				names.push_back( ToStdString( data.inputNames[i] ) );
+				networkTimeHidden = networkTimeHidden || names.back() == NETWORK_TIME_VARIABLE;
 				variables.push_back( { names.back().c_str(), 0, static_cast<CcpParser::OffsetType>( m_expressionInputs[e][i] * sizeof( float ) ) } );
+			}
+			// An input with the same name hides the built-in variable
+			if( !networkTimeHidden )
+			{
+				variables.push_back( { NETWORK_TIME_VARIABLE, 0, static_cast<CcpParser::OffsetType>( m_networkTimeSlot * sizeof( float ) ) } );
 			}
 			std::array<CcpParser::VariableView, 1> variableViews;
 			variableViews[0] = variables;
@@ -956,16 +966,22 @@ private:
 			const auto& [machineIndex, text] = m_transitionExpressions[e];
 			const auto& parameters = m_transitionVariables[machineIndex];
 			std::vector<CcpParser::Variable> variables;
-			variables.reserve( parameters.size() + 1 );
+			variables.reserve( parameters.size() + 2 );
 			bool stateTimeHidden = false;
+			bool networkTimeHidden = false;
 			for( const auto& [name, slot] : parameters )
 			{
 				stateTimeHidden = stateTimeHidden || name == STATE_TIME_VARIABLE;
+				networkTimeHidden = networkTimeHidden || name == NETWORK_TIME_VARIABLE;
 				variables.push_back( { name.c_str(), 0, static_cast<CcpParser::OffsetType>( slot * sizeof( float ) ) } );
 			}
 			if( !stateTimeHidden )
 			{
 				variables.push_back( { STATE_TIME_VARIABLE, 0, static_cast<CcpParser::OffsetType>( m_stateMachines[machineIndex].stateTimeSlot * sizeof( float ) ) } );
+			}
+			if( !networkTimeHidden )
+			{
+				variables.push_back( { NETWORK_TIME_VARIABLE, 0, static_cast<CcpParser::OffsetType>( m_networkTimeSlot * sizeof( float ) ) } );
 			}
 			std::array<CcpParser::VariableView, 1> variableViews;
 			variableViews[0] = variables;
@@ -1122,7 +1138,8 @@ private:
 		compiled.parameters = m_data->parameters.data();
 		compiled.parameterCount = m_parameterCount;
 		compiled.constantCount = static_cast<uint32_t>( m_constants.size() );
-		compiled.floatSlotCount = compiled.parameterCount + compiled.constantCount + static_cast<uint32_t>( m_floatOps.size() + m_stateMachines.size() );
+		compiled.floatSlotCount = m_networkTimeSlot + 1;
+		compiled.networkTimeSlot = m_networkTimeSlot;
 		for( const auto& program : m_programs )
 		{
 			compiled.arenaSize = std::max( compiled.arenaSize, program.GetTempArenaSize() );
@@ -1268,10 +1285,8 @@ void CollectExpressionErrors( const can::NetworkData& data, const std::string& p
 	{
 		parameterNames.push_back( ToStdString( parameter.name ) );
 	}
-	if( std::find( parameterNames.begin(), parameterNames.end(), STATE_TIME_VARIABLE ) == parameterNames.end() )
-	{
-		parameterNames.emplace_back( STATE_TIME_VARIABLE );
-	}
+	AddBuiltInVariable( parameterNames, STATE_TIME_VARIABLE );
+	AddBuiltInVariable( parameterNames, NETWORK_TIME_VARIABLE );
 	for( const auto& graph : data.graphs )
 	{
 		for( const auto& expression : graph.expressionNodes )
@@ -1281,6 +1296,7 @@ void CollectExpressionErrors( const can::NetworkData& data, const std::string& p
 			{
 				names.push_back( ToStdString( name ) );
 			}
+			AddBuiltInVariable( names, NETWORK_TIME_VARIABLE );
 			if( !expression.expression.empty() )
 			{
 				check( ToStdString( expression.expression ), names );

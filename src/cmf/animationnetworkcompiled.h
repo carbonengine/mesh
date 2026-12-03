@@ -408,10 +408,13 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	uint32_t boneCount = 0;
 	const can::Parameter* parameters = nullptr;
 
-	/** Float slots: parameters, then constants, then expression results, then the state time of each state machine. */
+	/** Float slots: parameters, then constants, then expression results, then the state time of each state machine,
+	* then the network time. */
 	uint32_t parameterCount = 0;
 	uint32_t constantCount = 0;
 	uint32_t floatSlotCount = 0;
+	/** Float slot holding the total time passed to the instance, read by expressions. */
+	uint32_t networkTimeSlot = 0;
 	const float* constants = nullptr;
 
 	const FloatOp* floatOps = nullptr;

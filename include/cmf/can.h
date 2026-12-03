@@ -450,7 +450,7 @@ struct SubgraphNode
 /** @brief Data of Expression nodes. */
 struct ExpressionNode
 {
-	/** Expression source text. */
+	/** Expression source text; it can also use the built-in networkTime variable unless an input has that name. */
 	String expression;
 	/** Input variable names; each one is a Float input socket of the node. */
 	Span<String> inputNames;
@@ -467,7 +467,7 @@ struct ExpressionNode
 /** @brief Kind of condition that activates a state machine transition. */
 enum class TransitionCondition : uint8_t
 {
-	/** A numerical expression over the network parameters and stateTime; satisfied when it is not zero. */
+	/** A numerical expression over the network parameters, stateTime and networkTime; satisfied when it is not zero. */
 	Expression,
 	/** Satisfied when the animation of the source state finishes. States whose Output is not fed directly by a
 	* non-looping AnimationSample never finish. */

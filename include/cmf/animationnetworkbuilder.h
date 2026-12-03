@@ -168,9 +168,11 @@ struct AnimationBoneWeightsSettings
 /** @brief Settings of Expression nodes. */
 struct AnimationExpressionSettings
 {
-	/** Expression source text. */
+	/** Expression source text. Besides the inputs it can use the built-in networkTime variable, the total time
+	* passed to the network instance in seconds. */
 	std::string expression;
-	/** Input variable names; each one is a Float input socket of the node. */
+	/** Input variable names; each one is a Float input socket of the node. An input named networkTime hides the
+	* built-in variable. */
 	std::vector<std::string> inputNames;
 };
 
@@ -348,8 +350,8 @@ struct AnimationTransition
 	/** Kind of condition that activates the transition. */
 	AnimationTransitionCondition condition = AnimationTransitionCondition::Expression;
 	/** Expression condition: expression over the network parameters and the built-in stateTime variable (seconds
-	* spent in the source state). The transition is taken when it is not zero. A parameter named stateTime hides the
-	* built-in variable. */
+	* spent in the source state) and networkTime variable (total time passed to the network instance in seconds). The
+	* transition is taken when it is not zero. A parameter with the name of a built-in variable hides it. */
 	std::string expression;
 	/** Timeout condition: time in seconds the machine stays in the source state before taking the transition. */
 	float timeout = 0.f;
@@ -577,7 +579,8 @@ public:
 	/** @brief Sets the expression of an Expression node.
 	* The expression is parsed immediately; parse errors are returned and leave the node unchanged.
 	* @param expression Expression text, for example `clamp01( speed / 4 )`.
-	* @param inputNames Names of the variables used in the expression; each becomes a Float input socket.
+	* @param inputNames Names of the variables used in the expression; each becomes a Float input socket. The
+	* expression can also use the built-in networkTime variable unless an input has that name.
 	*/
 	CARBON_MESH_EXPORT ValidationResult SetExpression( AnimationNodeId node, std::string_view expression, std::vector<std::string> inputNames );
 

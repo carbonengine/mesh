@@ -565,6 +565,48 @@ TEST_F( StateMachineFixture, ParameterNamedStateTimeHidesTheBuiltInVariable )
 	EXPECT_EQ( GetCurrentState( instance ), 1u );
 }
 
+TEST_F( StateMachineFixture, NetworkTimeIsAvailableInExpressions )
+{
+	AddSampleState( "Walk", MOVE_ANIMATION );
+	AddSampleState( "Lift", LIFT_ANIMATION );
+	// Unlike stateTime, networkTime keeps running when the state changes
+	graph.AddTransition( machine, ExpressionTransition( 0, 1, "networkTime >= 1 && networkTime < 2" ) );
+	graph.AddTransition( machine, ExpressionTransition( 1, 0, "networkTime >= 2" ) );
+	LoadNetwork();
+
+	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( THREE_QUARTERS );
+	instance.Evaluate();
+	EXPECT_EQ( GetCurrentState( instance ), 0u );
+	instance.Update( HALF );
+	instance.Evaluate();
+	EXPECT_EQ( GetCurrentState( instance ), 1u );
+	instance.Update( HALF );
+	instance.Evaluate();
+	EXPECT_EQ( GetCurrentState( instance ), 1u );
+	instance.Update( HALF );
+	instance.Evaluate();
+	EXPECT_EQ( GetCurrentState( instance ), 0u );
+}
+
+TEST_F( StateMachineFixture, ParameterNamedNetworkTimeHidesTheBuiltInVariable )
+{
+	const auto networkTime = AddParameter( "networkTime" );
+	AddSampleState( "Walk", MOVE_ANIMATION );
+	AddSampleState( "Lift", LIFT_ANIMATION );
+	graph.AddTransition( machine, ExpressionTransition( 0, 1, "networkTime >= 1" ) );
+	LoadNetwork();
+
+	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( TWO );
+	instance.Evaluate();
+	EXPECT_EQ( GetCurrentState( instance ), 0u );
+	instance.SetParameter( networkTime, 1.f );
+	instance.Update( 0.f );
+	instance.Evaluate();
+	EXPECT_EQ( GetCurrentState( instance ), 1u );
+}
+
 TEST_F( StateMachineFixture, TimeoutTransitionsAreTakenAfterTheTimeout )
 {
 	AddSampleState( "Walk", MOVE_ANIMATION );

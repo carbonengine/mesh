@@ -282,6 +282,23 @@ const can::Graph& GetStateGraph( const can::NetworkData& data, const can::Graph&
 /** Name of the built-in variable of transition expressions holding the time spent in the current state. */
 constexpr const char* STATE_TIME_VARIABLE = "stateTime";
 
+/** Name of the built-in variable of Expression nodes and transition expressions holding the total time passed to the
+* network instance. */
+constexpr const char* NETWORK_TIME_VARIABLE = "networkTime";
+
+/** Appends a built-in variable name to the variable names of an expression unless one of them hides it. */
+inline void AddBuiltInVariable( std::vector<std::string>& names, const char* name )
+{
+	for( const auto& existing : names )
+	{
+		if( existing == name )
+		{
+			return;
+		}
+	}
+	names.emplace_back( name );
+}
+
 /** Socket queries on nodes stored in a CAN file, including Subgraph nodes. The data must be valid. */
 uint32_t GetInputCount( const can::NetworkData& data, const can::Graph& graph, const can::Node& node );
 uint32_t GetOutputCount( const can::NetworkData& data, const can::Graph& graph, const can::Node& node );

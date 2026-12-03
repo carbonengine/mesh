@@ -74,6 +74,14 @@ name of the expression becomes an input socket of the node. Expressions are pars
 logical operators, the ternary operator and functions such as ``min``, ``max``, ``abs``, ``sqrt``, ``sin`` and
 ``cos``.
 
+Expressions can also use the built-in ``networkTime`` variable, the total time in seconds passed to
+``AnimationNetworkInstance::Update`` (the value of ``GetTime``). It needs no input socket, so an expression such as
+``0.5 + 0.5 * sin( networkTime * 2 )`` oscillates on its own. An input named ``networkTime`` hides the built-in
+variable. The time is a float that keeps growing, so after many hours of play its precision drops to milliseconds;
+expressions that need smooth periodic motion over long sessions should take the time from a parameter instead.
+Versions of the library from before ``networkTime`` was added report expressions that use it as invalid when the
+network is loaded.
+
 Subgraphs
 ^^^^^^^^^
 
@@ -98,8 +106,9 @@ current state are checked, and the first one that holds is taken; at most one tr
 The conditions are:
 
 * **Expression**: an expression like the ones of Expression nodes, true when it is not 0. It uses the control
-  parameters by name and ``stateTime``, the time in seconds spent in the current state, for example
-  ``speed > 2 || stateTime > 5``. A parameter named ``stateTime`` hides the built-in variable.
+  parameters by name, ``stateTime``, the time in seconds spent in the current state, and ``networkTime`` (see
+  `Expressions`_), for example ``speed > 2 || stateTime > 5``. A parameter named ``stateTime`` or ``networkTime``
+  hides the built-in variable.
 * **Animation finished**: true when the animation of the current state reaches its end. Only states whose Output node
   is connected directly to an AnimationSample node (possibly through subgraphs) with an unconnected ``loop`` input of
   0 and an unconnected ``time`` input finish; other nodes may drive its ``speed``. States connected directly to a

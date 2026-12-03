@@ -1255,7 +1255,9 @@ ValidationResult AnimationGraphBuilder::SetExpression( AnimationNodeId node, std
 		}
 	}
 	std::string text( expression );
-	result = ParseExpression( text, inputNames );
+	auto variableNames = inputNames;
+	detail::AddBuiltInVariable( variableNames, detail::NETWORK_TIME_VARIABLE );
+	result = ParseExpression( text, variableNames );
 	if( !result )
 	{
 		return result;
@@ -2476,16 +2478,14 @@ void AnimationNetworkBuilder::ValidateStateMachine( const AnimationGraphBuilder&
 ValidationResult AnimationNetworkBuilder::ParseTransitionExpression( const std::string& expression ) const
 {
 	std::vector<std::string> names;
-	names.reserve( m_parameters.size() + 1 );
+	names.reserve( m_parameters.size() + 2 );
 	for( const auto& parameter : m_parameters )
 	{
 		names.push_back( parameter.name );
 	}
 	// A parameter with the same name hides the built-in variable
-	if( FindParameter( detail::STATE_TIME_VARIABLE ) == INVALID_PARAMETER )
-	{
-		names.emplace_back( detail::STATE_TIME_VARIABLE );
-	}
+	detail::AddBuiltInVariable( names, detail::STATE_TIME_VARIABLE );
+	detail::AddBuiltInVariable( names, detail::NETWORK_TIME_VARIABLE );
 	return ParseExpression( expression, names );
 }
 

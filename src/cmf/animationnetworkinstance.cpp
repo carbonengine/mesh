@@ -241,6 +241,7 @@ void AnimationNetworkInstance::Update( float deltaTime )
 	m_time += deltaTime;
 	// Parameters occupy the first float slots
 	std::copy( m_parameters, m_parameters + m_compiled->parameterCount, m_floats );
+	m_floats[m_compiled->networkTimeSlot] = m_time;
 	EvaluateFloats();
 	AdvancePlayheads( deltaTime );
 	UpdateBlendSpaces( deltaTime );

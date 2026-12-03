@@ -64,6 +64,8 @@ Properties
    The **Properties** panel edits the selected node: its name, its settings (for example the animation of an
    AnimationSample node or the text of an Expression node) and the constants of value inputs that have no edge.
    Boolean inputs such as ``loop`` are shown as checkboxes and Integer inputs such as ``selector`` as whole numbers.
+   Expressions can use the built-in ``networkTime`` variable without an input; the preview restarts it from 0 whenever
+   it rebuilds the network after an edit.
    With no node selected, it edits the skeleton of the network and the preview meshes.
 
 Subgraphs
@@ -113,7 +115,7 @@ The start state has a green border and an arrow pointing at it; set it with **Se
 of a state or in the **Properties** panel. While the preview plays, the current state is highlighted.
 
 With a state selected, the **Properties** panel edits its name and lists its transitions. With a transition selected,
-it edits the condition: an expression over the parameters and ``stateTime``, the end of the animation of the state, or
+it edits the condition: an expression over the parameters, ``stateTime`` and ``networkTime``, the end of the animation of the state, or
 a timeout. It also edits the blend duration. Transitions with problems, such as an expression that doesn't parse, are
 drawn red and explained in the panel. With nothing selected, the panel edits the node: its name, its start state and
 whether it resumes its previous state when it becomes active again.

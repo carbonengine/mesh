@@ -449,6 +449,41 @@ TEST_F( InstanceFixture, ExpressionsComputeFloatInputs )
 	ExpectPose( instance, Blend( RestPose(), Sample( MOVE_INDEX, 1.f ), QUARTER ) );
 }
 
+TEST_F( InstanceFixture, NetworkTimeIsAvailableInExpressions )
+{
+	const auto expression = graph.AddNode( cmf::AnimationNodeType::Expression );
+	ExpectOk( graph.SetExpression( expression, "networkTime / 4", {} ) );
+	const auto blend = graph.AddNode( cmf::AnimationNodeType::Blend );
+	Connect( graph.AddNode( cmf::AnimationNodeType::RestPose ), blend, 0 );
+	Connect( AddSample( MOVE_ANIMATION ), blend, 1 );
+	Connect( expression, blend, 2 );
+	LoadNetwork( blend );
+
+	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( HALF );
+	instance.Update( HALF );
+	instance.Evaluate();
+	ExpectPose( instance, Blend( RestPose(), Sample( MOVE_INDEX, 1.f ), QUARTER ) );
+}
+
+TEST_F( InstanceFixture, InputNamedNetworkTimeHidesTheBuiltInVariable )
+{
+	const auto weight = AddParameter( "weight", QUARTER );
+	const auto expression = graph.AddNode( cmf::AnimationNodeType::Expression );
+	ExpectOk( graph.SetExpression( expression, "networkTime", { "networkTime" } ) );
+	Connect( AddParameterNode( weight ), expression, 0 );
+	const auto blend = graph.AddNode( cmf::AnimationNodeType::Blend );
+	Connect( graph.AddNode( cmf::AnimationNodeType::RestPose ), blend, 0 );
+	Connect( AddSample( MOVE_ANIMATION ), blend, 1 );
+	Connect( expression, blend, 2 );
+	LoadNetwork( blend );
+
+	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 1.f );
+	instance.Evaluate();
+	ExpectPose( instance, Blend( RestPose(), Sample( MOVE_INDEX, 1.f ), QUARTER ) );
+}
+
 TEST_F( InstanceFixture, SubgraphBehavesLikeTheEquivalentFlatGraph )
 {
 	// Subgraph blending its pose input with Lift by its alpha input

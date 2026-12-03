@@ -263,6 +263,10 @@ TEST_F( NetworkFixture, ExpressionIsParsedWhenSet )
 	EXPECT_FALSE( graph.SetExpression( expression, "unknown + 1", {} ) );
 	EXPECT_FALSE( graph.SetExpression( expression, "a", { "a", "a" } ) );
 	EXPECT_EQ( graph.GetSettings<cmf::AnimationExpressionSettings>( expression )->expression, "min( speed / 4, 1 ) * weight" ) << "failed calls leave the node unchanged";
+
+	// The built-in networkTime variable doesn't add an input
+	ASSERT_TRUE( graph.SetExpression( expression, "sin( networkTime * 2 )", {} ) );
+	EXPECT_EQ( graph.GetInputCount( expression ), 0u );
 }
 
 TEST_F( NetworkFixture, ParametersHaveUniqueNames )
