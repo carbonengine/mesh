@@ -1,6 +1,7 @@
 # Copyright © 2026 CCP ehf.
 
 set(CANEDIT_TEST_SOURCES
+    additiveblendtest.cpp
     blend1dtest.cpp
     blend2dtest.cpp
     clipboardtest.cpp

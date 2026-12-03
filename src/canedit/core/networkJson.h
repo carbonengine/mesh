@@ -46,7 +46,10 @@ private:
 	void ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId id, cmf::AnimationNodeType type, const nlohmann::json& json );
 	/** Reads a smoothing mode of a Blend1D or Blend2D node from the key, reporting unknown modes. */
 	cmf::AnimationBlendSmoothing ReadSmoothing( const nlohmann::json& json, const char* key, cmf::AnimationBlendSmoothing fallback );
-	/** Reads the grid of a Blend1D or Blend2D node; Blend1D nodes only have an x grid. */
+	/** Reads the settings of a blend space node. */
+	template <typename Settings>
+	Settings ReadBlendSpace( const nlohmann::json& json );
+	/** Reads the grid of a blend space node; Blend1D and AdditiveBlend1D nodes only have an x grid. */
 	void ReadBlendGrid( cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId id, bool twoDimensional, const nlohmann::json& json );
 	/** Reads the grid of an axis, reporting values that are not counts and limiting them to MAX_BLEND_GRID. */
 	uint32_t ReadGridCount( const nlohmann::json& json, const char* key );

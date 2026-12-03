@@ -12,6 +12,7 @@
 #include <cstring>
 #include <numeric>
 #include <set>
+#include <type_traits>
 #include <variant>
 
 namespace cmf
@@ -218,6 +219,10 @@ AnimationNodeSettings CreateSettings( AnimationNodeType type )
 		return AnimationBlend1DSettings{};
 	case AnimationNodeType::Blend2D:
 		return AnimationBlend2DSettings{};
+	case AnimationNodeType::AdditiveBlend1D:
+		return AnimationAdditiveBlend1DSettings{};
+	case AnimationNodeType::AdditiveBlend2D:
+		return AnimationAdditiveBlend2DSettings{};
 	case AnimationNodeType::RestPose:
 	case AnimationNodeType::Blend:
 	case AnimationNodeType::AdditiveBlend:
@@ -227,37 +232,96 @@ AnimationNodeSettings CreateSettings( AnimationNodeType type )
 	return std::monostate{};
 }
 
+// True for the settings of the blend space nodes: Blend1D, Blend2D, AdditiveBlend1D and AdditiveBlend2D
+template <typename T>
+constexpr bool IS_BLEND_SPACE_SETTINGS = std::is_same_v<T, AnimationBlend1DSettings> || std::is_same_v<T, AnimationBlend2DSettings> || std::is_same_v<T, AnimationAdditiveBlend1DSettings> || std::is_same_v<T, AnimationAdditiveBlend2DSettings>;
+
+// True for the settings of the one-dimensional blend space nodes: Blend1D and AdditiveBlend1D
+template <typename T>
+constexpr bool IS_BLEND_1D_SETTINGS = std::is_same_v<T, AnimationBlend1DSettings> || std::is_same_v<T, AnimationAdditiveBlend1DSettings>;
+
 // Calls visitor with each animation asset path of a node: the asset of an AnimationSample node or the assets of the
-// animations of a Blend1D or Blend2D node, once per reference. Empty paths are skipped.
+// animations of a blend space node, once per reference. Empty paths are skipped.
 template <typename Visitor>
 void ForEachAnimationAsset( const AnimationNode& node, const Visitor& visitor )
 {
-	if( const auto* sample = std::get_if<AnimationSampleSettings>( &node.settings ) )
+	std::visit(
+		[&visitor]( const auto& settings ) {
+			using Settings = std::decay_t<decltype( settings )>;
+			if constexpr( std::is_same_v<Settings, AnimationSampleSettings> )
+			{
+				if( !settings.assetPath.empty() )
+				{
+					visitor( settings.assetPath );
+				}
+			}
+			else if constexpr( IS_BLEND_SPACE_SETTINGS<Settings> )
+			{
+				for( const auto& entry : settings.entries )
+				{
+					if( !entry.assetPath.empty() )
+					{
+						visitor( entry.assetPath );
+					}
+				}
+			}
+		},
+		node.settings );
+}
+
+// Returns an error message if the enumerations of the settings of a blend space node are invalid, otherwise an empty
+// string
+template <typename Settings>
+std::string ValidateBlendSpaceEnums( const Settings& settings )
+{
+	if constexpr( IS_BLEND_1D_SETTINGS<Settings> )
 	{
-		if( !sample->assetPath.empty() )
+		if( !can::IsDefinedBlendSmoothing( settings.smoothing ) )
 		{
-			visitor( sample->assetPath );
+			return "Invalid smoothing mode";
 		}
 	}
-	else if( const auto* blend = std::get_if<AnimationBlend1DSettings>( &node.settings ) )
+	else
 	{
-		for( const auto& entry : blend->entries )
+		if( !can::IsDefinedBlendSmoothing( settings.smoothingX ) || !can::IsDefinedBlendSmoothing( settings.smoothingY ) )
 		{
-			if( !entry.assetPath.empty() )
+			return "Invalid smoothing mode";
+		}
+		if( !can::IsDefinedBlend2DMode( settings.mode ) )
+		{
+			return "Invalid blend mode";
+		}
+	}
+	if constexpr( std::is_same_v<Settings, AnimationAdditiveBlend1DSettings> || std::is_same_v<Settings, AnimationAdditiveBlend2DSettings> )
+	{
+		for( const auto& entry : settings.entries )
+		{
+			if( !can::IsDefinedAdditiveBasePose( entry.basePose ) )
 			{
-				visitor( entry.assetPath );
+				return "Invalid base pose";
 			}
 		}
 	}
-	else if( const auto* blend2D = std::get_if<AnimationBlend2DSettings>( &node.settings ) )
+	return {};
+}
+
+// Returns the name of the x or y input of a blend space node
+template <typename Settings>
+std::string GetBlendSpaceInputName( const Settings& settings, uint32_t socket )
+{
+	if constexpr( IS_BLEND_1D_SETTINGS<Settings> )
 	{
-		for( const auto& entry : blend2D->entries )
+		return settings.inputName.empty() ? detail::BLEND_1D_DEFAULT_INPUT_NAME : settings.inputName;
+	}
+	else
+	{
+		const bool isX = socket == detail::BLEND_2D_X_INPUT;
+		const auto& name = isX ? settings.inputNameX : settings.inputNameY;
+		if( name.empty() )
 		{
-			if( !entry.assetPath.empty() )
-			{
-				visitor( entry.assetPath );
-			}
+			return isX ? detail::BLEND_1D_DEFAULT_INPUT_NAME : detail::BLEND_2D_DEFAULT_Y_INPUT_NAME;
 		}
+		return name;
 	}
 }
 
@@ -683,19 +747,20 @@ std::string AnimationGraphBuilder::GetInputName( AnimationSocketRef input ) cons
 	case detail::SocketLayout::NetworkReference:
 		return std::get<AnimationNetworkReferenceSettings>( node.settings ).inputs[input.socket].name;
 	case detail::SocketLayout::Fixed:
-		if( const auto* blend = std::get_if<AnimationBlend1DSettings>( &node.settings ); blend && input.socket == detail::BLEND_1D_X_INPUT )
+		if( input.socket < detail::GetBlendSpaceDimensions( node.type ) )
 		{
-			return blend->inputName.empty() ? detail::BLEND_1D_DEFAULT_INPUT_NAME : blend->inputName;
-		}
-		if( const auto* blend2D = std::get_if<AnimationBlend2DSettings>( &node.settings ); blend2D && ( input.socket == detail::BLEND_2D_X_INPUT || input.socket == detail::BLEND_2D_Y_INPUT ) )
-		{
-			const bool isX = input.socket == detail::BLEND_2D_X_INPUT;
-			const auto& name = isX ? blend2D->inputNameX : blend2D->inputNameY;
-			if( name.empty() )
-			{
-				return isX ? detail::BLEND_1D_DEFAULT_INPUT_NAME : detail::BLEND_2D_DEFAULT_Y_INPUT_NAME;
-			}
-			return name;
+			return std::visit(
+				[&input]( const auto& settings ) -> std::string {
+					if constexpr( IS_BLEND_SPACE_SETTINGS<std::decay_t<decltype( settings )>> )
+					{
+						return GetBlendSpaceInputName( settings, input.socket );
+					}
+					else
+					{
+						return {};
+					}
+				},
+				node.settings );
 		}
 		return detail::GetInputName( GetShape( node ), input.socket );
 	case detail::SocketLayout::Switch:
@@ -1049,42 +1114,40 @@ bool AnimationGraphBuilder::AreReferenceInputsOutOfDate( AnimationNodeId node ) 
 
 ValidationResult AnimationGraphBuilder::SetBlend1D( AnimationNodeId node, AnimationBlend1DSettings settings )
 {
-	ValidationResult result;
-	auto* slot = FindSlot( node, AnimationNodeType::Blend1D, result );
-	if( !slot )
-	{
-		return result;
-	}
-	if( !can::IsDefinedBlendSmoothing( settings.smoothing ) )
-	{
-		return Error( "Invalid smoothing mode" );
-	}
-	// Acquire first so that assets shared with the old entries aren't released and requested again
-	ForEachAnimationAsset( AnimationNode{ AnimationNodeType::Blend1D, {}, {}, settings }, [this]( const std::string& assetPath ) { m_network->AcquireAsset( assetPath ); } );
-	ForEachAnimationAsset( slot->node, [this]( const std::string& assetPath ) { m_network->ReleaseAsset( assetPath ); } );
-	slot->node.settings = std::move( settings );
-	MarkModified();
-	return Ok();
+	return SetBlendSpace( node, AnimationNodeType::Blend1D, std::move( settings ) );
 }
 
 ValidationResult AnimationGraphBuilder::SetBlend2D( AnimationNodeId node, AnimationBlend2DSettings settings )
 {
+	return SetBlendSpace( node, AnimationNodeType::Blend2D, std::move( settings ) );
+}
+
+ValidationResult AnimationGraphBuilder::SetAdditiveBlend1D( AnimationNodeId node, AnimationAdditiveBlend1DSettings settings )
+{
+	return SetBlendSpace( node, AnimationNodeType::AdditiveBlend1D, std::move( settings ) );
+}
+
+ValidationResult AnimationGraphBuilder::SetAdditiveBlend2D( AnimationNodeId node, AnimationAdditiveBlend2DSettings settings )
+{
+	return SetBlendSpace( node, AnimationNodeType::AdditiveBlend2D, std::move( settings ) );
+}
+
+template <typename Settings>
+ValidationResult AnimationGraphBuilder::SetBlendSpace( AnimationNodeId node, AnimationNodeType type, Settings settings )
+{
 	ValidationResult result;
-	auto* slot = FindSlot( node, AnimationNodeType::Blend2D, result );
+	auto* slot = FindSlot( node, type, result );
 	if( !slot )
 	{
 		return result;
 	}
-	if( !can::IsDefinedBlendSmoothing( settings.smoothingX ) || !can::IsDefinedBlendSmoothing( settings.smoothingY ) )
+	const auto error = ValidateBlendSpaceEnums( settings );
+	if( !error.empty() )
 	{
-		return Error( "Invalid smoothing mode" );
-	}
-	if( !can::IsDefinedBlend2DMode( settings.mode ) )
-	{
-		return Error( "Invalid blend mode" );
+		return Error( error );
 	}
 	// Acquire first so that assets shared with the old entries aren't released and requested again
-	ForEachAnimationAsset( AnimationNode{ AnimationNodeType::Blend2D, {}, {}, settings }, [this]( const std::string& assetPath ) { m_network->AcquireAsset( assetPath ); } );
+	ForEachAnimationAsset( AnimationNode{ type, {}, {}, settings }, [this]( const std::string& assetPath ) { m_network->AcquireAsset( assetPath ); } );
 	ForEachAnimationAsset( slot->node, [this]( const std::string& assetPath ) { m_network->ReleaseAsset( assetPath ); } );
 	slot->node.settings = std::move( settings );
 	MarkModified();
@@ -2278,6 +2341,14 @@ void AnimationNetworkBuilder::ValidateNode( const AnimationGraphBuilder& graph, 
 	{
 		ValidateBlend2D( *blend2D, prefix, errors, warnings );
 	}
+	else if( const auto* additive = std::get_if<AnimationAdditiveBlend1DSettings>( &node.settings ) )
+	{
+		ValidateBlend1D( *additive, prefix, errors, warnings );
+	}
+	else if( const auto* additive2D = std::get_if<AnimationAdditiveBlend2DSettings>( &node.settings ) )
+	{
+		ValidateBlend2D( *additive2D, prefix, errors, warnings );
+	}
 	else if( const auto* mask = std::get_if<AnimationNamedBoneWeightsSettings>( &node.settings ) )
 	{
 		ValidateBoneMask( skeleton, *mask, prefix, warnings );
@@ -2436,23 +2507,41 @@ void AnimationNetworkBuilder::ValidateAnimationAsset( const std::string& assetPa
 	}
 }
 
-void AnimationNetworkBuilder::ValidateBlend1D( const AnimationBlend1DSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
+template <typename Entry>
+void AnimationNetworkBuilder::ValidateBlendEntries( const std::vector<Entry>& entries, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
+{
+	for( size_t i = 0; i < entries.size(); ++i )
+	{
+		const auto& entry = entries[i];
+		const auto entryPrefix = prefix + "animation #" + std::to_string( i ) + ": ";
+		ValidateAnimationAsset( entry.assetPath, entry.animationName, entryPrefix, warnings );
+		if constexpr( std::is_same_v<Entry, AnimationAdditiveBlend1DEntry> || std::is_same_v<Entry, AnimationAdditiveBlend2DEntry> )
+		{
+			const auto* data = entry.assetPath.empty() ? nullptr : GetAssetData( entry.assetPath );
+			const auto* animation = data ? detail::FindAnimation( *data, entry.animationName ) : nullptr;
+			detail::ValidateAdditiveBase( entry.basePose, entry.baseTime, animation, entryPrefix, errors, warnings );
+		}
+	}
+}
+
+template <typename Entry>
+void AnimationNetworkBuilder::ValidateBlend1D( const AnimationBlend1DSettingsOf<Entry>& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
 {
 	detail::Blend1DValues values;
 	values.minX = settings.minX;
 	values.maxX = settings.maxX;
 	values.smoothingTime = settings.smoothingTime;
 	values.extrapolateSpeed = settings.extrapolateSpeed;
-	for( size_t i = 0; i < settings.entries.size(); ++i )
+	for( const auto& entry : settings.entries )
 	{
-		const auto& entry = settings.entries[i];
 		values.positions.push_back( entry.x );
-		ValidateAnimationAsset( entry.assetPath, entry.animationName, prefix + "animation #" + std::to_string( i ) + ": ", warnings );
 	}
+	ValidateBlendEntries( settings.entries, prefix, errors, warnings );
 	detail::ValidateBlend1DSettings( values, prefix, errors, warnings );
 }
 
-void AnimationNetworkBuilder::ValidateBlend2D( const AnimationBlend2DSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
+template <typename Entry>
+void AnimationNetworkBuilder::ValidateBlend2D( const AnimationBlend2DSettingsOf<Entry>& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
 {
 	detail::Blend2DValues values;
 	values.minX = settings.minX;
@@ -2462,12 +2551,11 @@ void AnimationNetworkBuilder::ValidateBlend2D( const AnimationBlend2DSettings& s
 	values.smoothingTimeX = settings.smoothingTimeX;
 	values.smoothingTimeY = settings.smoothingTimeY;
 	values.extrapolateSpeed = settings.extrapolateSpeed;
-	for( size_t i = 0; i < settings.entries.size(); ++i )
+	for( const auto& entry : settings.entries )
 	{
-		const auto& entry = settings.entries[i];
 		values.positions.push_back( { entry.x, entry.y } );
-		ValidateAnimationAsset( entry.assetPath, entry.animationName, prefix + "animation #" + std::to_string( i ) + ": ", warnings );
 	}
+	ValidateBlendEntries( settings.entries, prefix, errors, warnings );
 	detail::ValidateBlend2DSettings( values, prefix, errors, warnings );
 }
 
@@ -2842,9 +2930,58 @@ private:
 		return AddNodeData( graph.animationSampleNodes, data );
 	}
 
+	// Writes the animation reference of an entry of a blend space node
+	template <typename Target, typename Entry>
+	void WriteBlendEntry( Target& target, const Entry& entry )
+	{
+		// The allocated memory is zeroed, which is not the default of the indices
+		target = {};
+		target.x = entry.x;
+		if constexpr( std::is_same_v<Entry, AnimationBlend2DEntry> || std::is_same_v<Entry, AnimationAdditiveBlend2DEntry> )
+		{
+			target.y = entry.y;
+		}
+		if constexpr( std::is_same_v<Entry, AnimationAdditiveBlend1DEntry> || std::is_same_v<Entry, AnimationAdditiveBlend2DEntry> )
+		{
+			target.basePose = entry.basePose;
+			target.baseTime = entry.baseTime;
+		}
+		target.animationName = m_allocator.AllocateString( entry.animationName );
+		const auto embedded = m_builder->m_embeddedAssets.find( entry.assetPath );
+		if( embedded == m_builder->m_embeddedAssets.end() )
+		{
+			target.assetIndex = GetAssetIndex( entry.assetPath );
+		}
+		else
+		{
+			target.embeddedAnimation = GetEmbeddedAnimationIndex( embedded->first, embedded->second, entry.animationName );
+		}
+	}
+
 	uint32_t WriteSettings( const AnimationBlend1DSettings& settings, can::Graph& graph )
 	{
-		can::Blend1DNode data;
+		return AddNodeData( graph.blend1DNodes, WriteBlend1D<can::Blend1DNode, can::Blend1DEntry>( settings ) );
+	}
+
+	uint32_t WriteSettings( const AnimationAdditiveBlend1DSettings& settings, can::Graph& graph )
+	{
+		return AddNodeData( graph.additiveBlend1DNodes, WriteBlend1D<can::AdditiveBlend1DNode, can::AdditiveBlend1DEntry>( settings ) );
+	}
+
+	uint32_t WriteSettings( const AnimationBlend2DSettings& settings, can::Graph& graph )
+	{
+		return AddNodeData( graph.blend2DNodes, WriteBlend2D<can::Blend2DNode, can::Blend2DEntry>( settings ) );
+	}
+
+	uint32_t WriteSettings( const AnimationAdditiveBlend2DSettings& settings, can::Graph& graph )
+	{
+		return AddNodeData( graph.additiveBlend2DNodes, WriteBlend2D<can::AdditiveBlend2DNode, can::AdditiveBlend2DEntry>( settings ) );
+	}
+
+	template <typename Node, typename TargetEntry, typename Entry>
+	Node WriteBlend1D( const AnimationBlend1DSettingsOf<Entry>& settings )
+	{
+		Node data;
 		data.minX = settings.minX;
 		data.maxX = settings.maxX;
 		data.smoothing = settings.smoothing;
@@ -2852,32 +2989,19 @@ private:
 		data.flags = ( settings.synchronized ? can::BLEND_1D_SYNCHRONIZED : 0 ) | ( settings.extrapolateSpeed ? can::BLEND_1D_EXTRAPOLATE_SPEED : 0 );
 		data.inputName = m_allocator.AllocateString( settings.inputName );
 		auto entries = settings.entries;
-		std::stable_sort( entries.begin(), entries.end(), []( const AnimationBlend1DEntry& a, const AnimationBlend1DEntry& b ) { return a.x < b.x; } );
-		data.entries = m_allocator.AllocateSpan<can::Blend1DEntry>( entries.size() );
+		std::stable_sort( entries.begin(), entries.end(), []( const Entry& a, const Entry& b ) { return a.x < b.x; } );
+		data.entries = m_allocator.AllocateSpan<TargetEntry>( entries.size() );
 		for( size_t i = 0; i < entries.size(); ++i )
 		{
-			const auto& entry = entries[i];
-			// The allocated memory is zeroed, which is not the default of the indices
-			auto& target = data.entries[i];
-			target = {};
-			target.x = entry.x;
-			target.animationName = m_allocator.AllocateString( entry.animationName );
-			const auto embedded = m_builder->m_embeddedAssets.find( entry.assetPath );
-			if( embedded == m_builder->m_embeddedAssets.end() )
-			{
-				target.assetIndex = GetAssetIndex( entry.assetPath );
-			}
-			else
-			{
-				target.embeddedAnimation = GetEmbeddedAnimationIndex( embedded->first, embedded->second, entry.animationName );
-			}
+			WriteBlendEntry( data.entries[i], entries[i] );
 		}
-		return AddNodeData( graph.blend1DNodes, data );
+		return data;
 	}
 
-	uint32_t WriteSettings( const AnimationBlend2DSettings& settings, can::Graph& graph )
+	template <typename Node, typename TargetEntry, typename Entry>
+	Node WriteBlend2D( const AnimationBlend2DSettingsOf<Entry>& settings )
 	{
-		can::Blend2DNode data;
+		Node data;
 		data.minX = settings.minX;
 		data.maxX = settings.maxX;
 		data.minY = settings.minY;
@@ -2890,27 +3014,12 @@ private:
 		data.flags = ( settings.synchronized ? can::BLEND_2D_SYNCHRONIZED : 0 ) | ( settings.extrapolateSpeed ? can::BLEND_2D_EXTRAPOLATE_SPEED : 0 );
 		data.inputNameX = m_allocator.AllocateString( settings.inputNameX );
 		data.inputNameY = m_allocator.AllocateString( settings.inputNameY );
-		data.entries = m_allocator.AllocateSpan<can::Blend2DEntry>( settings.entries.size() );
+		data.entries = m_allocator.AllocateSpan<TargetEntry>( settings.entries.size() );
 		for( size_t i = 0; i < settings.entries.size(); ++i )
 		{
-			const auto& entry = settings.entries[i];
-			// The allocated memory is zeroed, which is not the default of the indices
-			auto& target = data.entries[i];
-			target = {};
-			target.x = entry.x;
-			target.y = entry.y;
-			target.animationName = m_allocator.AllocateString( entry.animationName );
-			const auto embedded = m_builder->m_embeddedAssets.find( entry.assetPath );
-			if( embedded == m_builder->m_embeddedAssets.end() )
-			{
-				target.assetIndex = GetAssetIndex( entry.assetPath );
-			}
-			else
-			{
-				target.embeddedAnimation = GetEmbeddedAnimationIndex( embedded->first, embedded->second, entry.animationName );
-			}
+			WriteBlendEntry( data.entries[i], settings.entries[i] );
 		}
-		return AddNodeData( graph.blend2DNodes, data );
+		return data;
 	}
 
 	uint32_t WriteSettings( const AnimationSwitchSettings& settings, can::Graph& graph )

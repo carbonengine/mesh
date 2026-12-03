@@ -3,6 +3,7 @@
 #include "document.h"
 
 #include "autoLayout.h"
+#include "blendSpaces.h"
 #include "networkJson.h"
 
 #include <nlohmann/json.hpp>
@@ -130,7 +131,7 @@ const cmf::AnimationNetworkBuilder& Document::GetNetwork() const
 
 bool IsBlendSpace( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node )
 {
-	return graph.GetSettings<cmf::AnimationBlend1DSettings>( node ) != nullptr || graph.GetSettings<cmf::AnimationBlend2DSettings>( node ) != nullptr;
+	return VisitBlendSpace( graph, node, []( const auto& /*settings*/ ) {} );
 }
 
 cmf::AnimationGraphBuilder* Document::FindGraph( const GraphPath& path )

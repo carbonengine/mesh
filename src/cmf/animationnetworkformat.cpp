@@ -53,6 +53,23 @@ constexpr std::array<SocketInfo, 4> BLEND_2D_INPUTS = { {
 	{ "loop", can::SocketType::Float, 1.f, ValueKind::Boolean },
 	{ "speed", can::SocketType::Float, 1.f },
 } };
+constexpr std::array<SocketInfo, 6> ADDITIVE_BLEND_1D_INPUTS = { {
+	{ "x", can::SocketType::Float, 0.f },
+	{ "loop", can::SocketType::Float, 1.f, ValueKind::Boolean },
+	{ "speed", can::SocketType::Float, 1.f },
+	{ "pose", can::SocketType::Pose, 0.f },
+	{ "alpha", can::SocketType::Float, 1.f },
+	{ "weights", can::SocketType::BoneWeights, 0.f },
+} };
+constexpr std::array<SocketInfo, 7> ADDITIVE_BLEND_2D_INPUTS = { {
+	{ "x", can::SocketType::Float, 0.f },
+	{ "y", can::SocketType::Float, 0.f },
+	{ "loop", can::SocketType::Float, 1.f, ValueKind::Boolean },
+	{ "speed", can::SocketType::Float, 1.f },
+	{ "pose", can::SocketType::Pose, 0.f },
+	{ "alpha", can::SocketType::Float, 1.f },
+	{ "weights", can::SocketType::BoneWeights, 0.f },
+} };
 
 /** Triangles of a Blend2D layout with a smaller area, in scaled units, come from positions on a line and are dropped. */
 constexpr float MIN_TRIANGLE_AREA = 1e-6f;
@@ -63,6 +80,7 @@ constexpr float SUPER_TRIANGLE_SCALE = 20.f;
 constexpr double HALF = 0.5;
 
 static_assert( SAMPLE_INPUTS.size() == SAMPLE_SPEED_INPUT + 1 && BLEND_INPUTS.size() == BLEND_WEIGHTS_INPUT + 1 && ADDITIVE_INPUTS.size() == ADDITIVE_WEIGHTS_INPUT + 1 && BLEND_1D_INPUTS.size() == BLEND_1D_SPEED_INPUT + 1 && BLEND_2D_INPUTS.size() == BLEND_2D_SPEED_INPUT + 1, "Socket tables must match the socket index constants" );
+static_assert( ADDITIVE_BLEND_1D_INPUTS.size() == ADDITIVE_BLEND_1D_WEIGHTS_INPUT + 1 && ADDITIVE_BLEND_1D_POSE_INPUT == BLEND_1D_SPEED_INPUT + 1 && ADDITIVE_BLEND_2D_INPUTS.size() == ADDITIVE_BLEND_2D_WEIGHTS_INPUT + 1 && ADDITIVE_BLEND_2D_POSE_INPUT == BLEND_2D_SPEED_INPUT + 1, "Additive blend spaces must start with the inputs of Blend1D and Blend2D nodes" );
 
 template <size_t Count>
 NodeTypeInfo MakeInfo( const char* name, SocketLayout layout, const std::array<SocketInfo, Count>& inputs, can::SocketType outputType, const char* outputName, bool hasData )
@@ -386,16 +404,21 @@ std::string ValidateAnimationReference( const can::NetworkData& data, uint32_t a
 	return {};
 }
 
-std::string ValidateBlend1D( const can::NetworkData& data, const can::Blend1DNode& blend )
+// Checks the animation references of the entries of a blend space and the base poses of additive blend spaces
+template <typename Entry>
+std::string ValidateBlendEntries( const can::NetworkData& data, const Span<Entry>& entries )
 {
-	if( !can::IsDefinedBlendSmoothing( blend.smoothing ) )
+	for( uint32_t i = 0; i < entries.size(); ++i )
 	{
-		return "invalid smoothing mode";
-	}
-	for( uint32_t i = 0; i < blend.entries.size(); ++i )
-	{
-		const auto& entry = blend.entries[i];
+		const auto& entry = entries[i];
 		auto error = ValidateAnimationReference( data, entry.assetIndex, entry.embeddedAnimation );
+		if constexpr( std::is_same_v<Entry, can::AdditiveBlend1DEntry> || std::is_same_v<Entry, can::AdditiveBlend2DEntry> )
+		{
+			if( error.empty() && !can::IsDefinedAdditiveBasePose( entry.basePose ) )
+			{
+				error = "invalid base pose";
+			}
+		}
 		if( !error.empty() )
 		{
 			return "animation " + std::to_string( i ) + ": " + error;
@@ -404,7 +427,20 @@ std::string ValidateBlend1D( const can::NetworkData& data, const can::Blend1DNod
 	return {};
 }
 
-std::string ValidateBlend2D( const can::NetworkData& data, const can::Blend2DNode& blend )
+// Checks a Blend1D or AdditiveBlend1D node
+template <typename Node>
+std::string ValidateBlend1D( const can::NetworkData& data, const Node& blend )
+{
+	if( !can::IsDefinedBlendSmoothing( blend.smoothing ) )
+	{
+		return "invalid smoothing mode";
+	}
+	return ValidateBlendEntries( data, blend.entries );
+}
+
+// Checks a Blend2D or AdditiveBlend2D node
+template <typename Node>
+std::string ValidateBlend2D( const can::NetworkData& data, const Node& blend )
 {
 	if( !can::IsDefinedBlendSmoothing( blend.smoothingX ) || !can::IsDefinedBlendSmoothing( blend.smoothingY ) )
 	{
@@ -414,16 +450,41 @@ std::string ValidateBlend2D( const can::NetworkData& data, const can::Blend2DNod
 	{
 		return "invalid blend mode";
 	}
-	for( uint32_t i = 0; i < blend.entries.size(); ++i )
+	return ValidateBlendEntries( data, blend.entries );
+}
+
+// Checks the type specific data of a blend space node; other nodes have no problems here
+std::string ValidateBlendSpace( const can::NetworkData& data, const can::Graph& graph, const can::Node& node )
+{
+	switch( node.type )
 	{
-		const auto& entry = blend.entries[i];
-		auto error = ValidateAnimationReference( data, entry.assetIndex, entry.embeddedAnimation );
-		if( !error.empty() )
+	case can::NodeType::Blend1D:
+		return ValidateBlend1D( data, GetNodeData<can::Blend1DNode>( graph, node ) );
+	case can::NodeType::Blend2D:
+		return ValidateBlend2D( data, GetNodeData<can::Blend2DNode>( graph, node ) );
+	case can::NodeType::AdditiveBlend1D:
+		return ValidateBlend1D( data, GetNodeData<can::AdditiveBlend1DNode>( graph, node ) );
+	case can::NodeType::AdditiveBlend2D:
+		return ValidateBlend2D( data, GetNodeData<can::AdditiveBlend2DNode>( graph, node ) );
+	default:
+		return {};
+	}
+}
+
+// Marks the assets of the animations of blend space nodes as CMF files
+template <typename Node>
+void MarkBlendSpaceAssets( const Span<Node>& nodes, std::vector<bool>& cmf )
+{
+	for( const auto& blend : nodes )
+	{
+		for( const auto& entry : blend.entries )
 		{
-			return "animation " + std::to_string( i ) + ": " + error;
+			if( entry.assetIndex != can::NO_INDEX )
+			{
+				cmf[entry.assetIndex] = true;
+			}
 		}
 	}
-	return {};
 }
 
 std::string ValidateNode( const can::NetworkData& data, size_t networkCount, const can::Graph& graph, const can::Node& node )
@@ -461,17 +522,9 @@ std::string ValidateNode( const can::NetworkData& data, size_t networkCount, con
 			return error;
 		}
 	}
-	if( node.type == can::NodeType::Blend1D )
+	if( GetBlendSpaceDimensions( node.type ) != 0 )
 	{
-		auto error = ValidateBlend1D( data, GetNodeData<can::Blend1DNode>( graph, node ) );
-		if( !error.empty() )
-		{
-			return error;
-		}
-	}
-	if( node.type == can::NodeType::Blend2D )
-	{
-		auto error = ValidateBlend2D( data, GetNodeData<can::Blend2DNode>( graph, node ) );
+		auto error = ValidateBlendSpace( data, graph, node );
 		if( !error.empty() )
 		{
 			return error;
@@ -574,26 +627,10 @@ std::string ValidateAssetKinds( const can::NetworkData& data )
 				cmf[sample.assetIndex] = true;
 			}
 		}
-		for( const auto& blend : graph.blend1DNodes )
-		{
-			for( const auto& entry : blend.entries )
-			{
-				if( entry.assetIndex != can::NO_INDEX )
-				{
-					cmf[entry.assetIndex] = true;
-				}
-			}
-		}
-		for( const auto& blend : graph.blend2DNodes )
-		{
-			for( const auto& entry : blend.entries )
-			{
-				if( entry.assetIndex != can::NO_INDEX )
-				{
-					cmf[entry.assetIndex] = true;
-				}
-			}
-		}
+		MarkBlendSpaceAssets( graph.blend1DNodes, cmf );
+		MarkBlendSpaceAssets( graph.blend2DNodes, cmf );
+		MarkBlendSpaceAssets( graph.additiveBlend1DNodes, cmf );
+		MarkBlendSpaceAssets( graph.additiveBlend2DNodes, cmf );
 		for( const auto& reference : graph.networkReferenceNodes )
 		{
 			if( reference.assetIndex != can::NO_INDEX )
@@ -808,6 +845,10 @@ NodeTypeInfo GetNodeTypeInfo( can::NodeType type )
 		return MakeInfo( "Blend1D", SocketLayout::Fixed, BLEND_1D_INPUTS, can::SocketType::Pose, "pose", true );
 	case can::NodeType::Blend2D:
 		return MakeInfo( "Blend2D", SocketLayout::Fixed, BLEND_2D_INPUTS, can::SocketType::Pose, "pose", true );
+	case can::NodeType::AdditiveBlend1D:
+		return MakeInfo( "AdditiveBlend1D", SocketLayout::Fixed, ADDITIVE_BLEND_1D_INPUTS, can::SocketType::Pose, "pose", true );
+	case can::NodeType::AdditiveBlend2D:
+		return MakeInfo( "AdditiveBlend2D", SocketLayout::Fixed, ADDITIVE_BLEND_2D_INPUTS, can::SocketType::Pose, "pose", true );
 	}
 	return MakeInfo( "Unknown", SocketLayout::Fixed, can::SocketType::Pose, "", false );
 }
@@ -982,6 +1023,10 @@ size_t GetNodeTableSize( const can::Graph& graph, can::NodeType type )
 		return graph.blend1DNodes.size();
 	case can::NodeType::Blend2D:
 		return graph.blend2DNodes.size();
+	case can::NodeType::AdditiveBlend1D:
+		return graph.additiveBlend1DNodes.size();
+	case can::NodeType::AdditiveBlend2D:
+		return graph.additiveBlend2DNodes.size();
 	case can::NodeType::RestPose:
 	case can::NodeType::Blend:
 	case can::NodeType::AdditiveBlend:
@@ -1063,6 +1108,45 @@ can::SocketType GetOutputType( const can::NetworkData& data, const can::Graph& g
 	return GetOutputType( GetShape( graph, node ) );
 }
 
+namespace
+{
+// Returns the name of the x or y input of a blend space node
+template <typename Node>
+std::string GetBlendSpaceInputName( const Node& data, uint32_t socket )
+{
+	if constexpr( std::is_same_v<Node, can::Blend1DNode> || std::is_same_v<Node, can::AdditiveBlend1DNode> )
+	{
+		return data.inputName.empty() ? BLEND_1D_DEFAULT_INPUT_NAME : ToStdString( data.inputName );
+	}
+	else
+	{
+		const auto& name = socket == BLEND_2D_X_INPUT ? data.inputNameX : data.inputNameY;
+		if( name.empty() )
+		{
+			return socket == BLEND_2D_X_INPUT ? BLEND_1D_DEFAULT_INPUT_NAME : BLEND_2D_DEFAULT_Y_INPUT_NAME;
+		}
+		return ToStdString( name );
+	}
+}
+
+std::string GetBlendSpaceInputName( const can::Graph& graph, const can::Node& node, uint32_t socket )
+{
+	switch( node.type )
+	{
+	case can::NodeType::Blend1D:
+		return GetBlendSpaceInputName( GetNodeData<can::Blend1DNode>( graph, node ), socket );
+	case can::NodeType::Blend2D:
+		return GetBlendSpaceInputName( GetNodeData<can::Blend2DNode>( graph, node ), socket );
+	case can::NodeType::AdditiveBlend1D:
+		return GetBlendSpaceInputName( GetNodeData<can::AdditiveBlend1DNode>( graph, node ), socket );
+	case can::NodeType::AdditiveBlend2D:
+		return GetBlendSpaceInputName( GetNodeData<can::AdditiveBlend2DNode>( graph, node ), socket );
+	default:
+		return {};
+	}
+}
+}
+
 std::string GetInputName( const can::NetworkData& data, const can::Graph& graph, const can::Node& node, uint32_t socket )
 {
 	switch( GetNodeTypeInfo( node.type ).layout )
@@ -1080,20 +1164,9 @@ std::string GetInputName( const can::NetworkData& data, const can::Graph& graph,
 		return name.empty() ? GetInputName( GetShape( graph, node ), socket ) : ToStdString( name );
 	}
 	case SocketLayout::Fixed:
-		if( node.type == can::NodeType::Blend1D && socket == BLEND_1D_X_INPUT )
+		if( socket < GetBlendSpaceDimensions( node.type ) )
 		{
-			const auto& name = GetNodeData<can::Blend1DNode>( graph, node ).inputName;
-			return name.empty() ? BLEND_1D_DEFAULT_INPUT_NAME : ToStdString( name );
-		}
-		if( node.type == can::NodeType::Blend2D && ( socket == BLEND_2D_X_INPUT || socket == BLEND_2D_Y_INPUT ) )
-		{
-			const auto& data = GetNodeData<can::Blend2DNode>( graph, node );
-			const auto& name = socket == BLEND_2D_X_INPUT ? data.inputNameX : data.inputNameY;
-			if( name.empty() )
-			{
-				return socket == BLEND_2D_X_INPUT ? BLEND_1D_DEFAULT_INPUT_NAME : BLEND_2D_DEFAULT_Y_INPUT_NAME;
-			}
-			return ToStdString( name );
+			return GetBlendSpaceInputName( graph, node, socket );
 		}
 		return GetInputName( GetShape( graph, node ), socket );
 	case SocketLayout::Switch:
@@ -1224,6 +1297,19 @@ void ValidateBlend1DSettings( const Blend1DValues& values, const std::string& pr
 	if( values.extrapolateSpeed && ( sorted.front() < values.minX || sorted.back() > values.maxX ) )
 	{
 		warnings.push_back( prefix + "animations outside the x range play at an extrapolated speed" );
+	}
+}
+
+void ValidateAdditiveBase( can::AdditiveBasePose basePose, float baseTime, const cmf::Animation* animation, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings )
+{
+	if( !std::isfinite( baseTime ) )
+	{
+		errors.push_back( prefix + "the base time must be finite" );
+		return;
+	}
+	if( basePose == can::AdditiveBasePose::AnimationFrame && animation != nullptr && ( baseTime < 0.f || baseTime > animation->duration ) )
+	{
+		warnings.push_back( prefix + "the base time " + std::to_string( baseTime ) + " is outside the animation; the base pose uses its closest frame" );
 	}
 }
 

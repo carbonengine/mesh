@@ -2,6 +2,8 @@
 
 #include "nodeInfo.h"
 
+#include "blendSpaces.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -64,7 +66,52 @@ void DiagnoseSample( const cmf::AnimationNetworkBuilder& network, const cmf::Ani
 	DiagnoseAnimation( network, sample.assetPath, sample.animationName, {}, "the node plays the rest pose", issues );
 }
 
-void DiagnoseBlend1D( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationBlend1DSettings& blend, NodeIssues& issues )
+// Adds the problems of the base pose of an animation of an additive node; prefix names the animation
+template <typename Entry>
+void DiagnoseBase( const cmf::AnimationNetworkBuilder& network, const Entry& entry, const std::string& prefix, NodeIssues& issues )
+{
+	if( !std::isfinite( entry.baseTime ) )
+	{
+		issues.errors.push_back( prefix + "The base time must be finite" );
+		return;
+	}
+	if( entry.basePose != cmf::AnimationAdditiveBasePose::AnimationFrame || entry.assetPath.empty() )
+	{
+		return;
+	}
+	const auto* data = network.GetAssetData( entry.assetPath );
+	const auto* animation = data ? FindAnimation( *data, entry.animationName ) : nullptr;
+	if( animation != nullptr && ( entry.baseTime < 0.f || entry.baseTime > animation->duration ) )
+	{
+		issues.warnings.push_back( prefix + "The base time is outside the animation; the base pose uses its closest frame" );
+	}
+}
+
+// Adds the problems of the animations of a blend space node
+template <typename Settings>
+void DiagnoseBlendEntries( const cmf::AnimationNetworkBuilder& network, const Settings& blend, NodeIssues& issues )
+{
+	constexpr bool additive = IS_ADDITIVE_BLEND_SPACE<Settings>;
+	for( const auto& entry : blend.entries )
+	{
+		const auto prefix = GetBlendEntryTitle( entry ) + ": ";
+		DiagnoseAnimation( network, entry.assetPath, entry.animationName, prefix, additive ? "it adds nothing" : "it plays the rest pose", issues );
+		if constexpr( additive )
+		{
+			DiagnoseBase( network, entry, prefix, issues );
+		}
+	}
+}
+
+// Returns the warning for a blend space node without animations
+template <typename Settings>
+const char* GetNoAnimationsWarning()
+{
+	return IS_ADDITIVE_BLEND_SPACE<Settings> ? "No animations are set; the node passes its pose through" : "No animations are set; the node plays the rest pose";
+}
+
+template <typename Settings>
+void DiagnoseBlend1D( const cmf::AnimationNetworkBuilder& network, const Settings& blend, NodeIssues& issues )
 {
 	if( !( blend.minX < blend.maxX ) )
 	{
@@ -76,15 +123,15 @@ void DiagnoseBlend1D( const cmf::AnimationNetworkBuilder& network, const cmf::An
 	}
 	if( blend.entries.empty() )
 	{
-		issues.warnings.emplace_back( "No animations are set; the node plays the rest pose" );
+		issues.warnings.emplace_back( GetNoAnimationsWarning<Settings>() );
 		return;
 	}
 	std::vector<float> positions;
 	for( const auto& entry : blend.entries )
 	{
 		positions.push_back( entry.x );
-		DiagnoseAnimation( network, entry.assetPath, entry.animationName, GetBlendEntryTitle( entry ) + ": ", "it plays the rest pose", issues );
 	}
+	DiagnoseBlendEntries( network, blend, issues );
 	std::sort( positions.begin(), positions.end() );
 	if( std::adjacent_find( positions.begin(), positions.end() ) != positions.end() )
 	{
@@ -96,7 +143,8 @@ void DiagnoseBlend1D( const cmf::AnimationNetworkBuilder& network, const cmf::An
 	}
 }
 
-void DiagnoseBlend2DLayout( const cmf::AnimationBlend2DSettings& blend, NodeIssues& issues )
+template <typename Settings>
+void DiagnoseBlend2DLayout( const Settings& blend, NodeIssues& issues )
 {
 	std::vector<std::pair<float, float>> positions;
 	std::vector<Vector2> points;
@@ -121,7 +169,8 @@ void DiagnoseBlend2DLayout( const cmf::AnimationBlend2DSettings& blend, NodeIssu
 	}
 }
 
-void DiagnoseBlend2D( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationBlend2DSettings& blend, NodeIssues& issues )
+template <typename Settings>
+void DiagnoseBlend2D( const cmf::AnimationNetworkBuilder& network, const Settings& blend, NodeIssues& issues )
 {
 	if( !( blend.minX < blend.maxX ) )
 	{
@@ -141,13 +190,10 @@ void DiagnoseBlend2D( const cmf::AnimationNetworkBuilder& network, const cmf::An
 	}
 	if( blend.entries.empty() )
 	{
-		issues.warnings.emplace_back( "No animations are set; the node plays the rest pose" );
+		issues.warnings.emplace_back( GetNoAnimationsWarning<Settings>() );
 		return;
 	}
-	for( const auto& entry : blend.entries )
-	{
-		DiagnoseAnimation( network, entry.assetPath, entry.animationName, GetBlendEntryTitle( entry ) + ": ", "it plays the rest pose", issues );
-	}
+	DiagnoseBlendEntries( network, blend, issues );
 	DiagnoseBlend2DLayout( blend, issues );
 }
 
@@ -254,7 +300,7 @@ const std::vector<NodeCategory>& GetNodeCategories()
 	static const std::vector<NodeCategory> categories = {
 		{ "Interface", IM_COL32( 90, 90, 110, 255 ), { Type::Output, Type::SubgraphInput } },
 		{ "Poses", IM_COL32( 150, 105, 40, 255 ), { Type::AnimationSample, Type::RestPose } },
-		{ "Blending", IM_COL32( 160, 70, 60, 255 ), { Type::Blend, Type::Blend1D, Type::Blend2D, Type::AdditiveBlend, Type::Switch, Type::RandomSwitch } },
+		{ "Blending", IM_COL32( 160, 70, 60, 255 ), { Type::Blend, Type::Blend1D, Type::Blend2D, Type::AdditiveBlend, Type::AdditiveBlend1D, Type::AdditiveBlend2D, Type::Switch, Type::RandomSwitch } },
 		{ "Values", IM_COL32( 60, 120, 70, 255 ), { Type::Parameter, Type::Expression } },
 		{ "Bone Weights", IM_COL32( 60, 90, 150, 255 ), { Type::NamedBoneWeights, Type::BoneWeights } },
 		{ "Structure", IM_COL32( 110, 70, 140, 255 ), { Type::Subgraph, Type::StateMachine, Type::NetworkReference } },
@@ -340,6 +386,10 @@ const char* GetNodeDescription( cmf::AnimationNodeType type )
 		return "Blends animations placed along an axis by the value of its x input. Double-click to edit the animations.";
 	case Type::Blend2D:
 		return "Blends animations placed in a plane by the values of its x and y inputs. Double-click to edit the animations.";
+	case Type::AdditiveBlend1D:
+		return "Blends additive animations placed along an axis by the value of its x input and adds them to a pose, scaled by alpha. Double-click to edit the animations.";
+	case Type::AdditiveBlend2D:
+		return "Blends additive animations placed in a plane by the values of its x and y inputs and adds them to a pose, scaled by alpha. Double-click to edit the animations.";
 	}
 	return "";
 }
@@ -395,15 +445,7 @@ std::string GetNodeSummary( const cmf::AnimationGraphBuilder& graph, cmf::Animat
 		return GetStateMachineSummary( *stateMachine );
 	}
 	size_t count = 0;
-	if( const auto* blend = std::get_if<cmf::AnimationBlend1DSettings>( &data->settings ) )
-	{
-		count = blend->entries.size();
-	}
-	else if( const auto* blend2D = std::get_if<cmf::AnimationBlend2DSettings>( &data->settings ) )
-	{
-		count = blend2D->entries.size();
-	}
-	else
+	if( !VisitBlendSpace( graph, node, [&count]( const auto& blend ) { count = blend.entries.size(); } ) )
 	{
 		return {};
 	}
@@ -558,13 +600,18 @@ NodeIssues DiagnoseNode( const cmf::AnimationGraphBuilder& graph, cmf::Animation
 	{
 		DiagnoseStateMachine( graph, node, *stateMachine, issues );
 	}
-	else if( const auto* blend = std::get_if<cmf::AnimationBlend1DSettings>( &data->settings ) )
+	else
 	{
-		DiagnoseBlend1D( network, *blend, issues );
-	}
-	else if( const auto* blend2D = std::get_if<cmf::AnimationBlend2DSettings>( &data->settings ) )
-	{
-		DiagnoseBlend2D( network, *blend2D, issues );
+		VisitBlendSpace( graph, node, [&network, &issues]( const auto& blend ) {
+			if constexpr( IS_BLEND_2D_SPACE<std::decay_t<decltype( blend )>> )
+			{
+				DiagnoseBlend2D( network, blend, issues );
+			}
+			else
+			{
+				DiagnoseBlend1D( network, blend, issues );
+			}
+		} );
 	}
 	return issues;
 }

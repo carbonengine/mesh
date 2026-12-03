@@ -40,11 +40,16 @@ using AnimationSocketType = can::SocketType;
 /** @brief Role of an AnimationSample node in its sync group. See can::v1::SyncRole. */
 using AnimationSyncRole = can::SyncRole;
 
-/** @brief How a Blend1D or Blend2D node smooths changes of its inputs. See can::v1::BlendSmoothing. */
+/** @brief How a Blend1D, Blend2D, AdditiveBlend1D or AdditiveBlend2D node smooths changes of its inputs. See
+* can::v1::BlendSmoothing. */
 using AnimationBlendSmoothing = can::BlendSmoothing;
 
 /** @brief How a Blend2D node blends its animations. See can::v1::Blend2DMode. */
 using AnimationBlend2DMode = can::Blend2DMode;
+
+/** @brief The pose an animation of an AdditiveBlend1D or AdditiveBlend2D node is relative to. See
+* can::v1::AdditiveBasePose. */
+using AnimationAdditiveBasePose = can::AdditiveBasePose;
 
 /** @brief Ranges of the x and y axes of a Blend2D node. */
 struct AnimationBlend2DRange
@@ -325,8 +330,7 @@ private:
 	void CollectNetworkProblems( uint32_t networkIndex, std::vector<uint32_t>& stack, Problems& problems ) const;
 	void ValidateNode( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
 	void ValidateAnimationReference( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName, const std::string& prefix, std::vector<std::string>& warnings ) const;
-	void ValidateBlend1D( uint32_t networkIndex, const can::Blend1DNode& node, const std::string& prefix, Problems& problems ) const;
-	void ValidateBlend2D( uint32_t networkIndex, const can::Blend2DNode& node, const std::string& prefix, Problems& problems ) const;
+	void ValidateBlendSpace( uint32_t networkIndex, const can::Graph& graph, const can::Node& node, const std::string& prefix, Problems& problems ) const;
 	void ValidateNetworkReference( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
 
 	AnimationAssetLoader* m_loader = nullptr;

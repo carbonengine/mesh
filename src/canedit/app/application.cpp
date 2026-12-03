@@ -2,6 +2,7 @@
 
 #include "application.h"
 
+#include "blendSpaces.h"
 #include "fileDialogs.h"
 #include "nodeInfo.h"
 
@@ -787,7 +788,7 @@ void Application::FrameView( bool selectionOnly )
 	}
 	else if( !m_session->GetBlendSpace().IsSet() )
 	{
-		// The Blend1D and Blend2D views always show all animations
+		// The blend space views always show all animations
 		m_canvas->FrameNodes( selectionOnly );
 	}
 }
@@ -939,7 +940,7 @@ void Application::DrawLayout()
 	{
 		// The weight graph or plane above the table of animations
 		const float graphHeight = ImGui::GetContentRegionAvail().y * BLEND_1D_GRAPH_HEIGHT;
-		if( m_session->GetGraph().GetSettings<cmf::AnimationBlend2DSettings>( m_session->GetBlendSpace() ) != nullptr )
+		if( GetBlendSpaceDimensions( m_session->GetGraph().GetNode( m_session->GetBlendSpace() )->type ) == 2 )
 		{
 			m_blend2DCanvas->Draw( graphHeight );
 		}

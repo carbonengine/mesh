@@ -2,6 +2,7 @@
 
 #include "networkJson.h"
 
+#include "blendSpaces.h"
 #include "syncGroups.h"
 
 #include <algorithm>
@@ -158,6 +159,31 @@ const char* Blend2DModeName( cmf::AnimationBlend2DMode mode )
 	return "Triangulation";
 }
 
+const char* BasePoseName( cmf::AnimationAdditiveBasePose basePose )
+{
+	// Every base pose needs a case; there is deliberately no default case
+	switch( basePose )
+	{
+	case cmf::AnimationAdditiveBasePose::RestPose:
+		return "RestPose";
+	case cmf::AnimationAdditiveBasePose::AnimationFrame:
+		return "AnimationFrame";
+	}
+	return "";
+}
+
+std::optional<cmf::AnimationAdditiveBasePose> BasePoseFromName( const std::string& name )
+{
+	for( const auto basePose : { cmf::AnimationAdditiveBasePose::RestPose, cmf::AnimationAdditiveBasePose::AnimationFrame } )
+	{
+		if( name == BasePoseName( basePose ) )
+		{
+			return basePose;
+		}
+	}
+	return std::nullopt;
+}
+
 std::optional<cmf::AnimationBlend2DMode> Blend2DModeFromName( const std::string& name )
 {
 	if( name == Blend2DModeName( cmf::AnimationBlend2DMode::Triangulation ) )
@@ -165,6 +191,50 @@ std::optional<cmf::AnimationBlend2DMode> Blend2DModeFromName( const std::string&
 		return cmf::AnimationBlend2DMode::Triangulation;
 	}
 	return std::nullopt;
+}
+
+// Writes the settings of a blend space node
+template <typename Settings>
+void WriteBlendSpace( const Settings& blend, Json& json )
+{
+	auto& entries = json["animations"];
+	entries = Json::array();
+	for( const auto& entry : blend.entries )
+	{
+		Json entryJson = { { "asset", entry.assetPath }, { "animation", entry.animationName }, { "x", entry.x } };
+		if constexpr( IS_BLEND_2D_SPACE<Settings> )
+		{
+			entryJson["y"] = entry.y;
+		}
+		if constexpr( IS_ADDITIVE_BLEND_SPACE<Settings> )
+		{
+			entryJson["basePose"] = BasePoseName( entry.basePose );
+			entryJson["baseTime"] = WriteFloat( entry.baseTime );
+		}
+		entries.push_back( std::move( entryJson ) );
+	}
+	json["minX"] = blend.minX;
+	json["maxX"] = blend.maxX;
+	json["synchronized"] = blend.synchronized;
+	json["extrapolateSpeed"] = blend.extrapolateSpeed;
+	if constexpr( IS_BLEND_2D_SPACE<Settings> )
+	{
+		json["inputNameX"] = blend.inputNameX;
+		json["inputNameY"] = blend.inputNameY;
+		json["minY"] = blend.minY;
+		json["maxY"] = blend.maxY;
+		json["smoothingX"] = SmoothingName( blend.smoothingX );
+		json["smoothingY"] = SmoothingName( blend.smoothingY );
+		json["smoothingTimeX"] = blend.smoothingTimeX;
+		json["smoothingTimeY"] = blend.smoothingTimeY;
+		json["mode"] = Blend2DModeName( blend.mode );
+	}
+	else
+	{
+		json["inputName"] = blend.inputName;
+		json["smoothing"] = SmoothingName( blend.smoothing );
+		json["smoothingTime"] = blend.smoothingTime;
+	}
 }
 
 Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationNodeSettings& settings, GraphJsonMode mode )
@@ -242,43 +312,16 @@ Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::Anim
 			inputs.push_back( { { "name", input.name }, { "overridden", input.overridden } } );
 		}
 	}
-	else if( const auto* blend = std::get_if<cmf::AnimationBlend1DSettings>( &settings ) )
+	else
 	{
-		auto& entries = json["animations"];
-		entries = Json::array();
-		for( const auto& entry : blend->entries )
-		{
-			entries.push_back( { { "asset", entry.assetPath }, { "animation", entry.animationName }, { "x", entry.x } } );
-		}
-		json["inputName"] = blend->inputName;
-		json["minX"] = blend->minX;
-		json["maxX"] = blend->maxX;
-		json["synchronized"] = blend->synchronized;
-		json["extrapolateSpeed"] = blend->extrapolateSpeed;
-		json["smoothing"] = SmoothingName( blend->smoothing );
-		json["smoothingTime"] = blend->smoothingTime;
-	}
-	else if( const auto* blend2D = std::get_if<cmf::AnimationBlend2DSettings>( &settings ) )
-	{
-		auto& entries = json["animations"];
-		entries = Json::array();
-		for( const auto& entry : blend2D->entries )
-		{
-			entries.push_back( { { "asset", entry.assetPath }, { "animation", entry.animationName }, { "x", entry.x }, { "y", entry.y } } );
-		}
-		json["inputNameX"] = blend2D->inputNameX;
-		json["inputNameY"] = blend2D->inputNameY;
-		json["minX"] = blend2D->minX;
-		json["maxX"] = blend2D->maxX;
-		json["minY"] = blend2D->minY;
-		json["maxY"] = blend2D->maxY;
-		json["synchronized"] = blend2D->synchronized;
-		json["extrapolateSpeed"] = blend2D->extrapolateSpeed;
-		json["smoothingX"] = SmoothingName( blend2D->smoothingX );
-		json["smoothingY"] = SmoothingName( blend2D->smoothingY );
-		json["smoothingTimeX"] = blend2D->smoothingTimeX;
-		json["smoothingTimeY"] = blend2D->smoothingTimeY;
-		json["mode"] = Blend2DModeName( blend2D->mode );
+		std::visit(
+			[&json]( const auto& blend ) {
+				if constexpr( IS_BLEND_SPACE<std::decay_t<decltype( blend )>> )
+				{
+					WriteBlendSpace( blend, json );
+				}
+			},
+			settings );
 	}
 	return json;
 }
@@ -361,8 +404,9 @@ Json WriteNode( const Document& document, const cmf::AnimationGraphBuilder& grap
 	json["position"] = { position.x, position.y };
 	json["settings"] = WriteSettings( graph.GetNetwork(), node.settings, mode );
 	// The grid of blend views is editor state; automatic grids are left out
-	const bool blend1D = node.type == cmf::AnimationNodeType::Blend1D;
-	if( blend1D || node.type == cmf::AnimationNodeType::Blend2D )
+	const auto dimensions = GetBlendSpaceDimensions( node.type );
+	const bool blend1D = dimensions == 1;
+	if( dimensions != 0 )
 	{
 		const auto grid = document.GetBlendGrid( graph, id );
 		if( grid.x != 0 )
@@ -493,9 +537,9 @@ cmf::AnimationNodeId GraphJsonReader::ReadNode( cmf::AnimationGraphBuilder& grap
 		m_document->SetNodePosition( graph, id, { position->at( 0 ).get<float>() + offset.x, position->at( 1 ).get<float>() + offset.y } );
 	}
 	ApplySettings( graph, id, *type, json.value( "settings", Json::object() ) );
-	if( *type == cmf::AnimationNodeType::Blend1D || *type == cmf::AnimationNodeType::Blend2D )
+	if( GetBlendSpaceDimensions( *type ) != 0 )
 	{
-		ReadBlendGrid( graph, id, *type == cmf::AnimationNodeType::Blend2D, json );
+		ReadBlendGrid( graph, id, GetBlendSpaceDimensions( *type ) == 2, json );
 	}
 	const auto subgraphContents = json.find( "graph" );
 	if( subgraphContents != json.end() )
@@ -746,36 +790,59 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 		Check( graph.SetReferenceInputs( id, std::move( inputs ) ) );
 		break;
 	}
-	case cmf::AnimationNodeType::Blend1D: {
-		cmf::AnimationBlend1DSettings settings;
-		for( const auto& entry : json.value( "animations", Json::array() ) )
-		{
-			settings.entries.push_back( { entry.value( "asset", "" ), entry.value( "animation", "" ), entry.value( "x", 0.f ) } );
-		}
-		settings.inputName = json.value( "inputName", settings.inputName );
-		settings.minX = json.value( "minX", settings.minX );
-		settings.maxX = json.value( "maxX", settings.maxX );
-		settings.synchronized = json.value( "synchronized", settings.synchronized );
-		settings.extrapolateSpeed = json.value( "extrapolateSpeed", settings.extrapolateSpeed );
-		settings.smoothingTime = json.value( "smoothingTime", settings.smoothingTime );
-		settings.smoothing = ReadSmoothing( json, "smoothing", settings.smoothing );
-		Check( graph.SetBlend1D( id, std::move( settings ) ) );
+	case cmf::AnimationNodeType::Blend1D:
+		Check( SetBlendSpaceSettings( graph, id, ReadBlendSpace<cmf::AnimationBlend1DSettings>( json ) ) );
+		break;
+	case cmf::AnimationNodeType::Blend2D:
+		Check( SetBlendSpaceSettings( graph, id, ReadBlendSpace<cmf::AnimationBlend2DSettings>( json ) ) );
+		break;
+	case cmf::AnimationNodeType::AdditiveBlend1D:
+		Check( SetBlendSpaceSettings( graph, id, ReadBlendSpace<cmf::AnimationAdditiveBlend1DSettings>( json ) ) );
+		break;
+	case cmf::AnimationNodeType::AdditiveBlend2D:
+		Check( SetBlendSpaceSettings( graph, id, ReadBlendSpace<cmf::AnimationAdditiveBlend2DSettings>( json ) ) );
 		break;
 	}
-	case cmf::AnimationNodeType::Blend2D: {
-		cmf::AnimationBlend2DSettings settings;
-		for( const auto& entry : json.value( "animations", Json::array() ) )
+}
+
+template <typename Settings>
+Settings GraphJsonReader::ReadBlendSpace( const Json& json )
+{
+	Settings settings;
+	for( const auto& entryJson : json.value( "animations", Json::array() ) )
+	{
+		auto& entry = settings.entries.emplace_back();
+		entry.assetPath = entryJson.value( "asset", "" );
+		entry.animationName = entryJson.value( "animation", "" );
+		entry.x = entryJson.value( "x", 0.f );
+		if constexpr( IS_BLEND_2D_SPACE<Settings> )
 		{
-			settings.entries.push_back( { entry.value( "asset", "" ), entry.value( "animation", "" ), entry.value( "x", 0.f ), entry.value( "y", 0.f ) } );
+			entry.y = entryJson.value( "y", 0.f );
 		}
+		if constexpr( IS_ADDITIVE_BLEND_SPACE<Settings> )
+		{
+			const auto basePoseName = entryJson.value( "basePose", std::string( BasePoseName( entry.basePose ) ) );
+			if( const auto basePose = BasePoseFromName( basePoseName ) )
+			{
+				entry.basePose = *basePose;
+			}
+			else
+			{
+				m_warnings->push_back( "Unknown base pose '" + basePoseName + "'" );
+			}
+			entry.baseTime = ReadFloat( entryJson.value( "baseTime", Json() ), entry.baseTime );
+		}
+	}
+	settings.minX = json.value( "minX", settings.minX );
+	settings.maxX = json.value( "maxX", settings.maxX );
+	settings.synchronized = json.value( "synchronized", settings.synchronized );
+	settings.extrapolateSpeed = json.value( "extrapolateSpeed", settings.extrapolateSpeed );
+	if constexpr( IS_BLEND_2D_SPACE<Settings> )
+	{
 		settings.inputNameX = json.value( "inputNameX", settings.inputNameX );
 		settings.inputNameY = json.value( "inputNameY", settings.inputNameY );
-		settings.minX = json.value( "minX", settings.minX );
-		settings.maxX = json.value( "maxX", settings.maxX );
 		settings.minY = json.value( "minY", settings.minY );
 		settings.maxY = json.value( "maxY", settings.maxY );
-		settings.synchronized = json.value( "synchronized", settings.synchronized );
-		settings.extrapolateSpeed = json.value( "extrapolateSpeed", settings.extrapolateSpeed );
 		settings.smoothingTimeX = json.value( "smoothingTimeX", settings.smoothingTimeX );
 		settings.smoothingTimeY = json.value( "smoothingTimeY", settings.smoothingTimeY );
 		settings.smoothingX = ReadSmoothing( json, "smoothingX", settings.smoothingX );
@@ -789,10 +856,13 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 		{
 			m_warnings->push_back( "Unknown blend mode '" + modeName + "'" );
 		}
-		Check( graph.SetBlend2D( id, std::move( settings ) ) );
-		break;
 	}
+	else
+	{
+		settings.inputName = json.value( "inputName", settings.inputName );
+		settings.smoothingTime = json.value( "smoothingTime", settings.smoothingTime );
+		settings.smoothing = ReadSmoothing( json, "smoothing", settings.smoothing );
 	}
+	return settings;
 }
-
 }

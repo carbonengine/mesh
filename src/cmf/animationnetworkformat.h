@@ -57,6 +57,34 @@ constexpr uint32_t BLEND_2D_LOOP_INPUT = 2;
 constexpr uint32_t BLEND_2D_SPEED_INPUT = 3;
 /** Name of the y input of Blend2D nodes that don't name it. */
 constexpr const char* BLEND_2D_DEFAULT_Y_INPUT_NAME = "y";
+/** AdditiveBlend1D and AdditiveBlend2D nodes have the inputs of Blend1D and Blend2D nodes, followed by the pose, alpha
+* and weights inputs. */
+constexpr uint32_t ADDITIVE_BLEND_1D_POSE_INPUT = 3;
+constexpr uint32_t ADDITIVE_BLEND_1D_ALPHA_INPUT = 4;
+constexpr uint32_t ADDITIVE_BLEND_1D_WEIGHTS_INPUT = 5;
+constexpr uint32_t ADDITIVE_BLEND_2D_POSE_INPUT = 4;
+constexpr uint32_t ADDITIVE_BLEND_2D_ALPHA_INPUT = 5;
+constexpr uint32_t ADDITIVE_BLEND_2D_WEIGHTS_INPUT = 6;
+
+/** Returns 1 for Blend1D and AdditiveBlend1D nodes, 2 for Blend2D and AdditiveBlend2D nodes and 0 for other nodes. */
+constexpr uint32_t GetBlendSpaceDimensions( can::NodeType type )
+{
+	if( type == can::NodeType::Blend1D || type == can::NodeType::AdditiveBlend1D )
+	{
+		return 1;
+	}
+	if( type == can::NodeType::Blend2D || type == can::NodeType::AdditiveBlend2D )
+	{
+		return 2;
+	}
+	return 0;
+}
+
+/** Returns true for AdditiveBlend1D and AdditiveBlend2D nodes. */
+constexpr bool IsAdditiveBlendSpace( can::NodeType type )
+{
+	return type == can::NodeType::AdditiveBlend1D || type == can::NodeType::AdditiveBlend2D;
+}
 
 /** How the sockets of a node type are defined. */
 enum class SocketLayout : uint8_t
@@ -220,10 +248,18 @@ const Span<T>& GetNodeTable( const can::Graph& graph )
 	{
 		return graph.blend1DNodes;
 	}
+	else if constexpr( std::is_same_v<T, can::Blend2DNode> )
+	{
+		return graph.blend2DNodes;
+	}
+	else if constexpr( std::is_same_v<T, can::AdditiveBlend1DNode> )
+	{
+		return graph.additiveBlend1DNodes;
+	}
 	else
 	{
-		static_assert( std::is_same_v<T, can::Blend2DNode>, "Unknown node data type" );
-		return graph.blend2DNodes;
+		static_assert( std::is_same_v<T, can::AdditiveBlend2DNode>, "Unknown node data type" );
+		return graph.additiveBlend2DNodes;
 	}
 }
 
@@ -405,4 +441,9 @@ struct Blend1DValues
 * finite or not unique and an invalid smoothing time; warnings for a node without animations and, with speed
 * extrapolation, positions outside the x range. */
 void ValidateBlend1DSettings( const Blend1DValues& values, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings );
+
+/** Adds the problems of the base pose of an animation of an AdditiveBlend1D or AdditiveBlend2D node: an error for a
+* base time that is not finite and, for an AnimationFrame base pose of a loaded animation, a warning for a base time
+* outside the animation. animation is nullptr if the animation is not set or not loaded. */
+void ValidateAdditiveBase( can::AdditiveBasePose basePose, float baseTime, const cmf::Animation* animation, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings );
 }

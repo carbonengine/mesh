@@ -79,7 +79,8 @@ struct NodeLocation
 	}
 };
 
-/** Returns true for Blend1D and Blend2D nodes, which blend animations placed along axes. */
+/** Returns true for Blend1D, Blend2D, AdditiveBlend1D and AdditiveBlend2D nodes, which blend animations placed along
+* axes. */
 [[nodiscard]] bool IsBlendSpace( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
 
 /** Value of GraphPathStep::state for steps that don't enter a state. */

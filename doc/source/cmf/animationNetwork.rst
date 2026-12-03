@@ -104,10 +104,11 @@ The conditions are:
   is connected directly to an AnimationSample node (possibly through subgraphs) with an unconnected ``loop`` input of
   0 and an unconnected ``time`` input finish; other nodes may drive its ``speed``. States connected directly to a
   Blend1D or Blend2D node with an unconnected ``loop`` input of 0 finish too, see `1D Blends`_. All other states, for example
-  looping or blended animations, never finish.
+  looping or blended animations and AdditiveBlend1D or AdditiveBlend2D nodes, never finish.
 * **Timeout**: true when the machine has spent the timeout in the current state.
 
-Entering a state restarts the playheads of all AnimationSample, Blend1D and Blend2D nodes in its graph, including
+Entering a state restarts the playheads of all AnimationSample nodes and blend space nodes (Blend1D, Blend2D,
+AdditiveBlend1D and AdditiveBlend2D) in its graph, including
 nested subgraphs and state machines, so that the state plays its animations from the start.
 
 A transition with a duration blends from the previous pose to the new state over that time: the new state fades in
@@ -170,7 +171,9 @@ Ties go to the node that comes first in the network. The weight of a node is the
 a Blend passes ``1 - alpha`` of its weight to ``poseA`` and ``alpha`` to ``poseB`` (bone weights are ignored), a
 Switch passes all of it to the selected input, a state machine shares it among the states it blends by their fade
 progress, and an AdditiveBlend passes its weight to ``pose`` and ``alpha`` times it to ``additive``. The ``base`` of an
-AdditiveBlend is subtracted, so it has weight 0 and never leads. A node used several times adds up its weights.
+AdditiveBlend is subtracted, so it has weight 0 and never leads. AdditiveBlend1D and AdditiveBlend2D nodes pass their
+weight to ``pose``, and ``alpha`` times it to their animations by their blend weights. A node used several times adds
+up its weights.
 
 Some members sync in a limited way:
 
@@ -270,10 +273,37 @@ the times differ, the point doesn't move along a straight line.
 triangles, for example to draw them in an editor. ``GetErrors`` reports positions that are not unique and ranges
 whose minimum is not below their maximum.
 
+Additive Blends
+^^^^^^^^^^^^^^^
+
+AdditiveBlend1D and AdditiveBlend2D nodes blend additive animations, for example leaning or aiming offsets, and add
+the result to a pose. They have the inputs and settings of Blend1D and Blend2D nodes, followed by a ``pose`` input with
+the pose to add to, an ``alpha`` input (default 1) and an optional ``weights`` input. Like all pose inputs, ``pose``
+must be connected.
+
+Each animation of the node has a **base pose** that it is relative to:
+
+* **Rest pose**: the rest pose of the skeleton.
+* **Animation frame** (the default): the frame of the animation itself at its **base time**, in seconds. Base times
+  outside the animation use its closest frame, and ``GetWarnings`` reports them. The base time must be finite.
+
+What an animation adds is its difference to its base pose: an animation that stands still at its base frame adds
+nothing. The node computes the difference of each contributing animation, blends the differences with the weights of
+a Blend1D or Blend2D node, scales the blended difference by ``alpha`` (clamped to [0, 1]) and, if ``weights`` is
+connected, by the weight of each bone, and applies it on top of ``pose``, like an AdditiveBlend node. For animations
+at 0 and 1 and ``x`` at 0.5, the node adds half of each difference.
+
+* At ``alpha`` 0 the node passes ``pose`` through and doesn't sample its animations; their playheads keep advancing,
+  so that they continue in place when ``alpha`` rises again.
+* Missing animations add nothing, and a node without animations passes ``pose`` through.
+* The base poses are sampled once, when the network is prepared, and shared by all instances.
+* The node finishes an animation cycle when ``pose`` does, like an AdditiveBlend node, so a state whose Output node
+  is connected to it never finishes by **Animation finished**.
+
 Assets
 ^^^^^^
 
-The network references a CMF file with the skeleton it animates, and AnimationSample, Blend1D and Blend2D nodes
+The network references a CMF file with the skeleton it animates, and AnimationSample nodes and blend space nodes
 reference CMF files with animations. NetworkReference nodes reference CAN files. Files are referenced by asset path. Paths are resolved by an
 asset loader that the application provides (see `The Asset Loader`_), unless a file with the same path is embedded in
 the network (see `Embedding Assets`_).
@@ -360,6 +390,14 @@ Node Reference
       - x, y (named by the node), loop (Boolean, default 1), speed (default 1) (Float)
       - Pose
       - Animations with their positions, input names, x and y ranges, synchronized, extrapolate speed, smoothing
+    * - AdditiveBlend1D
+      - The inputs of Blend1D, pose (Pose), alpha (Float, default 1), weights (BoneWeights)
+      - Pose
+      - The settings of Blend1D, and the base pose and base time of each animation
+    * - AdditiveBlend2D
+      - The inputs of Blend2D, pose (Pose), alpha (Float, default 1), weights (BoneWeights)
+      - Pose
+      - The settings of Blend2D, and the base pose and base time of each animation
 
 The nodes behave as follows:
 
@@ -384,6 +422,9 @@ The nodes behave as follows:
   plays the rest pose.
 * **Blend2D** blends the corners of the triangle around the point of its x and y inputs, see `2D Blends`_. A node
   without animations plays the rest pose.
+* **AdditiveBlend1D** and **AdditiveBlend2D** blend the differences of their animations to their base poses like
+  Blend1D and Blend2D nodes, and add the result to ``pose``, see `Additive Blends`_. A node without animations passes
+  ``pose`` through.
 
 Building Networks
 -----------------
@@ -572,6 +613,32 @@ are given in:
     graph.SetBlend2D( strafe, settings );
     graph.Connect( { sidewaysNode, 0 }, { strafe, 0 } );
     graph.Connect( { forwardNode, 0 }, { strafe, 1 } );
+
+``SetAdditiveBlend1D`` and ``SetAdditiveBlend2D`` set the settings of AdditiveBlend1D and AdditiveBlend2D nodes (see
+`Additive Blends`_). Their settings have the fields of the Blend1D and Blend2D settings, and their animations add a
+base pose and base time:
+
+.. code-block:: cpp
+
+    const auto lean = graph.AddNode( cmf::AnimationNodeType::AdditiveBlend1D );
+    cmf::AnimationAdditiveBlend1DSettings settings;
+    cmf::AnimationAdditiveBlend1DEntry left;
+    left.assetPath = "characters/soldier_additive.cmf";
+    left.animationName = "lean_left";
+    left.x = -1.f;
+    left.basePose = cmf::AnimationAdditiveBasePose::AnimationFrame;
+    left.baseTime = 0.f; // relative to the first frame of the animation
+    auto right = left;
+    right.animationName = "lean_right";
+    right.x = 1.f;
+    settings.entries = { left, right };
+    settings.inputName = "lean";
+    settings.minX = -1.f;
+    settings.maxX = 1.f;
+    graph.SetAdditiveBlend1D( lean, settings );
+    graph.Connect( { leanNode, 0 }, { lean, 0 } );
+    graph.Connect( { locomotion, 0 }, { lean, 3 } ); // the pose input
+    graph.Connect( { upperBody, 0 }, { lean, 5 } ); // optional bone weights
 
 Referencing Networks
 ^^^^^^^^^^^^^^^^^^^^
@@ -803,9 +870,9 @@ reproducible results.
 ``GetCurrentState`` returns the current state of a StateMachine node, identified by its graph and node index in the
 file (the indices of ``GetSaveLayout``), for example to show it in an editor. ``IsSyncLeader`` tells, the same way,
 whether an AnimationSample node leads its sync group in the last update. ``GetBlend1DInput`` returns the x value a
-Blend1D node used in the last update, after smoothing, and the input value it moves towards; pass the first to
-``cmf::GetBlend1DWeights`` to get the weights of its animations. ``GetBlend2DInput`` does the same for the x and y
-values of a Blend2D node, for ``cmf::GetBlend2DWeights``.
+Blend1D or AdditiveBlend1D node used in the last update, after smoothing, and the input value it moves towards; pass
+the first to ``cmf::GetBlend1DWeights`` to get the weights of its animations. ``GetBlend2DInput`` does the same for the
+x and y values of a Blend2D or AdditiveBlend2D node, for ``cmf::GetBlend2DWeights``.
 
 The Asset Loader
 ----------------

@@ -2,6 +2,8 @@
 
 #include "session.h"
 
+#include "blendSpaces.h"
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -45,24 +47,31 @@ void SetY( cmf::AnimationBlend2DEntry& entry, float y )
 	entry.y = y;
 }
 
-// Calls modify with a copy of the settings of a Blend1D or Blend2D node, and sets them if it returns true
+// Calls modify with a copy of the settings of a blend space node, and sets them if it returns true
 template <typename Modify>
 bool ModifyBlendSpace( cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const Modify& modify )
 {
-	if( const auto* settings = graph.GetSettings<cmf::AnimationBlend1DSettings>( node ) )
-	{
-		auto copy = *settings;
-		return modify( copy ) && static_cast<bool>( graph.SetBlend1D( node, std::move( copy ) ) );
-	}
-	if( const auto* settings = graph.GetSettings<cmf::AnimationBlend2DSettings>( node ) )
-	{
-		auto copy = *settings;
-		return modify( copy ) && static_cast<bool>( graph.SetBlend2D( node, std::move( copy ) ) );
-	}
-	return false;
+	bool modified = false;
+	VisitBlendSpace( graph, node, [&graph, node, &modify, &modified]( const auto& settings ) {
+		auto copy = settings;
+		modified = modify( copy ) && static_cast<bool>( SetBlendSpaceSettings( graph, node, copy ) );
+	} );
+	return modified;
 }
 
-void AddEntries( cmf::AnimationBlend1DSettings& settings, const std::vector<std::string>& assetPaths )
+// Returns a new animation of a blend space; the animations of additive nodes are relative to their first frame
+template <typename Entry>
+Entry MakeEntry( const std::string& assetPath, float x, float y )
+{
+	Entry entry;
+	entry.assetPath = assetPath;
+	entry.x = x;
+	SetY( entry, y );
+	return entry;
+}
+
+template <typename Entry>
+void AddEntries( cmf::AnimationBlend1DSettingsOf<Entry>& settings, const std::vector<std::string>& assetPaths )
 {
 	const bool wasEmpty = settings.entries.empty();
 	for( const auto& path : assetPaths )
@@ -75,7 +84,7 @@ void AddEntries( cmf::AnimationBlend1DSettings& settings, const std::vector<std:
 			const float spacing = count > 1.f ? ( highest->x - lowest->x ) / ( count - 1.f ) : 1.f;
 			x = highest->x + ( spacing > 0.f ? spacing : 1.f );
 		}
-		settings.entries.push_back( { path, {}, x } );
+		settings.entries.push_back( MakeEntry<Entry>( path, x, 0.f ) );
 	}
 	if( wasEmpty )
 	{
@@ -85,7 +94,8 @@ void AddEntries( cmf::AnimationBlend1DSettings& settings, const std::vector<std:
 }
 
 // Returns the first point of a spiral around the center of the ranges that is not close to an animation
-std::pair<float, float> FindFreePosition( const cmf::AnimationBlend2DSettings& settings )
+template <typename Entry>
+std::pair<float, float> FindFreePosition( const cmf::AnimationBlend2DSettingsOf<Entry>& settings )
 {
 	const float width = settings.maxX > settings.minX ? settings.maxX - settings.minX : 1.f;
 	const float height = settings.maxY > settings.minY ? settings.maxY - settings.minY : 1.f;
@@ -108,14 +118,15 @@ std::pair<float, float> FindFreePosition( const cmf::AnimationBlend2DSettings& s
 	return position;
 }
 
-void AddEntries( cmf::AnimationBlend2DSettings& settings, const std::vector<std::string>& assetPaths )
+template <typename Entry>
+void AddEntries( cmf::AnimationBlend2DSettingsOf<Entry>& settings, const std::vector<std::string>& assetPaths )
 {
 	if( !settings.entries.empty() )
 	{
 		for( const auto& path : assetPaths )
 		{
 			const auto [x, y] = FindFreePosition( settings );
-			settings.entries.push_back( { path, {}, x, y } );
+			settings.entries.push_back( MakeEntry<Entry>( path, x, y ) );
 		}
 		return;
 	}
@@ -129,11 +140,11 @@ void AddEntries( cmf::AnimationBlend2DSettings& settings, const std::vector<std:
 	{
 		if( i == 0 )
 		{
-			settings.entries.push_back( { assetPaths[i], {}, 0.f, 0.f } );
+			settings.entries.push_back( MakeEntry<Entry>( assetPaths[i], 0.f, 0.f ) );
 			continue;
 		}
 		const float angle = HALF_PI - TWO_PI * static_cast<float>( i - 1 ) / onCircle;
-		settings.entries.push_back( { assetPaths[i], {}, round( std::cos( angle ) ), round( std::sin( angle ) ) } );
+		settings.entries.push_back( MakeEntry<Entry>( assetPaths[i], round( std::cos( angle ) ), round( std::sin( angle ) ) ) );
 	}
 }
 
@@ -910,11 +921,8 @@ uint32_t EditorSession::GetBlendSpaceEntryCount() const
 	{
 		return 0;
 	}
-	const auto& graph = GetGraph();
-	if( const auto* settings = graph.GetSettings<cmf::AnimationBlend1DSettings>( blend ) )
-	{
-		return static_cast<uint32_t>( settings->entries.size() );
-	}
-	return static_cast<uint32_t>( graph.GetSettings<cmf::AnimationBlend2DSettings>( blend )->entries.size() );
+	uint32_t count = 0;
+	VisitBlendSpace( GetGraph(), blend, [&count]( const auto& settings ) { count = static_cast<uint32_t>( settings.entries.size() ); } );
+	return count;
 }
 }

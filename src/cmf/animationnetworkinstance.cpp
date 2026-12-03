@@ -749,7 +749,19 @@ void AnimationNetworkInstance::MarkBlendSpaceInputs( uint32_t opIndex, bool need
 	{
 		return;
 	}
-	const float weight = m_opWeights[opIndex];
+	float weight = m_opWeights[opIndex];
+	if( compiled.blendSpaces[op.data].additive )
+	{
+		// The animations are added to the pose input by alpha; at 0, they are not sampled. The decision depends on
+		// alpha alone, like in ExecuteAdditiveBlendSpace: a node needed with no weight still samples them.
+		MarkInput( op.inputs[0], weight );
+		const float alpha = Clamp01( m_floats[op.floatSlot] );
+		if( alpha <= 0.f )
+		{
+			return;
+		}
+		weight *= alpha;
+	}
 	const auto* inputs = compiled.switchInputs + op.firstInput;
 	for( const auto& contributor : state.contributors )
 	{
@@ -900,6 +912,11 @@ uint32_t AnimationNetworkInstance::GetBlendSpaceDominantEntry( uint32_t blendInd
 bool AnimationNetworkInstance::BlendSpaceCycles( uint32_t opIndex )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
+	if( m_compiled->blendSpaces[op.data].additive )
+	{
+		// Like AdditiveBlend nodes, additive blend spaces cycle with their pose input
+		return InputCycles( op.inputs[0] );
+	}
 	if( m_compiled->blendSpaces[op.data].synchronized )
 	{
 		return m_blendSpaceStates[op.data].cycled;
@@ -927,6 +944,11 @@ void AnimationNetworkInstance::ExecuteBlendSpace( uint32_t opIndex )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
+	if( compiled.blendSpaces[op.data].additive )
+	{
+		ExecuteAdditiveBlendSpace( opIndex );
+		return;
+	}
 	const auto& contributors = m_blendSpaceStates[op.data].contributors;
 	const auto* inputs = compiled.switchInputs + op.firstInput;
 	const auto* items = contributors.begin();
@@ -942,6 +964,58 @@ void AnimationNetworkInstance::ExecuteBlendSpace( uint32_t opIndex )
 	if( contributors.count == 3 )
 	{
 		detail::BlendTransforms( output, output, m_opOutputs[inputs[items[2].entry]], compiled.boneCount, items[2].weight );
+	}
+	m_opOutputs[opIndex] = output;
+}
+
+// Blends the differences of the contributing animations to their base poses like ExecuteBlendSpace blends the
+// animations, and adds the result to the pose input, scaled by alpha and the bone weights
+void AnimationNetworkInstance::ExecuteAdditiveBlendSpace( uint32_t opIndex )
+{
+	const auto& compiled = *m_compiled;
+	const auto& op = compiled.poseOps[opIndex];
+	const float alpha = Clamp01( m_floats[op.floatSlot] );
+	if( alpha <= 0.f )
+	{
+		PassThrough( opIndex, op.inputs[0] );
+		return;
+	}
+	const auto& info = compiled.blendSpaces[op.data];
+	const auto& contributors = m_blendSpaceStates[op.data].contributors;
+	const auto* inputs = compiled.switchInputs + op.firstInput;
+	// Animation pose and inverse base pose of each contributor; missing animations have no base pose and add nothing
+	std::array<const Transform*, detail::MAX_BLEND_CONTRIBUTORS> poses = {};
+	std::array<const Transform*, detail::MAX_BLEND_CONTRIBUTORS> inverseBases = {};
+	for( uint32_t i = 0; i < contributors.count; ++i )
+	{
+		const auto& contributor = *( contributors.begin() + i );
+		const auto inverseBase = compiled.blendSpaceEntries[info.firstEntry + contributor.entry].inverseBase;
+		*( poses.data() + i ) = m_opOutputs[inputs[contributor.entry]];
+		*( inverseBases.data() + i ) = inverseBase == can::NO_INDEX ? nullptr : compiled.additiveBases + static_cast<size_t>( inverseBase ) * compiled.boneCount;
+	}
+	const auto difference = [&poses, &inverseBases]( uint32_t contributor, uint32_t bone ) {
+		const auto* inverseBase = *( inverseBases.data() + contributor );
+		return inverseBase == nullptr ? Transform{} : Multiply( inverseBase[bone], ( *( poses.data() + contributor ) )[bone] );
+	};
+	const auto* items = contributors.begin();
+	const float secondAlpha = contributors.count > 1 ? items[1].weight / ( items[0].weight + items[1].weight ) : 0.f;
+	const float thirdAlpha = contributors.count > 2 ? items[2].weight : 0.f;
+	const auto* pose = m_opOutputs[op.inputs[0]];
+	const auto* weights = op.boneWeights == can::NO_INDEX ? nullptr : compiled.boneWeights + static_cast<size_t>( op.boneWeights ) * compiled.boneCount;
+	auto* output = GetPoseSlot( op.outputSlot );
+	for( uint32_t b = 0; b < compiled.boneCount; ++b )
+	{
+		auto blended = difference( 0, b );
+		if( contributors.count > 1 )
+		{
+			blended = Lerp( blended, difference( 1, b ), secondAlpha );
+		}
+		if( contributors.count > 2 )
+		{
+			blended = Lerp( blended, difference( 2, b ), thirdAlpha );
+		}
+		const float boneAlpha = weights == nullptr ? alpha : weights[b] * alpha;
+		output[b] = Multiply( pose[b], Lerp( Transform{}, blended, boneAlpha ) );
 	}
 	m_opOutputs[opIndex] = output;
 }

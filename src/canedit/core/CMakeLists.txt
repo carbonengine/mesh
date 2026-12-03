@@ -8,6 +8,8 @@ set(CANEDIT_CORE_SOURCES
     assetLoader.h
     autoLayout.cpp
     autoLayout.h
+    blendSpaces.cpp
+    blendSpaces.h
     clipboard.cpp
     clipboard.h
     document.cpp

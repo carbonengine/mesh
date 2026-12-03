@@ -2,6 +2,7 @@
 
 #include "panels.h"
 
+#include "blendSpaces.h"
 #include "fileDialogs.h"
 #include "graphCanvas.h"
 #include "nodeInfo.h"
@@ -61,8 +62,11 @@ constexpr float POSITION_DRAG_SPEED = 0.005f;
 constexpr float POSITION_COLUMN_WIDTH = 6.f;
 /** Width of the file column of the Blend1D animation table relative to the animation column. */
 constexpr float FILE_COLUMN_WEIGHT = 2.f;
-/** Drag speed of smoothing times, in seconds per pixel. */
+/** Drag speed of smoothing times and base times, in seconds per pixel. */
 constexpr float SMOOTHING_TIME_DRAG_SPEED = 0.01f;
+/** Width of the base pose column of the additive animation table, relative to the font size. */
+constexpr float BASE_POSE_COLUMN_WIDTH = 9.f;
+constexpr std::array<cmf::AnimationAdditiveBasePose, 2> BASE_POSES = { cmf::AnimationAdditiveBasePose::RestPose, cmf::AnimationAdditiveBasePose::AnimationFrame };
 constexpr ImVec4 SELECTED_ROW = { 0.3f, 0.4f, 0.6f, 0.35f };
 constexpr std::array<cmf::AnimationBlendSmoothing, 2> SMOOTHING_MODES = { cmf::AnimationBlendSmoothing::Linear, cmf::AnimationBlendSmoothing::EaseInOut };
 
@@ -77,6 +81,19 @@ const char* GetSmoothingLabel( cmf::AnimationBlendSmoothing smoothing )
 		return "Ease in/out";
 	}
 	return "Linear";
+}
+
+const char* GetBasePoseLabel( cmf::AnimationAdditiveBasePose basePose )
+{
+	// Every base pose needs a case; there is deliberately no default case
+	switch( basePose )
+	{
+	case cmf::AnimationAdditiveBasePose::RestPose:
+		return "Rest pose";
+	case cmf::AnimationAdditiveBasePose::AnimationFrame:
+		return "Animation frame";
+	}
+	return "Rest pose";
 }
 
 /** Draws the grid of an axis of a blend view, 0 meaning automatic. apply sets the edited grid on the node. */
@@ -103,17 +120,7 @@ float GetPositionDragSpeed( float minimum, float maximum )
 	return std::isfinite( range ) && range > 0.f ? range * POSITION_DRAG_SPEED : DRAG_SPEED;
 }
 
-cmf::ValidationResult SetBlendSpace( cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBlend1DSettings& settings )
-{
-	return graph.SetBlend1D( node, settings );
-}
-
-cmf::ValidationResult SetBlendSpace( cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBlend2DSettings& settings )
-{
-	return graph.SetBlend2D( node, settings );
-}
-
-/** Draws the options Blend1D and Blend2D nodes share: synchronization and speed extrapolation. apply sets the edited
+/** Draws the options all blend space nodes share: synchronization and speed extrapolation. apply sets the edited
 * settings on the node. */
 template <typename Settings, typename Apply>
 void DrawBlendSpaceOptions( EditorSession& session, Settings& edited, const Apply& apply, const char* extrapolateHint )
@@ -138,7 +145,7 @@ void DrawBlendSpaceOptions( EditorSession& session, Settings& edited, const Appl
 	}
 }
 
-/** Draws the smoothing mode and time of an input of a Blend1D or Blend2D node. apply sets the edited settings on the
+/** Draws the smoothing mode and time of an input of a blend space node. apply sets the edited settings on the
 * node. */
 template <typename Apply>
 void DrawSmoothing( EditorSession& session, cmf::AnimationBlendSmoothing& mode, float& time, const Apply& apply )
@@ -181,6 +188,23 @@ std::vector<std::string> GetAnimationNames( const AppContext& context, const std
 		}
 	}
 	return names;
+}
+
+/** Returns the duration of an animation of a loaded CMF file of the network, or nullopt if it is not loaded. An empty
+* name selects the first animation. */
+std::optional<float> GetAnimationDuration( const AppContext& context, const std::string& assetPath, const std::string& animationName )
+{
+	if( const auto* data = context.document->GetNetwork().GetAssetData( assetPath ) )
+	{
+		for( const auto& animation : data->animations )
+		{
+			if( animationName.empty() || cmf::ToStdString( animation.name ) == animationName )
+			{
+				return animation.duration;
+			}
+		}
+	}
+	return std::nullopt;
 }
 
 /** Shows a hint in the hint color, wrapped at the edge of the window. */
@@ -429,7 +453,7 @@ void PalettePanel::Draw( AppContext& context, GraphCanvas& canvas )
 	ImGui::EndDisabled();
 }
 
-// Blend1D and Blend2D animations
+// Blend space animations
 
 void BlendSpaceEntriesPanel::Draw( AppContext& context )
 {
@@ -450,26 +474,32 @@ void BlendSpaceEntriesPanel::Draw( AppContext& context )
 		}
 		session.AddBlendSpaceEntries( references );
 	}
-	if( const auto* blend = graph.GetSettings<cmf::AnimationBlend1DSettings>( node ) )
-	{
+	VisitBlendSpace( graph, node, [this, &context, &graph, node]( const auto& settings ) {
+		using Settings = std::decay_t<decltype( settings )>;
 		ImGui::SameLine();
-		HintText( "Each animation has full weight at its x and blends linearly with its neighbors." );
-		DrawTable( context, graph, node, *blend );
-	}
-	else if( const auto* blend2D = graph.GetSettings<cmf::AnimationBlend2DSettings>( node ) )
-	{
-		ImGui::SameLine();
-		HintText( "Each animation has full weight at its position and blends with the other corners of its triangles." );
-		DrawTable( context, graph, node, *blend2D );
-	}
+		if constexpr( IS_ADDITIVE_BLEND_SPACE<Settings> )
+		{
+			HintText( "The differences of the animations to their base poses are blended by their weights and added to the pose input." );
+		}
+		else if constexpr( IS_BLEND_2D_SPACE<Settings> )
+		{
+			HintText( "Each animation has full weight at its position and blends with the other corners of its triangles." );
+		}
+		else
+		{
+			HintText( "Each animation has full weight at its x and blends linearly with its neighbors." );
+		}
+		DrawTable( context, graph, node, settings );
+	} );
 	ImGui::EndDisabled();
 }
 
 template <typename Settings>
 void BlendSpaceEntriesPanel::DrawTable( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, Settings edited )
 {
-	constexpr bool twoDimensional = std::is_same_v<Settings, cmf::AnimationBlend2DSettings>;
-	constexpr int columns = twoDimensional ? 6 : 5; // NOLINT(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the columns set up below
+	constexpr bool twoDimensional = IS_BLEND_2D_SPACE<Settings>;
+	constexpr bool additive = IS_ADDITIVE_BLEND_SPACE<Settings>;
+	constexpr int columns = 5 + ( twoDimensional ? 1 : 0 ) + ( additive ? 2 : 0 ); // NOLINT(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the columns set up below
 	constexpr auto tableFlags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp;
 	if( !ImGui::BeginTable( "blendSpaceAnimations", columns, tableFlags ) )
 	{
@@ -484,6 +514,11 @@ void BlendSpaceEntriesPanel::DrawTable( AppContext& context, cmf::AnimationGraph
 	if constexpr( twoDimensional )
 	{
 		ImGui::TableSetupColumn( "y", ImGuiTableColumnFlags_WidthFixed, positionWidth );
+	}
+	if constexpr( additive )
+	{
+		ImGui::TableSetupColumn( "Base pose", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * BASE_POSE_COLUMN_WIDTH );
+		ImGui::TableSetupColumn( "Base time", ImGuiTableColumnFlags_WidthFixed, positionWidth );
 	}
 	ImGui::TableSetupColumn( "##remove", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize( "Remove" ).x + ImGui::GetStyle().FramePadding.x * TWO_SIDES );
 	ImGui::TableHeadersRow();
@@ -506,7 +541,7 @@ template <typename Settings>
 bool BlendSpaceEntriesPanel::DrawRow( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, Settings& edited, uint32_t i )
 {
 	auto& session = *context.session;
-	const auto apply = [&context, &graph, node, &edited]() { ReportResult( context, SetBlendSpace( graph, node, edited ) ); };
+	const auto apply = [&context, &graph, node, &edited]() { ReportResult( context, SetBlendSpaceSettings( graph, node, edited ) ); };
 	auto& entry = edited.entries[i];
 	ImGui::PushID( static_cast<int>( i ) );
 	ImGui::TableNextRow();
@@ -571,7 +606,7 @@ bool BlendSpaceEntriesPanel::DrawRow( AppContext& context, cmf::AnimationGraphBu
 	}
 	TrackEdit( session );
 	select();
-	if constexpr( std::is_same_v<Settings, cmf::AnimationBlend2DSettings> )
+	if constexpr( IS_BLEND_2D_SPACE<Settings> )
 	{
 		ImGui::TableNextColumn();
 		ImGui::SetNextItemWidth( -1.f );
@@ -582,11 +617,57 @@ bool BlendSpaceEntriesPanel::DrawRow( AppContext& context, cmf::AnimationGraphBu
 		TrackEdit( session );
 		select();
 	}
+	if constexpr( IS_ADDITIVE_BLEND_SPACE<Settings> )
+	{
+		DrawBaseColumns( context, entry, apply );
+		select();
+	}
 
 	ImGui::TableNextColumn();
 	const bool remove = ImGui::Button( "Remove" );
 	ImGui::PopID();
 	return remove;
+}
+
+template <typename Entry, typename Apply>
+void BlendSpaceEntriesPanel::DrawBaseColumns( AppContext& context, Entry& entry, const Apply& apply )
+{
+	auto& session = *context.session;
+	ImGui::TableNextColumn();
+	ImGui::SetNextItemWidth( -1.f );
+	if( ImGui::BeginCombo( "##basePose", GetBasePoseLabel( entry.basePose ) ) )
+	{
+		for( const auto candidate : BASE_POSES )
+		{
+			if( ImGui::Selectable( GetBasePoseLabel( candidate ), candidate == entry.basePose ) && candidate != entry.basePose )
+			{
+				const ScopedEdit edit( session );
+				entry.basePose = candidate;
+				apply();
+			}
+		}
+		ImGui::EndCombo();
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "The pose the animation is relative to: the rest pose of the skeleton, or the frame of the animation at the base time." );
+	}
+
+	// The base time is only used by animation frame base poses; its range is the animation once it is loaded
+	ImGui::TableNextColumn();
+	ImGui::SetNextItemWidth( -1.f );
+	ImGui::BeginDisabled( entry.basePose != cmf::AnimationAdditiveBasePose::AnimationFrame );
+	const auto duration = GetAnimationDuration( context, entry.assetPath, entry.animationName );
+	if( ImGui::DragFloat( "##baseTime", &entry.baseTime, SMOOTHING_TIME_DRAG_SPEED, 0.f, duration.value_or( std::numeric_limits<float>::max() ), "%.3f s" ) )
+	{
+		apply();
+	}
+	TrackEdit( session );
+	ImGui::EndDisabled();
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled ) )
+	{
+		ImGui::SetTooltip( "Time in seconds of the frame of the animation used as its base pose." );
+	}
 }
 
 // Properties
@@ -756,7 +837,7 @@ void PropertiesPanel::DrawNode( AppContext& context, cmf::AnimationGraphBuilder&
 	{
 		openLabel = "Open Subgraph";
 	}
-	else if( data->type == cmf::AnimationNodeType::Blend1D || data->type == cmf::AnimationNodeType::Blend2D )
+	else if( IsBlendSpace( graph, node ) )
 	{
 		openLabel = "Edit Animations";
 	}
@@ -841,21 +922,27 @@ void PropertiesPanel::DrawSettings( AppContext& context, cmf::AnimationGraphBuil
 	{
 		DrawNetworkReference( context, graph, node, *reference );
 	}
-	else if( const auto* blend = std::get_if<cmf::AnimationBlend1DSettings>( &settings ) )
+	else
 	{
-		DrawBlend1D( context, graph, node, *blend );
-	}
-	else if( const auto* blend2D = std::get_if<cmf::AnimationBlend2DSettings>( &settings ) )
-	{
-		DrawBlend2D( context, graph, node, *blend2D );
+		VisitBlendSpace( graph, node, [this, &context, &graph, node]( const auto& blend ) {
+			if constexpr( IS_BLEND_2D_SPACE<std::decay_t<decltype( blend )>> )
+			{
+				DrawBlend2D( context, graph, node, blend );
+			}
+			else
+			{
+				DrawBlend1D( context, graph, node, blend );
+			}
+		} );
 	}
 }
 
-void PropertiesPanel::DrawBlend1D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBlend1DSettings& settings )
+template <typename Settings>
+void PropertiesPanel::DrawBlend1D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const Settings& settings )
 {
 	auto& session = *context.session;
 	auto edited = settings;
-	const auto apply = [&context, &graph, node, &edited]() { ReportResult( context, graph.SetBlend1D( node, edited ) ); };
+	const auto apply = [&context, &graph, node, &edited]() { ReportResult( context, SetBlendSpaceSettings( graph, node, edited ) ); };
 	const auto count = settings.entries.size();
 	ImGui::Text( "%zu %s", count, count == 1 ? "animation" : "animations" );
 
@@ -883,11 +970,12 @@ void PropertiesPanel::DrawBlend1D( AppContext& context, cmf::AnimationGraphBuild
 	DrawSmoothing( session, edited.smoothing, edited.smoothingTime, apply );
 }
 
-void PropertiesPanel::DrawBlend2D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBlend2DSettings& settings )
+template <typename Settings>
+void PropertiesPanel::DrawBlend2D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const Settings& settings )
 {
 	auto& session = *context.session;
 	auto edited = settings;
-	const auto apply = [&context, &graph, node, &edited]() { ReportResult( context, graph.SetBlend2D( node, edited ) ); };
+	const auto apply = [&context, &graph, node, &edited]() { ReportResult( context, SetBlendSpaceSettings( graph, node, edited ) ); };
 	const auto count = settings.entries.size();
 	ImGui::Text( "%zu %s", count, count == 1 ? "animation" : "animations" );
 
@@ -898,7 +986,8 @@ void PropertiesPanel::DrawBlend2D( AppContext& context, cmf::AnimationGraphBuild
 	DrawBlend2DAxis( session, true, settings, edited, grid, apply, applyGrid );
 }
 
-void PropertiesPanel::DrawBlend2DAxis( EditorSession& session, bool yAxis, const cmf::AnimationBlend2DSettings& settings, cmf::AnimationBlend2DSettings& edited, BlendGrid& grid, const std::function<void()>& apply, const std::function<void()>& applyGrid )
+template <typename Settings>
+void PropertiesPanel::DrawBlend2DAxis( EditorSession& session, bool yAxis, const Settings& settings, Settings& edited, BlendGrid& grid, const std::function<void()>& apply, const std::function<void()>& applyGrid )
 {
 	ImGui::PushID( yAxis ? "y" : "x" );
 	ImGui::SeparatorText( yAxis ? "Y axis" : "X axis" );

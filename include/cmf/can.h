@@ -67,6 +67,8 @@ enum class SocketType : uint8_t
 * | NetworkReference | one Float input per referenced parameter (ReferenceInput)         | pose (Pose)                          |
 * | Blend1D          | x (Float; named by Blend1DNode::inputName), loop (Float), speed (Float) | pose (Pose)                |
 * | Blend2D          | x, y (Float; named by the Blend2DNode), loop (Float), speed (Float) | pose (Pose)                    |
+* | AdditiveBlend1D  | x, loop, speed (Float, as Blend1D), pose (Pose), alpha (Float), weights (BoneWeights) | pose (Pose)  |
+* | AdditiveBlend2D  | x, y, loop, speed (Float, as Blend2D), pose (Pose), alpha (Float), weights (BoneWeights) | pose (Pose) |
 *
 * When adding a node type, the compiler reports every switch statement that needs a new case: switch statements
 * over node types have no default case, and the library is built with missing enum cases reported as errors
@@ -75,8 +77,8 @@ enum class SocketType : uint8_t
 *
 * Pose inputs must be connected. Float inputs that are not connected use a per-input constant value. BoneWeights
 * inputs are optional: when not connected, the blend applies to all bones uniformly. The time input of
-* AnimationSample uses the node's playhead (advanced by speed) unless an edge is connected to it. Blend1D and Blend2D
-* nodes have no time input: their animations always use their playheads.
+* AnimationSample uses the node's playhead (advanced by speed) unless an edge is connected to it. Blend1D, Blend2D,
+* AdditiveBlend1D and AdditiveBlend2D nodes have no time input: their animations always use their playheads.
 */
 enum class NodeType : uint8_t
 {
@@ -97,6 +99,8 @@ enum class NodeType : uint8_t
 	NetworkReference,
 	Blend1D,
 	Blend2D,
+	AdditiveBlend1D,
+	AdditiveBlend2D,
 };
 
 /** @brief Returns true if the value is one of the NodeType enumerators.
@@ -125,13 +129,15 @@ constexpr bool IsDefinedNodeType( NodeType type )
 	case NodeType::NetworkReference:
 	case NodeType::Blend1D:
 	case NodeType::Blend2D:
+	case NodeType::AdditiveBlend1D:
+	case NodeType::AdditiveBlend2D:
 		return true;
 	}
 	return false;
 }
 
 /** @brief All node types in enum order. The value of each node type is its index in the array. */
-constexpr std::array<NodeType, 17> NODE_TYPES = {
+constexpr std::array<NodeType, 19> NODE_TYPES = {
 	NodeType::Output,
 	NodeType::SubgraphInput,
 	NodeType::Parameter,
@@ -149,6 +155,8 @@ constexpr std::array<NodeType, 17> NODE_TYPES = {
 	NodeType::NetworkReference,
 	NodeType::Blend1D,
 	NodeType::Blend2D,
+	NodeType::AdditiveBlend1D,
+	NodeType::AdditiveBlend2D,
 };
 
 namespace detail
@@ -812,6 +820,204 @@ struct Blend2DNode
 	}
 };
 
+/** @brief The pose an animation of an AdditiveBlend1D or AdditiveBlend2D node is relative to. The difference between
+* the animation and its base pose is what the node adds to its pose input. */
+enum class AdditiveBasePose : uint8_t
+{
+	/** The rest pose of the skeleton. */
+	RestPose,
+	/** The pose of the animation itself at the base time of its entry. */
+	AnimationFrame,
+};
+
+/** @brief Returns true if the value is one of the AdditiveBasePose enumerators.
+*
+* Use it to check base poses read from untrusted data.
+*/
+constexpr bool IsDefinedAdditiveBasePose( AdditiveBasePose basePose )
+{
+	// No default case: the compiler reports a base pose that is missing here
+	switch( basePose )
+	{
+	case AdditiveBasePose::RestPose:
+	case AdditiveBasePose::AnimationFrame:
+		return true;
+	}
+	return false;
+}
+
+/** @brief An animation of an AdditiveBlend1D node: a Blend1DEntry with the base pose of the animation. */
+struct AdditiveBlend1DEntry
+{
+	/** Index in NetworkData::assets of the external CMF file containing the animation, or NO_INDEX. */
+	uint32_t assetIndex = NO_INDEX;
+	/** Index in NetworkData::animations of the embedded animation, or NO_INDEX. At most one of assetIndex and
+	* embeddedAnimation is set; if neither is, the entry adds nothing. */
+	uint32_t embeddedAnimation = NO_INDEX;
+	/** Animation name in the external file; empty selects the first animation. For embedded animations, the name the
+	* animation was referenced by, kept for diagnostics. */
+	String animationName;
+	/** Position of the animation on the x axis. */
+	float x = 0.f;
+	/** AnimationFrame base pose: time in seconds of the frame of the animation used as the base pose, clamped to the
+	* duration of the animation. */
+	float baseTime = 0.f;
+	/** The pose the animation is relative to. */
+	AdditiveBasePose basePose = AdditiveBasePose::AnimationFrame;
+	/** Reserved, always 0. Keeps the structure free of implicit padding. */
+	uint8_t reserved0 = 0;
+	uint8_t reserved1 = 0;
+	uint8_t reserved2 = 0;
+	uint32_t reserved3 = 0;
+
+	static constexpr std::string_view TypeName = "AdditiveBlend1DEntry";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, assetIndex, "assetIndex" );
+		visitor( *this, embeddedAnimation, "embeddedAnimation" );
+		visitor( *this, animationName, "animationName" );
+		visitor( *this, x, "x" );
+		visitor( *this, baseTime, "baseTime" );
+		visitor( *this, basePose, "basePose" );
+	}
+};
+
+/** @brief Data of AdditiveBlend1D nodes: blends additive animations placed on an axis by the value of the x input and
+* adds the result to the pose input.
+*
+* The difference of each animation to its base pose (see AdditiveBasePose) is blended with the weights of a Blend1D
+* node, and the blended difference is applied to the pose input, scaled by the alpha input clamped to [0, 1] and, if
+* the weights input is connected, by the weight of each bone. All settings work like the ones of Blend1DNode, and
+* the flags are BLEND_1D_* flags. The node passes its pose input through when alpha is 0; the playheads of its
+* animations still advance. The node finishes an animation cycle when its pose input does.
+*/
+struct AdditiveBlend1DNode
+{
+	/** Lower bound of the x axis. Must be less than maxX. */
+	float minX = 0.f;
+	/** Upper bound of the x axis. */
+	float maxX = 1.f;
+	/** Time in seconds the smoothed x takes to cross [minX, maxX]; 0 disables smoothing. See BlendSmoothing. */
+	float smoothingTime = 0.f;
+	/** Combination of BLEND_1D_* flags. */
+	uint32_t flags = 0;
+	/** How changes of the x input are smoothed. */
+	BlendSmoothing smoothing = BlendSmoothing::Linear;
+	/** Reserved, always 0. Keeps the structure free of implicit padding. */
+	uint8_t reserved0 = 0;
+	uint8_t reserved1 = 0;
+	uint8_t reserved2 = 0;
+	uint32_t reserved3 = 0;
+	/** Name of the x input socket; empty means "x". */
+	String inputName;
+	/** Animations, sorted by x. Positions are unique. */
+	Span<AdditiveBlend1DEntry> entries;
+
+	static constexpr std::string_view TypeName = "AdditiveBlend1DNode";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, minX, "minX" );
+		visitor( *this, maxX, "maxX" );
+		visitor( *this, smoothingTime, "smoothingTime" );
+		visitor( *this, flags, "flags" );
+		visitor( *this, smoothing, "smoothing" );
+		visitor( *this, inputName, "inputName" );
+		visitor( *this, entries, "entries" );
+	}
+};
+
+/** @brief An animation of an AdditiveBlend2D node: a Blend2DEntry with the base pose of the animation. */
+struct AdditiveBlend2DEntry
+{
+	/** Index in NetworkData::assets of the external CMF file containing the animation, or NO_INDEX. */
+	uint32_t assetIndex = NO_INDEX;
+	/** Index in NetworkData::animations of the embedded animation, or NO_INDEX. At most one of assetIndex and
+	* embeddedAnimation is set; if neither is, the entry adds nothing. */
+	uint32_t embeddedAnimation = NO_INDEX;
+	/** Animation name in the external file; empty selects the first animation. For embedded animations, the name the
+	* animation was referenced by, kept for diagnostics. */
+	String animationName;
+	/** Position of the animation. */
+	float x = 0.f;
+	float y = 0.f;
+	/** AnimationFrame base pose: time in seconds of the frame of the animation used as the base pose, clamped to the
+	* duration of the animation. */
+	float baseTime = 0.f;
+	/** The pose the animation is relative to. */
+	AdditiveBasePose basePose = AdditiveBasePose::AnimationFrame;
+	/** Reserved, always 0. Keeps the structure free of implicit padding. */
+	uint8_t reserved0 = 0;
+	uint8_t reserved1 = 0;
+	uint8_t reserved2 = 0;
+
+	static constexpr std::string_view TypeName = "AdditiveBlend2DEntry";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, assetIndex, "assetIndex" );
+		visitor( *this, embeddedAnimation, "embeddedAnimation" );
+		visitor( *this, animationName, "animationName" );
+		visitor( *this, x, "x" );
+		visitor( *this, y, "y" );
+		visitor( *this, baseTime, "baseTime" );
+		visitor( *this, basePose, "basePose" );
+	}
+};
+
+/** @brief Data of AdditiveBlend2D nodes: blends additive animations placed in a plane by the values of the x and y
+* inputs and adds the result to the pose input.
+*
+* The differences of the animations to their base poses are blended with the weights of a Blend2D node and applied
+* like the ones of an AdditiveBlend1D node (see AdditiveBlend1DNode). All settings work like the ones of
+* Blend2DNode, and the flags are BLEND_2D_* flags.
+*/
+struct AdditiveBlend2DNode
+{
+	/** Range of the x axis. minX must be less than maxX. */
+	float minX = 0.f;
+	float maxX = 1.f;
+	/** Range of the y axis. minY must be less than maxY. */
+	float minY = 0.f;
+	float maxY = 1.f;
+	/** Times in seconds the smoothed x and y take to cross their ranges; 0 disables smoothing of the axis. */
+	float smoothingTimeX = 0.f;
+	float smoothingTimeY = 0.f;
+	/** Combination of BLEND_2D_* flags. */
+	uint32_t flags = 0;
+	/** How changes of the x and y inputs are smoothed. */
+	BlendSmoothing smoothingX = BlendSmoothing::Linear;
+	BlendSmoothing smoothingY = BlendSmoothing::Linear;
+	Blend2DMode mode = Blend2DMode::Triangulation;
+	/** Reserved, always 0. Keeps the structure free of implicit padding. */
+	uint8_t reserved = 0;
+	/** Names of the x and y input sockets; empty means "x" and "y". */
+	String inputNameX;
+	String inputNameY;
+	/** Animations. Positions are unique. */
+	Span<AdditiveBlend2DEntry> entries;
+
+	static constexpr std::string_view TypeName = "AdditiveBlend2DNode";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, minX, "minX" );
+		visitor( *this, maxX, "maxX" );
+		visitor( *this, minY, "minY" );
+		visitor( *this, maxY, "maxY" );
+		visitor( *this, smoothingTimeX, "smoothingTimeX" );
+		visitor( *this, smoothingTimeY, "smoothingTimeY" );
+		visitor( *this, flags, "flags" );
+		visitor( *this, smoothingX, "smoothingX" );
+		visitor( *this, smoothingY, "smoothingY" );
+		visitor( *this, mode, "mode" );
+		visitor( *this, inputNameX, "inputNameX" );
+		visitor( *this, inputNameY, "inputNameY" );
+		visitor( *this, entries, "entries" );
+	}
+};
+
 /** @brief A graph of nodes: the root graph, the contents of a Subgraph node or a state of a StateMachine node. */
 struct Graph
 {
@@ -836,6 +1042,8 @@ struct Graph
 	Span<NetworkReferenceNode> networkReferenceNodes;
 	Span<Blend1DNode> blend1DNodes;
 	Span<Blend2DNode> blend2DNodes;
+	Span<AdditiveBlend1DNode> additiveBlend1DNodes;
+	Span<AdditiveBlend2DNode> additiveBlend2DNodes;
 
 	static constexpr std::string_view TypeName = "Graph";
 	template <typename T>
@@ -858,6 +1066,8 @@ struct Graph
 		visitor( *this, networkReferenceNodes, "networkReferenceNodes" );
 		visitor( *this, blend1DNodes, "blend1DNodes" );
 		visitor( *this, blend2DNodes, "blend2DNodes" );
+		visitor( *this, additiveBlend1DNodes, "additiveBlend1DNodes" );
+		visitor( *this, additiveBlend2DNodes, "additiveBlend2DNodes" );
 	}
 };
 
@@ -958,6 +1168,10 @@ static_assert( sizeof( Blend1DEntry ) == offsetof( Blend1DEntry, reserved ) + si
 static_assert( sizeof( Blend1DNode ) == offsetof( Blend1DNode, entries ) + sizeof( Span<Blend1DEntry> ) && offsetof( Blend1DNode, inputName ) == offsetof( Blend1DNode, reserved3 ) + sizeof( uint32_t ), "Blend1DNode must not have implicit padding" );
 static_assert( sizeof( Blend2DEntry ) == offsetof( Blend2DEntry, y ) + sizeof( float ) && offsetof( Blend2DEntry, x ) == offsetof( Blend2DEntry, animationName ) + sizeof( String ), "Blend2DEntry must not have implicit padding" );
 static_assert( sizeof( Blend2DNode ) == offsetof( Blend2DNode, entries ) + sizeof( Span<Blend2DEntry> ) && offsetof( Blend2DNode, inputNameX ) == offsetof( Blend2DNode, reserved ) + sizeof( uint8_t ), "Blend2DNode must not have implicit padding" );
+static_assert( sizeof( AdditiveBlend1DEntry ) == offsetof( AdditiveBlend1DEntry, reserved3 ) + sizeof( uint32_t ) && offsetof( AdditiveBlend1DEntry, x ) == offsetof( AdditiveBlend1DEntry, animationName ) + sizeof( String ), "AdditiveBlend1DEntry must not have implicit padding" );
+static_assert( sizeof( AdditiveBlend1DNode ) == offsetof( AdditiveBlend1DNode, entries ) + sizeof( Span<AdditiveBlend1DEntry> ) && offsetof( AdditiveBlend1DNode, inputName ) == offsetof( AdditiveBlend1DNode, reserved3 ) + sizeof( uint32_t ), "AdditiveBlend1DNode must not have implicit padding" );
+static_assert( sizeof( AdditiveBlend2DEntry ) == offsetof( AdditiveBlend2DEntry, reserved2 ) + sizeof( uint8_t ) && offsetof( AdditiveBlend2DEntry, x ) == offsetof( AdditiveBlend2DEntry, animationName ) + sizeof( String ), "AdditiveBlend2DEntry must not have implicit padding" );
+static_assert( sizeof( AdditiveBlend2DNode ) == offsetof( AdditiveBlend2DNode, entries ) + sizeof( Span<AdditiveBlend2DEntry> ) && offsetof( AdditiveBlend2DNode, inputNameX ) == offsetof( AdditiveBlend2DNode, reserved ) + sizeof( uint8_t ), "AdditiveBlend2DNode must not have implicit padding" );
 
 enum class SectionType : uint8_t
 {

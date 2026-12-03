@@ -1,6 +1,7 @@
 // Copyright © 2026 CCP ehf.
 
 #include "blend2DCanvas.h"
+#include "blendSpaces.h"
 
 #include "nodeInfo.h"
 #include "plotUtils.h"
@@ -132,12 +133,12 @@ void Blend2DCanvas::Draw( float height )
 {
 	auto& session = *m_context->session;
 	const auto node = session.GetBlendSpace();
-	const auto* found = node.IsSet() ? session.GetGraph().GetSettings<cmf::AnimationBlend2DSettings>( node ) : nullptr;
-	if( found == nullptr )
+	const auto found = node.IsSet() ? GetBlend2DView( session.GetGraph(), node ) : std::nullopt;
+	if( !found )
 	{
 		return;
 	}
-	const auto settings = *found;
+	const auto& settings = *found;
 
 	const auto origin = ImGui::GetCursorScreenPos();
 	auto size = ImGui::GetContentRegionAvail();
@@ -159,8 +160,8 @@ void Blend2DCanvas::Draw( float height )
 	HandleInput( hovered, settings );
 	// Edits may have changed the node, or left it
 	const auto currentNode = session.GetBlendSpace();
-	const auto* current = currentNode.IsSet() ? session.GetGraph().GetSettings<cmf::AnimationBlend2DSettings>( currentNode ) : nullptr;
-	if( current == nullptr )
+	const auto current = currentNode.IsSet() ? GetBlend2DView( session.GetGraph(), currentNode ) : std::nullopt;
+	if( !current )
 	{
 		return;
 	}

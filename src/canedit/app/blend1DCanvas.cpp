@@ -1,6 +1,7 @@
 // Copyright © 2026 CCP ehf.
 
 #include "blend1DCanvas.h"
+#include "blendSpaces.h"
 
 #include "nodeInfo.h"
 #include "plotUtils.h"
@@ -118,11 +119,12 @@ void Blend1DCanvas::Draw( float height )
 {
 	auto& session = *m_context->session;
 	const auto node = session.GetBlendSpace();
-	if( !node.IsSet() )
+	const auto found = node.IsSet() ? GetBlend1DView( session.GetGraph(), node ) : std::nullopt;
+	if( !found )
 	{
 		return;
 	}
-	const auto settings = *session.GetGraph().GetSettings<cmf::AnimationBlend1DSettings>( node );
+	const auto& settings = *found;
 
 	const auto origin = ImGui::GetCursorScreenPos();
 	auto size = ImGui::GetContentRegionAvail();
@@ -146,11 +148,12 @@ void Blend1DCanvas::Draw( float height )
 	HandleInput( hovered, settings );
 	// Edits may have changed the node, or left it
 	const auto currentNode = session.GetBlendSpace();
-	if( !currentNode.IsSet() )
+	const auto currentView = currentNode.IsSet() ? GetBlend1DView( session.GetGraph(), currentNode ) : std::nullopt;
+	if( !currentView )
 	{
 		return;
 	}
-	const auto& current = *session.GetGraph().GetSettings<cmf::AnimationBlend1DSettings>( currentNode );
+	const auto& current = *currentView;
 
 	auto& drawList = *ImGui::GetWindowDrawList();
 	drawList.PushClipRect( origin, { origin.x + size.x, origin.y + size.y }, true );

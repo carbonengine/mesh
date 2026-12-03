@@ -64,10 +64,10 @@ public:
 	/** Returns true if an AnimationSample node leads its sync group in the preview. The node is identified like in
 	* GetCurrentState. */
 	[[nodiscard]] bool IsSyncLeader( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location ) const;
-	/** Gets the smoothed x value of a Blend1D node in the preview and the input value it moves towards. The node is
+	/** Gets the smoothed x value of a Blend1D or AdditiveBlend1D node in the preview and the input value it moves towards. The node is
 	* identified like in GetCurrentState. Returns false if the preview has no value for the node. */
 	[[nodiscard]] bool GetBlend1DInput( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, float& value, float& target ) const;
-	/** Gets the smoothed values of the inputs of a Blend2D node in the preview and the values they move towards. The
+	/** Gets the smoothed values of the inputs of a Blend2D or AdditiveBlend2D node in the preview and the values they move towards. The
 	* node is identified like in GetCurrentState. Returns false if the preview has no values for the node. */
 	[[nodiscard]] bool GetBlend2DInput( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkInstance::Blend2DInput& input ) const;
 	/** Problems of the preview itself, such as preview meshes that failed to load. */

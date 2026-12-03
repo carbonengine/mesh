@@ -76,8 +76,9 @@ State machines
    boxes and transitions as arrows. See `Editing State Machines`_.
 
 1D and 2D blends
-   Double-click a Blend1D or Blend2D node, or select it and press Enter, to open its view with the axis or plane of its
-   animations and a table of them. See `Editing 1D Blends`_ and `Editing 2D Blends`_.
+   Double-click a Blend1D, Blend2D, AdditiveBlend1D or AdditiveBlend2D node, or select it and press Enter, to open its
+   view with the axis or plane of its animations and a table of them. See `Editing 1D Blends`_, `Editing 2D Blends`_
+   and `Editing Additive Blends`_.
 
 Parameters
    The **Parameters** panel lists the control parameters of the network. Add a parameter by typing its name and
@@ -173,6 +174,22 @@ The **Properties** panel edits synchronization and speed extrapolation, then gro
 smoothing mode and time. Animations on a line are reported as a warning, because the blend only
 changes along the line.
 
+Editing Additive Blends
+^^^^^^^^^^^^^^^^^^^^^^^
+
+AdditiveBlend1D and AdditiveBlend2D nodes, also in the **Blending** category, blend additive animations like Blend1D
+and Blend2D nodes and add the result to the pose connected to their **pose** input, scaled by their **alpha** input
+(see :doc:`../cmf/animationNetwork`). Connect the pose to add to, for example the output of a locomotion blend; the
+optional **weights** input limits the additive animations to some bones.
+
+Their views and **Properties** panels are the ones of Blend1D and Blend2D nodes. The table of animations has two more
+columns:
+
+* **Base pose**: what the animation is relative to, **Rest pose** or **Animation frame**. Added animations are
+  relative to their first frame.
+* **Base time**: for **Animation frame**, the time in seconds of the frame used as the base pose. Once the animation
+  is loaded, the field is limited to its length. A base time outside the animation is reported as a warning.
+
 Referencing Networks
 ^^^^^^^^^^^^^^^^^^^^
 
@@ -231,8 +248,8 @@ Keyboard and Mouse
     * - Middle drag, right drag, Space + drag
       - Pan the graph
     * - Delete
-      - Delete the selected nodes or edge, the selected states or transition, or the selected animation of a Blend1D
-        or Blend2D node
+      - Delete the selected nodes or edge, the selected states or transition, or the selected animation of a blend
+        node
     * - Ctrl+C, Ctrl+X, Ctrl+V
       - Copy, cut and paste nodes (pasted at the mouse position)
     * - Ctrl+D
@@ -242,7 +259,7 @@ Keyboard and Mouse
     * - F, Home
       - Frame the selected nodes, frame all nodes
     * - Enter, Backspace
-      - Open the selected subgraph, state machine, Blend1D or Blend2D node or state, go back
+      - Open the selected subgraph, state machine, blend node or state, go back
     * - Ctrl+Z, Ctrl+Y (Ctrl+Shift+Z)
       - Undo, redo
     * - Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S

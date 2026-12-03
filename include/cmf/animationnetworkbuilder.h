@@ -215,11 +215,30 @@ struct AnimationBlend1DEntry
 	}
 };
 
-/** @brief Settings of Blend1D nodes. See can::v1::Blend1DNode for how the animations are blended. */
-struct AnimationBlend1DSettings
+/** @brief An animation of an AdditiveBlend1D node: its position on the x axis and its base pose. */
+struct AnimationAdditiveBlend1DEntry : AnimationBlend1DEntry
+{
+	/** The pose the animation is relative to. */
+	AnimationAdditiveBasePose basePose = AnimationAdditiveBasePose::AnimationFrame;
+	/** AnimationFrame base pose: time in seconds of the frame of the animation used as the base pose. Must be finite;
+	* times outside the animation use its closest frame. */
+	float baseTime = 0.f;
+
+	bool operator==( const AnimationAdditiveBlend1DEntry& other ) const
+	{
+		return AnimationBlend1DEntry::operator==( other ) && basePose == other.basePose && baseTime == other.baseTime;
+	}
+};
+
+/** @brief Settings of Blend1D nodes (AnimationBlend1DSettings) and AdditiveBlend1D nodes
+* (AnimationAdditiveBlend1DSettings), which differ in their animations. See can::v1::Blend1DNode and
+* can::v1::AdditiveBlend1DNode for how the animations are blended.
+* @tparam Entry AnimationBlend1DEntry or AnimationAdditiveBlend1DEntry. */
+template <typename Entry>
+struct AnimationBlend1DSettingsOf
 {
 	/** Animations, in any order; Save stores them sorted by position. */
-	std::vector<AnimationBlend1DEntry> entries;
+	std::vector<Entry> entries;
 	/** Name of the x input socket; empty means "x". */
 	std::string inputName = "x";
 	/** Lower bound of the x axis. Editors show the axis between the bounds; with extrapolateSpeed, the bounds also
@@ -236,6 +255,12 @@ struct AnimationBlend1DSettings
 	/** Time in seconds the smoothed x takes to cross [minX, maxX]; 0 disables smoothing. Must not be negative. */
 	float smoothingTime = 0.f;
 };
+
+/** @brief Settings of Blend1D nodes. See AnimationBlend1DSettingsOf. */
+using AnimationBlend1DSettings = AnimationBlend1DSettingsOf<AnimationBlend1DEntry>;
+
+/** @brief Settings of AdditiveBlend1D nodes. See AnimationBlend1DSettingsOf. */
+using AnimationAdditiveBlend1DSettings = AnimationBlend1DSettingsOf<AnimationAdditiveBlend1DEntry>;
 
 /** @brief An animation of a Blend2D node and its position in the plane of the x and y inputs. */
 struct AnimationBlend2DEntry
@@ -255,12 +280,30 @@ struct AnimationBlend2DEntry
 	}
 };
 
-/** @brief Settings of Blend2D nodes. See can::v1::Blend2DNode and can::v1::Blend2DMode for how the animations are
-* blended. */
-struct AnimationBlend2DSettings
+/** @brief An animation of an AdditiveBlend2D node: its position and its base pose. */
+struct AnimationAdditiveBlend2DEntry : AnimationBlend2DEntry
+{
+	/** The pose the animation is relative to. */
+	AnimationAdditiveBasePose basePose = AnimationAdditiveBasePose::AnimationFrame;
+	/** AnimationFrame base pose: time in seconds of the frame of the animation used as the base pose. Must be finite;
+	* times outside the animation use its closest frame. */
+	float baseTime = 0.f;
+
+	bool operator==( const AnimationAdditiveBlend2DEntry& other ) const
+	{
+		return AnimationBlend2DEntry::operator==( other ) && basePose == other.basePose && baseTime == other.baseTime;
+	}
+};
+
+/** @brief Settings of Blend2D nodes (AnimationBlend2DSettings) and AdditiveBlend2D nodes
+* (AnimationAdditiveBlend2DSettings), which differ in their animations. See can::v1::Blend2DNode,
+* can::v1::AdditiveBlend2DNode and can::v1::Blend2DMode for how the animations are blended.
+* @tparam Entry AnimationBlend2DEntry or AnimationAdditiveBlend2DEntry. */
+template <typename Entry>
+struct AnimationBlend2DSettingsOf
 {
 	/** Animations, in any order. */
-	std::vector<AnimationBlend2DEntry> entries;
+	std::vector<Entry> entries;
 	/** Names of the x and y input sockets; empty means "x" and "y". */
 	std::string inputNameX = "x";
 	std::string inputNameY = "y";
@@ -285,6 +328,12 @@ struct AnimationBlend2DSettings
 	/** How the animations are blended. */
 	AnimationBlend2DMode mode = AnimationBlend2DMode::Triangulation;
 };
+
+/** @brief Settings of Blend2D nodes. See AnimationBlend2DSettingsOf. */
+using AnimationBlend2DSettings = AnimationBlend2DSettingsOf<AnimationBlend2DEntry>;
+
+/** @brief Settings of AdditiveBlend2D nodes. See AnimationBlend2DSettingsOf. */
+using AnimationAdditiveBlend2DSettings = AnimationBlend2DSettingsOf<AnimationAdditiveBlend2DEntry>;
 
 /** @brief Kind of condition that activates a state machine transition. */
 using AnimationTransitionCondition = can::TransitionCondition;
@@ -325,7 +374,7 @@ struct AnimationStateMachineSettings
 /** @brief Type specific node settings. Node types without settings (RestPose, Blend, AdditiveBlend, Subgraph) hold
 * std::monostate; the graph of a Subgraph node is accessed with AnimationGraphBuilder::GetSubgraph and the state graphs
 * of a StateMachine node with AnimationGraphBuilder::GetStateGraph. */
-using AnimationNodeSettings = std::variant<std::monostate, AnimationInterfaceSettings, AnimationParameterSettings, AnimationSampleSettings, AnimationSwitchSettings, AnimationRandomSwitchSettings, AnimationNamedBoneWeightsSettings, AnimationBoneWeightsSettings, AnimationExpressionSettings, AnimationStateMachineSettings, AnimationNetworkReferenceSettings, AnimationBlend1DSettings, AnimationBlend2DSettings>;
+using AnimationNodeSettings = std::variant<std::monostate, AnimationInterfaceSettings, AnimationParameterSettings, AnimationSampleSettings, AnimationSwitchSettings, AnimationRandomSwitchSettings, AnimationNamedBoneWeightsSettings, AnimationBoneWeightsSettings, AnimationExpressionSettings, AnimationStateMachineSettings, AnimationNetworkReferenceSettings, AnimationBlend1DSettings, AnimationBlend2DSettings, AnimationAdditiveBlend1DSettings, AnimationAdditiveBlend2DSettings>;
 
 /** @brief An animation network node. */
 struct AnimationNode
@@ -502,6 +551,14 @@ public:
 	*/
 	CARBON_MESH_EXPORT ValidationResult SetBlend2D( AnimationNodeId node, AnimationBlend2DSettings settings );
 
+	/** @brief Sets all settings of an AdditiveBlend1D node. Fails if the smoothing mode or a base pose is not an
+	* enumerator. Like SetBlend1D, it accepts settings that can't be evaluated; GetErrors reports them. */
+	CARBON_MESH_EXPORT ValidationResult SetAdditiveBlend1D( AnimationNodeId node, AnimationAdditiveBlend1DSettings settings );
+
+	/** @brief Sets all settings of an AdditiveBlend2D node. Fails if the smoothing or blend mode or a base pose is not
+	* an enumerator. Like SetBlend2D, it accepts settings that can't be evaluated; GetErrors reports them. */
+	CARBON_MESH_EXPORT ValidationResult SetAdditiveBlend2D( AnimationNodeId node, AnimationAdditiveBlend2DSettings settings );
+
 	/** @brief Sets the number of pose inputs of a Switch or RandomSwitch node. Edges to removed inputs are removed. */
 	CARBON_MESH_EXPORT ValidationResult SetPoseInputCount( AnimationNodeId node, uint32_t count );
 
@@ -618,6 +675,8 @@ private:
 	Slot* FindSlot( AnimationNodeId node );
 	[[nodiscard]] const Slot* FindSlot( AnimationNodeId node ) const;
 	Slot* FindSlot( AnimationNodeId node, AnimationNodeType type, ValidationResult& result );
+	template <typename Settings>
+	ValidationResult SetBlendSpace( AnimationNodeId node, AnimationNodeType type, Settings settings );
 	[[nodiscard]] bool IsReachable( AnimationNodeId from, AnimationNodeId to ) const;
 	[[nodiscard]] static AnimationSocketType GetSocketType( const Slot& slot, uint32_t socket, bool input );
 	void RemoveEdgesIf( const std::function<bool( const AnimationEdge& )>& predicate );
@@ -857,8 +916,12 @@ private:
 	void ValidateStateMachine( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationStateMachineSettings& settings, const std::string& prefix, std::vector<std::string>& errors ) const;
 	[[nodiscard]] ValidationResult ParseTransitionExpression( const std::string& expression ) const;
 	void ValidateAnimationAsset( const std::string& assetPath, const std::string& animationName, const std::string& prefix, std::vector<std::string>& warnings ) const;
-	void ValidateBlend1D( const AnimationBlend1DSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
-	void ValidateBlend2D( const AnimationBlend2DSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
+	template <typename Entry>
+	void ValidateBlendEntries( const std::vector<Entry>& entries, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
+	template <typename Entry>
+	void ValidateBlend1D( const AnimationBlend1DSettingsOf<Entry>& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
+	template <typename Entry>
+	void ValidateBlend2D( const AnimationBlend2DSettingsOf<Entry>& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
 	/** Adds the sync group members of a node: an AnimationSample node with a sync group, or the members in the loaded
 	* network played by a NetworkReference node. */
 	void CollectSyncGroupMembers( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<detail::SyncGroupMember>& members ) const;

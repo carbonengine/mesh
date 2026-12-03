@@ -118,11 +118,11 @@ struct PoseOp
 	PoseOpType type = PoseOpType::RestPose;
 	/** Pose slot receiving the result; REST_POSE_SLOT or can::NO_INDEX for operations that pass an input through. */
 	uint32_t outputSlot = can::NO_INDEX;
-	/** Blend: poseA, poseB; AdditiveBlend: pose, base, additive. */
+	/** Blend: poseA, poseB; AdditiveBlend: pose, base, additive; additive BlendSpace: pose. */
 	std::array<uint32_t, 3> inputs = { can::NO_INDEX, can::NO_INDEX, can::NO_INDEX };
-	/** Blend, AdditiveBlend: alpha; Switch: selector. Float slot index. */
+	/** Blend, AdditiveBlend, additive BlendSpace: alpha; Switch: selector. Float slot index. */
 	uint32_t floatSlot = can::NO_INDEX;
-	/** Blend, AdditiveBlend: index of the bone weight array, or NO_INDEX. */
+	/** Blend, AdditiveBlend, additive BlendSpace: index of the bone weight array, or NO_INDEX. */
 	uint32_t boneWeights = can::NO_INDEX;
 	/** Sample: sample index; RandomSwitch: random switch index; StateMachine: state machine index; BlendSpace: blend
 	* space index. */
@@ -230,13 +230,14 @@ struct RandomSwitchState
 	bool active = false;
 };
 
-/** A blend space: a Blend1D or a Blend2D node. The animations of Blend1D nodes are sorted by position. */
+/** A blend space: a Blend1D, Blend2D, AdditiveBlend1D or AdditiveBlend2D node. The animations of one-dimensional
+* blend spaces are sorted by position. */
 struct BlendSpaceInfo
 {
 	/** Graph and node index of the node in the CAN file, or NO_INDEX if the node is in a referenced network. */
 	uint32_t graph = can::NO_INDEX;
 	uint32_t node = can::NO_INDEX;
-	/** 1 for Blend1D nodes, 2 for Blend2D nodes. */
+	/** 1 for Blend1D and AdditiveBlend1D nodes, 2 for Blend2D and AdditiveBlend2D nodes. */
 	uint32_t dimensions = 1;
 	/** Range in CompiledNetwork::blendSpaceEntries and blendSpacePositions of the animations. */
 	uint32_t firstEntry = 0;
@@ -257,6 +258,9 @@ struct BlendSpaceInfo
 	can::BlendSmoothing smoothingY = can::BlendSmoothing::Linear;
 	bool synchronized = false;
 	bool extrapolateSpeed = false;
+	/** AdditiveBlend1D and AdditiveBlend2D nodes: the blended differences of the animations to their base poses are
+	* added to the pose input of the BlendSpace operation. */
+	bool additive = false;
 	/** Blend2D nodes: index in CompiledNetwork::blend2DLayouts. */
 	uint32_t layout = can::NO_INDEX;
 };
@@ -269,6 +273,9 @@ struct BlendSpaceEntryInfo
 	uint32_t sample = can::NO_INDEX;
 	/** Duration of the animation, 0 if it is missing. */
 	float duration = 0.f;
+	/** Additive blend spaces: index in CompiledNetwork::additiveBases of the inverse of the base pose of the
+	* animation, or NO_INDEX if the animation is missing and the entry adds nothing. */
+	uint32_t inverseBase = can::NO_INDEX;
 };
 
 /** State of a blend space. */
@@ -445,6 +452,8 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	const float* blendSpacePositions = nullptr;
 	/** Triangulations of the Blend2D nodes. */
 	std::vector<Blend2DLayout> blend2DLayouts;
+	/** Inverses of the base poses of the animations of additive blend spaces, boneCount transforms each. */
+	const Transform* additiveBases = nullptr;
 
 	/** Bone weight arrays, boneCount values each. */
 	const float* boneWeights = nullptr;
@@ -498,6 +507,10 @@ struct NetworkAccess
 	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::Blend1DEntry& entry );
 	/** Returns the animation of a Blend2D entry of a network, or nullptr. */
 	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::Blend2DEntry& entry );
+	/** Returns the animation of an AdditiveBlend1D entry of a network, or nullptr. */
+	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AdditiveBlend1DEntry& entry );
+	/** Returns the animation of an AdditiveBlend2D entry of a network, or nullptr. */
+	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AdditiveBlend2DEntry& entry );
 	/** Returns the network played by a NetworkReference node, or can::NO_INDEX if it is not set, not loaded or can't be
 	* played because it has errors. */
 	static uint32_t GetPlayedNetwork( const AnimationNetwork& network, uint32_t networkIndex, const can::NetworkReferenceNode& node );

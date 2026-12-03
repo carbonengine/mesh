@@ -39,14 +39,15 @@ public:
 	[[nodiscard]] const cmf::AnimationGraphBuilder& GetGraph() const;
 	/** Returns the StateMachine node whose states are shown, or an unset handle if a graph is shown. */
 	[[nodiscard]] cmf::AnimationNodeId GetStateMachine() const;
-	/** Returns the Blend1D or Blend2D node whose animations are shown, or an unset handle. In such a view, GetGraph
+	/** Returns the blend space node (Blend1D, Blend2D, AdditiveBlend1D or AdditiveBlend2D) whose animations are shown,
+	* or an unset handle. In such a view, GetGraph
 	* returns the graph containing the node. */
 	[[nodiscard]] cmf::AnimationNodeId GetBlendSpace() const;
 	void OpenGraph( GraphPath path );
-	/** Returns true if a node of the open graph can be entered: a Subgraph, StateMachine, Blend1D or Blend2D node. */
+	/** Returns true if a node of the open graph can be entered: a Subgraph, StateMachine or blend space node. */
 	[[nodiscard]] bool CanEnter( cmf::AnimationNodeId node ) const;
 	/** Opens the graph of a Subgraph node, the state machine view of a StateMachine node or the view of the animations
-	* of a Blend1D or Blend2D node of the open graph. */
+	* of a blend space node of the open graph. */
 	bool EnterSubgraph( cmf::AnimationNodeId node );
 	/** Opens the graph of a state of the open state machine. */
 	bool EnterState( uint32_t state );
@@ -134,24 +135,26 @@ public:
 	uint32_t AddTransition( uint32_t from, uint32_t to );
 	bool SetStartState( uint32_t state );
 
-	// Operations on the open Blend1D or Blend2D node; each is a single undo step
+	// Operations on the open blend space node; each is a single undo step
 
 	/** Adds one animation per asset path and selects the last one.
 	*
-	* Blend1D: the animations go after the existing ones, spaced like them, or one unit apart. Animations added to a node
+	* Blend1D and AdditiveBlend1D: the animations go after the existing ones, spaced like them, or one unit apart. Animations added to a node
 	* without animations start at its minimum x, and the x range is set to include them with a margin of one unit.
 	*
-	* Blend2D: a node without animations gets the ranges [-1, 1]; the first animation goes to the center and the others
+	* Blend2D and AdditiveBlend2D: a node without animations gets the ranges [-1, 1]; the first animation goes to the center and the others
 	* evenly on a circle of radius 1 around it, starting at the top and going clockwise. Animations added to a node with
 	* animations go to the center of the ranges, moved out along a spiral until they don't share a position.
+	*
+	* The animations of additive nodes are relative to their first frame.
 	*/
 	void AddBlendSpaceEntries( const std::vector<std::string>& assetPaths );
 	/** Removes an animation of the open node. */
 	bool RemoveBlendSpaceEntry( uint32_t entry );
-	/** Moves an animation of the open node; Blend1D nodes ignore y. Call within an edit to combine a drag into one undo
+	/** Moves an animation of the open node; one-dimensional nodes ignore y. Call within an edit to combine a drag into one undo
 	* step. */
 	bool SetBlendSpaceEntryPosition( uint32_t entry, float x, float y = 0.f );
-	/** Returns the number of animations of the open node, 0 if no Blend1D or Blend2D node is open. */
+	/** Returns the number of animations of the open node, 0 if no blend space node is open. */
 	[[nodiscard]] uint32_t GetBlendSpaceEntryCount() const;
 
 private:

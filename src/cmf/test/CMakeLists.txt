@@ -2,6 +2,7 @@
 
 set(CMF_TEST_SOURCES
     animation.cpp
+    animationadditiveblend.cpp
     animationblend1d.cpp
     animationblend2d.cpp
     animationnetwork.cpp

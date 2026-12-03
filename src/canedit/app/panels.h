@@ -47,11 +47,16 @@ private:
 	static void DrawRandomSwitch( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationRandomSwitchSettings& settings );
 	static void DrawInputConstants( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
 	static void DrawStateMachine( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationStateMachineSettings& settings );
-	void DrawBlend1D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBlend1DSettings& settings );
-	void DrawBlend2D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBlend2DSettings& settings );
-	/** Draws the settings of the x or y axis of a Blend2D node as a group. apply sets the edited settings on the node and
-	* applyGrid the edited grid. */
-	void DrawBlend2DAxis( EditorSession& session, bool yAxis, const cmf::AnimationBlend2DSettings& settings, cmf::AnimationBlend2DSettings& edited, BlendGrid& grid, const std::function<void()>& apply, const std::function<void()>& applyGrid );
+	/** Draws the settings of a Blend1D or AdditiveBlend1D node. */
+	template <typename Settings>
+	void DrawBlend1D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const Settings& settings );
+	/** Draws the settings of a Blend2D or AdditiveBlend2D node. */
+	template <typename Settings>
+	void DrawBlend2D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const Settings& settings );
+	/** Draws the settings of the x or y axis of a Blend2D or AdditiveBlend2D node as a group. apply sets the edited
+	* settings on the node and applyGrid the edited grid. */
+	template <typename Settings>
+	void DrawBlend2DAxis( EditorSession& session, bool yAxis, const Settings& settings, Settings& edited, BlendGrid& grid, const std::function<void()>& apply, const std::function<void()>& applyGrid );
 	/** Draws the properties in a state machine view: of the selected state or transition, or of the node. */
 	void DrawStateMachineView( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
 	void DrawState( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, uint32_t state );
@@ -63,20 +68,24 @@ private:
 	cmf::AnimationNodeId m_shownNode;
 };
 
-/** The animations of the open Blend1D or Blend2D node as a table: file, animation and position of each one. */
+/** The animations of the open blend space node as a table: file, animation and position of each one, and the base
+* pose of the animations of additive nodes. */
 class BlendSpaceEntriesPanel
 {
 public:
 	void Draw( AppContext& context );
 
 private:
-	/** Draws the table for the settings of a Blend1D or Blend2D node. */
+	/** Draws the table for the settings of a blend space node. */
 	template <typename Settings>
 	void DrawTable( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, Settings edited );
 	/** Draws the row of an animation, applying changes to edited and the node. Returns true if the animation is to be
 	* removed. */
 	template <typename Settings>
 	bool DrawRow( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, Settings& edited, uint32_t i );
+	/** Draws the base pose and base time columns of an animation of an additive node, applying changes with apply. */
+	template <typename Entry, typename Apply>
+	static void DrawBaseColumns( AppContext& context, Entry& entry, const Apply& apply );
 
 	/** Text being edited, so that it is applied when editing ends. Keyed by field. */
 	std::map<std::string, std::string> m_text;
