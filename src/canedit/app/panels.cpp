@@ -816,6 +816,8 @@ void PropertiesPanel::DrawNode( AppContext& context, cmf::AnimationGraphBuilder&
 	{
 		m_shownNode = node;
 		m_expressionError.clear();
+		m_rejectedExpression.reset();
+		m_rejectedInputs.reset();
 	}
 	const auto* data = graph.GetNode( node );
 	const auto info = cmf::GetAnimationNodeTypeInfo( data->type );
@@ -1611,22 +1613,48 @@ void PropertiesPanel::DrawBoneWeights( AppContext& context, cmf::AnimationGraphB
 void PropertiesPanel::DrawExpression( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationExpressionSettings& settings )
 {
 	auto& session = *context.session;
+	// Rejected text stays in the fields, and is applied together with the other field, so that an expression can be
+	// typed before the inputs it uses and the other way around
+	const std::string currentExpression = m_rejectedExpression.value_or( settings.expression );
+	const std::string currentInputs = m_rejectedInputs.value_or( Join( settings.inputNames ) );
 	ImGui::TextUnformatted( "Expression" );
-	std::string expression;
-	const bool expressionChanged = CommitText( m_text, "expression", "##expression", settings.expression, expression, true );
+	std::string expression = currentExpression;
+	const bool expressionChanged = CommitText( m_text, "expression", "##expression", currentExpression, expression, true );
 	ImGui::TextUnformatted( "Inputs (comma separated)" );
-	std::string inputs;
+	std::string inputs = currentInputs;
 	ImGui::SetNextItemWidth( -1.f );
-	const bool inputsChanged = CommitText( m_text, "inputs", "##inputs", Join( settings.inputNames ), inputs );
+	const bool inputsChanged = CommitText( m_text, "inputs", "##inputs", currentInputs, inputs );
 	if( expressionChanged || inputsChanged )
 	{
 		const ScopedEdit edit( session );
-		const auto result = graph.SetExpression( node, expressionChanged ? expression : settings.expression, inputsChanged ? SplitNames( inputs ) : settings.inputNames );
-		m_expressionError = result ? std::string() : result.error;
+		const auto result = graph.SetExpression( node, expression, SplitNames( inputs ) );
+		if( result )
+		{
+			m_expressionError.clear();
+			m_rejectedExpression.reset();
+			m_rejectedInputs.reset();
+		}
+		else
+		{
+			m_expressionError = result.error;
+			m_rejectedExpression = expression;
+			m_rejectedInputs = inputs;
+		}
 	}
 	if( !m_expressionError.empty() )
 	{
 		ImGui::TextColored( ERROR_TEXT, "%s", m_expressionError.c_str() );
+		if( m_rejectedExpression )
+		{
+			ImGui::SameLine();
+			if( ImGui::SmallButton( "Revert" ) )
+			{
+				m_expressionError.clear();
+				m_rejectedExpression.reset();
+				m_rejectedInputs.reset();
+			}
+			ImGui::SetItemTooltip( "Discard the text above and show the expression and inputs of the node" );
+		}
 	}
 	HintText( "Operators: + - * / < > == && || ?:  Functions: min max abs sqrt sin cos" );
 	HintText( "networkTime is the seconds since the network started; the preview restarts it after each edit." );

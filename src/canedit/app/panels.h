@@ -65,6 +65,10 @@ private:
 	/** Text being edited, so that it is applied when editing ends. Keyed by field. */
 	std::map<std::string, std::string> m_text;
 	std::string m_expressionError;
+	/** Expression and inputs text of the shown Expression node that the node rejected. They stay in the fields until
+	* they are fixed, so that the other field can still be edited. */
+	std::optional<std::string> m_rejectedExpression;
+	std::optional<std::string> m_rejectedInputs;
 	cmf::AnimationNodeId m_shownNode;
 };
 

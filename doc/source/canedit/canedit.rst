@@ -65,7 +65,9 @@ Properties
    AnimationSample node or the text of an Expression node) and the constants of value inputs that have no edge.
    Boolean inputs such as ``loop`` are shown as checkboxes and Integer inputs such as ``selector`` as whole numbers.
    Expressions can use the built-in ``networkTime`` variable without an input; the preview restarts it from 0 whenever
-   it rebuilds the network after an edit.
+   it rebuilds the network after an edit. When the expression or its inputs are invalid, for example an expression that
+   uses an input that isn't listed yet, the panel shows the error and keeps the typed text without applying it. Edit
+   either field to fix it, and both are applied once they are valid; **Revert** discards the text instead.
    With no node selected, it edits the skeleton of the network and the preview meshes.
 
 Subgraphs
