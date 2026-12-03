@@ -229,11 +229,12 @@ The node has these settings:
   ``x / minX``. The factor is never negative, and a bound of 0 doesn't extrapolate on its side. With max x at 100 and
   ``x`` at 200, the last animation plays at full weight and twice its speed. ``cmf::GetBlend1DSpeedScale`` computes
   the factor.
-* **Smoothing** and **smoothing speed**: how the node follows changes of ``x``. With **None** it uses the input as is.
-  **Linear** moves towards the input at the smoothing speed, in x units per second. **EaseInOut** follows the input
-  like a critically damped spring that speeds up and slows down smoothly and moves at most at the smoothing speed; a
-  move across the whole x range reaches about the smoothing speed. A node that becomes active again, for example when
-  its state is entered, starts at the current input value instead of smoothing towards it.
+* **Smoothing** and **smoothing time**: how the node follows changes of ``x``. The smoothing time is the time in
+  seconds the value takes to cross the whole x range; the default, 0, uses the input as is. **Linear** (the default)
+  moves towards the input at a constant speed, the x range divided by the smoothing time, so a smaller change arrives
+  sooner. **EaseInOut** follows the input like a critically damped spring that speeds up and slows down smoothly and
+  moves at most at that speed. A node that becomes active again, for example when its state is entered, starts at the
+  current input value instead of smoothing towards it.
 
 ``cmf::GetBlend1DWeights`` returns the weights of the animations at a value of ``x``, for example to show them in an
 editor. ``GetErrors`` reports positions that are not unique and an x range whose minimum is not below its maximum;
@@ -245,7 +246,7 @@ editor. ``GetErrors`` reports positions that are not unique and an x range whose
 A Blend2D node blends animations placed in a plane by two values, its ``x`` and ``y`` inputs, for example locomotion
 animations by forward and sideways speed, or by speed and turn rate. It works like a Blend1D node with a second axis:
 the inputs are named by the node, ``loop`` and ``speed`` apply to all animations, and it has the same
-**synchronized**, **extrapolate speed** and **smoothing** settings.
+**synchronized** and **extrapolate speed** settings, and smoothing settings for each axis.
 
 The node scales the positions of its animations by its ranges (**min x**, **max x**, **min y** and **max y**), so that
 both ranges become [0, 1], and splits them into triangles (a Delaunay triangulation). Scaling makes the blend
@@ -261,9 +262,9 @@ triangles, they change the weights.
   Blend1D node; ``GetWarnings`` reports it. A single animation always has full weight.
 
 With **extrapolate speed**, each axis scales the playback speed like the ``x`` of a Blend1D node, and the two factors
-are multiplied. Smoothing moves the point towards the input along a straight line in the scaled plane, so the
-**smoothing speed** is in ranges per second: 1 crosses a range in one second, and **EaseInOut** reaches about that
-speed on a move across the diagonal.
+are multiplied. The axes are smoothed independently, each with its own **smoothing** mode and **smoothing time**, the
+time its value takes to cross its range, so a fast-changing input can follow closely while the other one eases. When
+the times differ, the point doesn't move along a straight line.
 
 ``cmf::GetBlend2DWeights`` returns the weights of the animations at a point, and ``cmf::GetBlend2DTriangles`` the
 triangles, for example to draw them in an editor. ``GetErrors`` reports positions that are not unique and ranges
@@ -536,8 +537,8 @@ through the asset loader, like the files of AnimationSample nodes. ``Save`` stor
     settings.maxX = 6.f;
     settings.synchronized = true;
     settings.extrapolateSpeed = true; // a speed of 9 plays the run one and a half times as fast
-    settings.smoothing = cmf::AnimationBlend1DSmoothing::Linear;
-    settings.smoothingSpeed = 4.f; // x units per second
+    settings.smoothing = cmf::AnimationBlendSmoothing::Linear;
+    settings.smoothingTime = 1.5f; // seconds to cross the x range
     graph.SetBlend1D( locomotion, settings );
     graph.Connect( { speedNode, 0 }, { locomotion, 0 } );
 
@@ -565,8 +566,9 @@ are given in:
     settings.minY = -3.f;
     settings.maxY = 3.f;
     settings.synchronized = true;
-    settings.smoothing = cmf::AnimationBlend1DSmoothing::EaseInOut;
-    settings.smoothingSpeed = 2.f; // ranges per second
+    settings.smoothingX = cmf::AnimationBlendSmoothing::EaseInOut;
+    settings.smoothingTimeX = 0.5f; // seconds to cross the x range
+    settings.smoothingTimeY = 0.25f;
     graph.SetBlend2D( strafe, settings );
     graph.Connect( { sidewaysNode, 0 }, { strafe, 0 } );
     graph.Connect( { forwardNode, 0 }, { strafe, 1 } );

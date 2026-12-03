@@ -232,9 +232,9 @@ struct AnimationBlend1DSettings
 	/** Change the playback speed when x is outside [minX, maxX], see GetBlend1DSpeedScale. */
 	bool extrapolateSpeed = false;
 	/** How changes of the x input are smoothed. */
-	AnimationBlend1DSmoothing smoothing = AnimationBlend1DSmoothing::None;
-	/** Smoothing speed in x units per second; 0 disables smoothing. */
-	float smoothingSpeed = 1.f;
+	AnimationBlendSmoothing smoothing = AnimationBlendSmoothing::Linear;
+	/** Time in seconds the smoothed x takes to cross [minX, maxX]; 0 disables smoothing. Must not be negative. */
+	float smoothingTime = 0.f;
 };
 
 /** @brief An animation of a Blend2D node and its position in the plane of the x and y inputs. */
@@ -275,10 +275,13 @@ struct AnimationBlend2DSettings
 	/** Change the playback speed when x or y is outside its range, see GetBlend1DSpeedScale; the factors of the two
 	* axes are multiplied. */
 	bool extrapolateSpeed = false;
-	/** How changes of the inputs are smoothed. */
-	AnimationBlend1DSmoothing smoothing = AnimationBlend1DSmoothing::None;
-	/** Smoothing speed in ranges per second: the scaled point moves at most this far per second; 0 disables smoothing. */
-	float smoothingSpeed = 1.f;
+	/** How changes of the x and y inputs are smoothed; the axes are smoothed independently. */
+	AnimationBlendSmoothing smoothingX = AnimationBlendSmoothing::Linear;
+	AnimationBlendSmoothing smoothingY = AnimationBlendSmoothing::Linear;
+	/** Times in seconds the smoothed x and y take to cross their ranges; 0 disables smoothing of the axis. Must not be
+	* negative. */
+	float smoothingTimeX = 0.f;
+	float smoothingTimeY = 0.f;
 	/** How the animations are blended. */
 	AnimationBlend2DMode mode = AnimationBlend2DMode::Triangulation;
 };

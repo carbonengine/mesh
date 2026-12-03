@@ -142,7 +142,8 @@ behaves). Connect a Parameter or Expression node to its x input. The view opened
   when you edit it.
 
 The **Properties** panel edits the node: the name of the x input, the x range, whether the animations are
-synchronized, whether the speed is extrapolated outside the x range, and the smoothing mode and speed. Animations at
+synchronized, whether the speed is extrapolated outside the x range, and the smoothing mode and time; a time of 0,
+shown as off, disables smoothing. Animations at
 the same position and an x range whose minimum isn't below its maximum are errors, shown in the panel.
 
 Editing 2D Blends
@@ -165,8 +166,8 @@ A Blend2D node, also in the **Blending** category, blends animations placed in a
   going clockwise, which suits an idle animation and a set of directions; the ranges are set to [-1, 1]. Later
   animations go to a free place near the center of the ranges.
 
-The **Properties** panel edits the names of the inputs, the ranges, synchronization, speed extrapolation and smoothing.
-The smoothing speed is in ranges per second. Animations on a line are reported as a warning, because the blend only
+The **Properties** panel edits the names of the inputs, the ranges, synchronization, speed extrapolation, and the
+smoothing mode and time of each input, labelled with the input's name. Animations on a line are reported as a warning, because the blend only
 changes along the line.
 
 Referencing Networks

@@ -226,7 +226,7 @@ TEST_F( Blend2DFixture, InvalidModesAreRejected )
 	settings.mode = static_cast<cmf::AnimationBlend2DMode>( 1 ); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange): tests that invalid modes are rejected
 	EXPECT_FALSE( graph.SetBlend2D( node, settings ) );
 	settings = TriangleSettings();
-	settings.smoothing = static_cast<cmf::AnimationBlend1DSmoothing>( 3 ); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange): tests that invalid modes are rejected
+	settings.smoothingY = static_cast<cmf::AnimationBlendSmoothing>( 3 ); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange): tests that invalid modes are rejected
 	EXPECT_FALSE( graph.SetBlend2D( node, settings ) );
 	EXPECT_TRUE( graph.GetSettings<cmf::AnimationBlend2DSettings>( node )->entries.empty() );
 }
@@ -247,14 +247,17 @@ TEST_F( Blend2DFixture, ProblemsAreReported )
 	auto settings = TriangleSettings();
 	settings.entries[1].x = 0.f;
 	settings.minY = 1.f;
+	settings.smoothingTimeY = -1.f;
 	const auto node = AddBlend2D( settings, 0.f, 0.f );
 	ExpectOk( graph.Connect( { node, 0 }, { output, 0 } ) );
 	auto errors = builder.GetErrors();
 	EXPECT_TRUE( Contains( errors, "several animations are at" ) );
 	EXPECT_TRUE( Contains( errors, "the minimum y must be less than the maximum y" ) );
+	EXPECT_TRUE( Contains( errors, "the smoothing time of y must not be negative" ) );
 	ExpectOk( network.Load( SaveNetwork( builder ) ) );
 	errors = network.GetErrors();
 	EXPECT_TRUE( Contains( errors, "several animations are at" ) );
+	EXPECT_TRUE( Contains( errors, "the smoothing time of y must not be negative" ) );
 	EXPECT_FALSE( network.IsReady() );
 
 	settings = TriangleSettings();
@@ -280,8 +283,10 @@ TEST_F( Blend2DFixture, SettingsAreSaved )
 	settings.maxY = TWO;
 	settings.synchronized = true;
 	settings.extrapolateSpeed = true;
-	settings.smoothing = cmf::AnimationBlend1DSmoothing::Linear;
-	settings.smoothingSpeed = THREE;
+	settings.smoothingX = cmf::AnimationBlendSmoothing::Linear;
+	settings.smoothingY = cmf::AnimationBlendSmoothing::EaseInOut;
+	settings.smoothingTimeX = THREE;
+	settings.smoothingTimeY = TWO;
 	LoadNetwork( AddBlend2D( settings, 0.f, 0.f ) );
 
 	const auto& saved = network.GetData()->graphs[0].blend2DNodes[0];
@@ -292,8 +297,10 @@ TEST_F( Blend2DFixture, SettingsAreSaved )
 	EXPECT_EQ( cmf::ToStdString( saved.inputNameX ), "speed" );
 	EXPECT_EQ( cmf::ToStdString( saved.inputNameY ), "turn" );
 	EXPECT_EQ( saved.flags, cmf::can::BLEND_2D_SYNCHRONIZED | cmf::can::BLEND_2D_EXTRAPOLATE_SPEED );
-	EXPECT_EQ( saved.smoothing, cmf::can::Blend1DSmoothing::Linear );
-	EXPECT_EQ( saved.smoothingSpeed, THREE );
+	EXPECT_EQ( saved.smoothingX, cmf::can::BlendSmoothing::Linear );
+	EXPECT_EQ( saved.smoothingY, cmf::can::BlendSmoothing::EaseInOut );
+	EXPECT_EQ( saved.smoothingTimeX, THREE );
+	EXPECT_EQ( saved.smoothingTimeY, TWO );
 	EXPECT_EQ( saved.minX, -1.f );
 	EXPECT_EQ( saved.maxY, TWO );
 	EXPECT_EQ( saved.mode, cmf::can::Blend2DMode::Triangulation );
@@ -348,13 +355,13 @@ TEST_F( Blend2DFixture, SynchronizedAnimationsShareABlendedCycle )
 	ExpectBlend( instance, HALF * 1.f, 0.f, HALF * TWO );
 }
 
-TEST_F( Blend2DFixture, SmoothingMovesAlongAStraightLineInTheScaledPlane )
+TEST_F( Blend2DFixture, AxesAreSmoothedIndependently )
 {
 	auto settings = TriangleSettings();
 	settings.entries = { { ASSET_PATH, MOVE_ANIMATION, 0.f, 0.f }, { ASSET_PATH, LIFT_ANIMATION, TEN, 0.f }, { ASSET_PATH, SLOW_ANIMATION, 0.f, 1.f } };
 	settings.maxX = TEN;
-	settings.smoothing = cmf::AnimationBlend1DSmoothing::Linear;
-	settings.smoothingSpeed = 1.f;
+	settings.smoothingTimeX = 1.f;
+	settings.smoothingTimeY = TWO;
 	const auto node = AddBlend2D( settings, 0.f, 0.f );
 	LoadNetwork( node );
 
@@ -364,14 +371,40 @@ TEST_F( Blend2DFixture, SmoothingMovesAlongAStraightLineInTheScaledPlane )
 	instance.SetParameter( instance.FindParameter( X_PARAMETER ), TEN );
 	instance.SetParameter( instance.FindParameter( Y_PARAMETER ), 1.f );
 	instance.Update( HALF );
-	// Half a range per second along the diagonal of the scaled plane
-	const auto input = GetInput( instance, node );
-	EXPECT_NEAR( input.x / TEN, input.y, EPSILON );
-	EXPECT_NEAR( std::hypot( input.x / TEN, input.y ), HALF, EPSILON );
+	// Each axis crosses its range in its own smoothing time
+	auto input = GetInput( instance, node );
+	EXPECT_NEAR( input.x, TEN * HALF, EPSILON );
+	EXPECT_NEAR( input.y, QUARTER, EPSILON );
 	EXPECT_FLOAT_EQ( input.targetX, TEN );
-	instance.Update( TWO );
-	EXPECT_FLOAT_EQ( GetInput( instance, node ).x, TEN );
+	EXPECT_FLOAT_EQ( input.targetY, 1.f );
+	instance.Update( HALF );
+	input = GetInput( instance, node );
+	EXPECT_FLOAT_EQ( input.x, TEN );
+	EXPECT_NEAR( input.y, HALF, EPSILON );
+	instance.Update( 1.f );
 	EXPECT_FLOAT_EQ( GetInput( instance, node ).y, 1.f );
+}
+
+TEST_F( Blend2DFixture, EachAxisHasItsOwnSmoothingMode )
+{
+	auto settings = TriangleSettings();
+	settings.smoothingX = cmf::AnimationBlendSmoothing::Linear;
+	settings.smoothingY = cmf::AnimationBlendSmoothing::EaseInOut;
+	settings.smoothingTimeY = 1.f;
+	const auto node = AddBlend2D( settings, 0.f, 0.f );
+	LoadNetwork( node );
+
+	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 0.f );
+	ASSERT_TRUE( instance.Evaluate() );
+	instance.SetParameter( instance.FindParameter( X_PARAMETER ), 1.f );
+	instance.SetParameter( instance.FindParameter( Y_PARAMETER ), 1.f );
+	instance.Update( TENTH );
+	// x has no smoothing time and follows its input; y eases in, slower than Linear smoothing would move
+	const auto input = GetInput( instance, node );
+	EXPECT_FLOAT_EQ( input.x, 1.f );
+	EXPECT_GT( input.y, 0.f );
+	EXPECT_LT( input.y, TENTH );
 }
 
 TEST_F( Blend2DFixture, SpeedIsExtrapolatedOnBothAxes )

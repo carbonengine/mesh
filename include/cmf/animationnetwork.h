@@ -40,8 +40,8 @@ using AnimationSocketType = can::SocketType;
 /** @brief Role of an AnimationSample node in its sync group. See can::v1::SyncRole. */
 using AnimationSyncRole = can::SyncRole;
 
-/** @brief How a Blend1D or Blend2D node smooths changes of its inputs. See can::v1::Blend1DSmoothing. */
-using AnimationBlend1DSmoothing = can::Blend1DSmoothing;
+/** @brief How a Blend1D or Blend2D node smooths changes of its inputs. See can::v1::BlendSmoothing. */
+using AnimationBlendSmoothing = can::BlendSmoothing;
 
 /** @brief How a Blend2D node blends its animations. See can::v1::Blend2DMode. */
 using AnimationBlend2DMode = can::Blend2DMode;

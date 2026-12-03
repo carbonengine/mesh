@@ -559,8 +559,8 @@ private:
 		info.speedSlot = GetFloatSlot( ref, BLEND_1D_SPEED_INPUT );
 		info.minX = data.minX;
 		info.maxX = data.maxX;
-		info.smoothing = data.smoothing;
-		info.smoothingSpeed = data.smoothingSpeed;
+		info.smoothingX = data.smoothing;
+		info.smoothingTimeX = data.smoothingTime;
 		info.synchronized = ( data.flags & can::BLEND_1D_SYNCHRONIZED ) != 0;
 		info.extrapolateSpeed = ( data.flags & can::BLEND_1D_EXTRAPOLATE_SPEED ) != 0;
 
@@ -595,8 +595,10 @@ private:
 		info.maxX = data.maxX;
 		info.minY = data.minY;
 		info.maxY = data.maxY;
-		info.smoothing = data.smoothing;
-		info.smoothingSpeed = data.smoothingSpeed;
+		info.smoothingX = data.smoothingX;
+		info.smoothingY = data.smoothingY;
+		info.smoothingTimeX = data.smoothingTimeX;
+		info.smoothingTimeY = data.smoothingTimeY;
 		info.synchronized = ( data.flags & can::BLEND_2D_SYNCHRONIZED ) != 0;
 		info.extrapolateSpeed = ( data.flags & can::BLEND_2D_EXTRAPOLATE_SPEED ) != 0;
 

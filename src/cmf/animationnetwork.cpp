@@ -631,7 +631,7 @@ void AnimationNetwork::ValidateBlend1D( uint32_t networkIndex, const can::Blend1
 	detail::Blend1DValues values;
 	values.minX = node.minX;
 	values.maxX = node.maxX;
-	values.smoothingSpeed = node.smoothingSpeed;
+	values.smoothingTime = node.smoothingTime;
 	values.extrapolateSpeed = ( node.flags & can::BLEND_1D_EXTRAPOLATE_SPEED ) != 0;
 	for( uint32_t i = 0; i < node.entries.size(); ++i )
 	{
@@ -649,7 +649,8 @@ void AnimationNetwork::ValidateBlend2D( uint32_t networkIndex, const can::Blend2
 	values.maxX = node.maxX;
 	values.minY = node.minY;
 	values.maxY = node.maxY;
-	values.smoothingSpeed = node.smoothingSpeed;
+	values.smoothingTimeX = node.smoothingTimeX;
+	values.smoothingTimeY = node.smoothingTimeY;
 	values.extrapolateSpeed = ( node.flags & can::BLEND_2D_EXTRAPOLATE_SPEED ) != 0;
 	for( uint32_t i = 0; i < node.entries.size(); ++i )
 	{

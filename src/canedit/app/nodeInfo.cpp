@@ -32,6 +32,11 @@ bool HasBone( const cmf::Skeleton& skeleton, const std::string& name )
 	return std::any_of( skeleton.bones.begin(), skeleton.bones.end(), [&name]( const cmf::String& bone ) { return cmf::ToStdString( bone ) == name; } );
 }
 
+bool IsValidSmoothingTime( float time )
+{
+	return std::isfinite( time ) && time >= 0.f;
+}
+
 // Adds warnings about an animation that plays the rest pose because it is missing; prefix names the animation
 void DiagnoseAnimation( const cmf::AnimationNetworkBuilder& network, const std::string& assetPath, const std::string& animationName, const std::string& prefix, const char* fallback, NodeIssues& issues )
 {
@@ -65,9 +70,9 @@ void DiagnoseBlend1D( const cmf::AnimationNetworkBuilder& network, const cmf::An
 	{
 		issues.errors.emplace_back( "The minimum x must be less than the maximum x" );
 	}
-	if( !( blend.smoothingSpeed >= 0.f ) )
+	if( !IsValidSmoothingTime( blend.smoothingTime ) )
 	{
-		issues.errors.emplace_back( "The smoothing speed must not be negative" );
+		issues.errors.emplace_back( "The smoothing time must not be negative" );
 	}
 	if( blend.entries.empty() )
 	{
@@ -126,9 +131,13 @@ void DiagnoseBlend2D( const cmf::AnimationNetworkBuilder& network, const cmf::An
 	{
 		issues.errors.emplace_back( "The minimum y must be less than the maximum y" );
 	}
-	if( !( blend.smoothingSpeed >= 0.f ) )
+	if( !IsValidSmoothingTime( blend.smoothingTimeX ) )
 	{
-		issues.errors.emplace_back( "The smoothing speed must not be negative" );
+		issues.errors.emplace_back( "The smoothing time of x must not be negative" );
+	}
+	if( !IsValidSmoothingTime( blend.smoothingTimeY ) )
+	{
+		issues.errors.emplace_back( "The smoothing time of y must not be negative" );
 	}
 	if( blend.entries.empty() )
 	{

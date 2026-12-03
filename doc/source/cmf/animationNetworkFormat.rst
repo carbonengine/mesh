@@ -163,10 +163,10 @@ A ``Graph`` contains:
       - External asset index or embedded network index, inputs
     * - Blend1D
       - ``blend1DNodes``
-      - x range, flags, smoothing mode and speed, input name, animations with their positions
+      - x range, flags, smoothing mode and time, input name, animations with their positions
     * - Blend2D
       - ``blend2DNodes``
-      - x and y ranges, flags, smoothing mode and speed, blend mode, input names, animations with their positions
+      - x and y ranges, flags, smoothing modes and times, blend mode, input names, animations with their positions
 
 A ``StateMachineNode`` stores:
 
@@ -189,7 +189,8 @@ A ``Blend1DNode`` stores:
 * ``minX`` and ``maxX``: the x range of the node.
 * ``flags``: ``BLEND_1D_SYNCHRONIZED`` to play the animations in the same phase, and ``BLEND_1D_EXTRAPOLATE_SPEED`` to
   change the playback speed outside the x range.
-* ``smoothing`` (``None``, ``Linear`` or ``EaseInOut``) and ``smoothingSpeed``, in x units per second.
+* ``smoothing`` (``Linear`` or ``EaseInOut``, see ``can::BlendSmoothing``) and ``smoothingTime``, the time in seconds
+  the smoothed value takes to cross the x range; 0 disables smoothing.
 * ``inputName``: the name of the x input socket; empty means ``x``.
 * ``entries``: one ``Blend1DEntry`` per animation, sorted by position: the external asset index or embedded animation
   index and the animation name, like in ``AnimationSampleNode``, and the position ``x``.
@@ -198,7 +199,8 @@ A ``Blend2DNode`` stores the same, with a second axis: ``minY`` and ``maxY``, th
 ``inputNameY`` (``inputNameX`` names the x input), ``BLEND_2D_*`` flags, a ``Blend2DEntry`` with ``x`` and ``y`` per
 animation, in no particular order, and ``mode``, which is ``Triangulation`` (see ``can::Blend2DMode``). The
 triangulation is not stored: networks compute it when they load the file, from the positions scaled by the ranges.
-Its ``smoothingSpeed`` is in ranges per second.
+Its axes are smoothed independently: ``smoothingX`` and ``smoothingTimeX`` for x, ``smoothingY`` and
+``smoothingTimeY`` for y.
 
 Expressions, including the ones of transitions, are stored as text and compiled when the network is loaded, so files
 don't depend on the bytecode of the expression parser.

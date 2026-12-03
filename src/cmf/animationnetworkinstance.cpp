@@ -24,72 +24,84 @@ constexpr float HALF = 0.5f;
 /** Scale converting the upper 24 bits of a random number to [0, 1). */
 constexpr float RANDOM_SCALE = 1.f / 16777216.f;
 constexpr uint32_t RANDOM_SHIFT = 8;
-/** EaseInOut smoothing of blend space inputs: the smooth time of the spring, as a fraction of the time the smoothing
-* speed takes to cross the x range (the diagonal of the scaled plane for Blend2D nodes). A critically damped spring starting at rest peaks at distance * omega / e, so with 2 / e
-* a move across the whole range peaks at the smoothing speed and shorter moves stay below it. */
+/** EaseInOut smoothing of blend space inputs: the smooth time of the spring, as a fraction of the smoothing time. A
+* critically damped spring starting at rest peaks at distance * omega / e, so with 2 / e a move across the whole range
+* peaks at the speed of Linear smoothing and shorter moves stay below it. */
 constexpr float EASE_IN_OUT_TIME_FRACTION = 0.7357589f;
 /** Coefficients of the polynomial approximating the exponential decay of a critically damped spring. */
 constexpr float DAMPING_SQUARE = 0.48f;
 constexpr float DAMPING_CUBE = 0.235f;
-/** Length of the diagonal of the scaled plane of Blend2D nodes, which EaseInOut smoothing is timed by. */
-constexpr float SQRT_2 = 1.41421356f;
 
-float Length( detail::Blend2DPoint vector )
-{
-	return std::sqrt( vector.x * vector.x + vector.y * vector.y );
-}
-
-/** Result of a smoothing step of a blend space in its smoothing space. */
+/** Result of a smoothing step of a blend space input. */
 struct SmoothResult
 {
-	detail::Blend2DPoint point;
-	detail::Blend2DPoint velocity;
-	/** The point reached the target. */
-	bool reached = false;
+	float value = 0.f;
+	float velocity = 0.f;
 };
 
-// Moves a point towards the target at a constant speed
-SmoothResult SmoothLinear( detail::Blend2DPoint current, detail::Blend2DPoint target, float maxStep )
+// Moves a value towards the target at a constant speed
+SmoothResult SmoothLinear( float current, float target, float maxStep )
 {
-	const detail::Blend2DPoint difference = { target.x - current.x, target.y - current.y };
-	const float distance = Length( difference );
-	if( distance <= maxStep )
+	const float difference = target - current;
+	if( std::abs( difference ) <= maxStep )
 	{
-		return { target, {}, true };
+		return { target, 0.f };
 	}
-	const float scale = maxStep / distance;
-	return { { current.x + difference.x * scale, current.y + difference.y * scale }, {}, false };
+	return { current + std::copysign( maxStep, difference ), 0.f };
 }
 
-// Moves a point towards the target like a critically damped spring (Game Programming Gems 4, 1.10), limited to the
-// smoothing speed
-SmoothResult SmoothEaseInOut( detail::Blend2DPoint current, detail::Blend2DPoint target, detail::Blend2DPoint velocity, float smoothTime, float speed, float deltaTime )
+// Moves a value towards the target like a critically damped spring (Game Programming Gems 4, 1.10), limited to the
+// maximum speed
+SmoothResult SmoothEaseInOut( float current, float target, float velocity, float smoothTime, float maxSpeed, float deltaTime )
 {
 	const float omega = 2.f / smoothTime;
 	const float k = omega * deltaTime;
 	const float decay = 1.f / ( 1.f + k + DAMPING_SQUARE * k * k + DAMPING_CUBE * k * k * k );
-	const detail::Blend2DPoint change = { current.x - target.x, current.y - target.y };
-	const detail::Blend2DPoint temp = { ( velocity.x + omega * change.x ) * deltaTime, ( velocity.y + omega * change.y ) * deltaTime };
-	SmoothResult result;
-	result.velocity = { ( velocity.x - omega * temp.x ) * decay, ( velocity.y - omega * temp.y ) * decay };
-	result.point = { target.x + ( change.x + temp.x ) * decay, target.y + ( change.y + temp.y ) * decay };
-	const detail::Blend2DPoint toTarget = { target.x - current.x, target.y - current.y };
-	const detail::Blend2DPoint past = { result.point.x - target.x, result.point.y - target.y };
-	if( toTarget.x * past.x + toTarget.y * past.y > 0.f )
+	const float change = current - target;
+	const float temp = ( velocity + omega * change ) * deltaTime;
+	SmoothResult result = { target + ( change + temp ) * decay, ( velocity - omega * temp ) * decay };
+	if( ( target - current ) * ( result.value - target ) > 0.f )
 	{
 		// Overshot the target
-		return { target, {}, true };
+		return { target, 0.f };
 	}
-	const detail::Blend2DPoint step = { result.point.x - current.x, result.point.y - current.y };
-	const float stepLength = Length( step );
-	const float maxStep = speed * deltaTime;
-	if( stepLength > maxStep )
+	const float step = result.value - current;
+	const float maxStep = maxSpeed * deltaTime;
+	if( std::abs( step ) > maxStep )
 	{
-		const float scale = maxStep / stepLength;
-		result.point = { current.x + step.x * scale, current.y + step.y * scale };
-		result.velocity = { step.x * scale / deltaTime, step.y * scale / deltaTime };
+		result = { current + std::copysign( maxStep, step ), std::copysign( maxSpeed, step ) };
 	}
 	return result;
+}
+
+// Moves the smoothed value of an axis of a blend space towards its input; the smoothing time is the time the value takes
+// to cross the range. A smoothing time of 0 and values that can't be smoothed follow the input exactly.
+void SmoothAxis( float& value, float& velocity, float target, can::BlendSmoothing smoothing, float time, float range, float deltaTime )
+{
+	if( !( time > 0.f ) || !std::isfinite( time ) || !( range > 0.f ) || !std::isfinite( range ) || !std::isfinite( value ) || !std::isfinite( target ) )
+	{
+		value = target;
+		velocity = 0.f;
+		return;
+	}
+	if( !( deltaTime > 0.f ) )
+	{
+		return;
+	}
+	const float speed = range / time;
+	SmoothResult result = { value, velocity };
+	// Every smoothing mode needs a case; there is deliberately no default case
+	switch( smoothing )
+	{
+	case can::BlendSmoothing::Linear:
+		result = SmoothLinear( value, target, speed * deltaTime );
+		break;
+	case can::BlendSmoothing::EaseInOut:
+		result = SmoothEaseInOut( value, target, velocity, EASE_IN_OUT_TIME_FRACTION * time, speed, deltaTime );
+		break;
+	}
+	value = result.value;
+	velocity = result.velocity;
 }
 
 float Clamp01( float value )
@@ -320,18 +332,15 @@ void AnimationNetworkInstance::UpdateBlendSpaces( float deltaTime )
 	}
 }
 
-// Moves the smoothed values of a blend space towards its inputs. Inactive nodes take the input values directly, so that
-// a node starts from the current values when it becomes active. Blend1D nodes smooth x in x units; Blend2D nodes smooth
-// the point in the plane scaled by their ranges, along a straight line.
+// Moves the smoothed values of a blend space towards its inputs, each axis on its own. Inactive nodes take the input
+// values directly, so that a node starts from the current values when it becomes active.
 void AnimationNetworkInstance::SmoothBlendSpaceInput( uint32_t blendIndex, float deltaTime )
 {
 	const auto& info = m_compiled->blendSpaces[blendIndex];
 	auto& state = m_blendSpaceStates[blendIndex];
-	const bool twoDimensional = info.dimensions == 2;
 	state.targetX = m_floats[info.xSlot];
-	state.targetY = twoDimensional ? m_floats[info.ySlot] : 0.f;
-	const bool finite = std::isfinite( state.x ) && std::isfinite( state.y ) && std::isfinite( state.targetX ) && std::isfinite( state.targetY );
-	if( !state.active || info.smoothing == can::Blend1DSmoothing::None || !( info.smoothingSpeed > 0.f ) || !finite )
+	state.targetY = info.dimensions == 2 ? m_floats[info.ySlot] : 0.f;
+	if( !state.active )
 	{
 		state.x = state.targetX;
 		state.y = state.targetY;
@@ -339,49 +348,8 @@ void AnimationNetworkInstance::SmoothBlendSpaceInput( uint32_t blendIndex, float
 		state.velocityY = 0.f;
 		return;
 	}
-	if( !( deltaTime > 0.f ) )
-	{
-		return;
-	}
-	// The smoothing space: x itself for Blend1D nodes, the scaled plane for Blend2D nodes
-	const auto toSpace = [&info, twoDimensional]( float x, float y ) {
-		return twoDimensional ? detail::ScaleBlend2DPoint( x, y, info.minX, info.maxX, info.minY, info.maxY ) : detail::Blend2DPoint{ x, 0.f };
-	};
-	const auto current = toSpace( state.x, state.y );
-	const auto target = toSpace( state.targetX, state.targetY );
-	const float length = twoDimensional ? SQRT_2 : info.maxX - info.minX;
-	SmoothResult result;
-	result.velocity = { state.velocityX, state.velocityY };
-	// Every smoothing mode needs a case; there is deliberately no default case
-	switch( info.smoothing )
-	{
-	case can::Blend1DSmoothing::None:
-		result.reached = true;
-		break;
-	case can::Blend1DSmoothing::Linear:
-		result = SmoothLinear( current, target, info.smoothingSpeed * deltaTime );
-		break;
-	case can::Blend1DSmoothing::EaseInOut:
-		result = SmoothEaseInOut( current, target, result.velocity, EASE_IN_OUT_TIME_FRACTION * length / info.smoothingSpeed, info.smoothingSpeed, deltaTime );
-		break;
-	}
-	state.velocityX = result.velocity.x;
-	state.velocityY = result.velocity.y;
-	if( result.reached )
-	{
-		// Exactly the input, without rounding errors of the scaling
-		state.x = state.targetX;
-		state.y = state.targetY;
-	}
-	else if( twoDimensional )
-	{
-		state.x = info.minX + result.point.x * ( info.maxX - info.minX );
-		state.y = info.minY + result.point.y * ( info.maxY - info.minY );
-	}
-	else
-	{
-		state.x = result.point.x;
-	}
+	SmoothAxis( state.x, state.velocityX, state.targetX, info.smoothingX, info.smoothingTimeX, info.maxX - info.minX, deltaTime );
+	SmoothAxis( state.y, state.velocityY, state.targetY, info.smoothingY, info.smoothingTimeY, info.maxY - info.minY, deltaTime );
 }
 
 void AnimationNetworkInstance::UpdateBlendSpaceWeights( uint32_t blendIndex )

@@ -44,8 +44,8 @@ private:
 	cmf::AnimationNodeId ReadNode( cmf::AnimationGraphBuilder& graph, const nlohmann::json& json, Vec2 offset );
 	void ReadStateMachine( cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId id, const nlohmann::json& json );
 	void ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId id, cmf::AnimationNodeType type, const nlohmann::json& json );
-	/** Reads the smoothing mode of a Blend1D or Blend2D node, reporting unknown modes. */
-	cmf::AnimationBlend1DSmoothing ReadSmoothing( const nlohmann::json& json, cmf::AnimationBlend1DSmoothing fallback );
+	/** Reads a smoothing mode of a Blend1D or Blend2D node from the key, reporting unknown modes. */
+	cmf::AnimationBlendSmoothing ReadSmoothing( const nlohmann::json& json, const char* key, cmf::AnimationBlendSmoothing fallback );
 	uint32_t FindParameter( const nlohmann::json& json );
 	uint32_t FindOrAddParameter( const nlohmann::json& json );
 	void Check( const cmf::ValidationResult& result );

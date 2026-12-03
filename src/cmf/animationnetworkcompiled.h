@@ -250,9 +250,11 @@ struct BlendSpaceInfo
 	float maxX = 1.f;
 	float minY = 0.f;
 	float maxY = 1.f;
-	/** In x units per second for Blend1D nodes, in ranges per second for Blend2D nodes. */
-	float smoothingSpeed = 0.f;
-	can::Blend1DSmoothing smoothing = can::Blend1DSmoothing::None;
+	/** Smoothing of the x and y inputs; Blend1D nodes don't smooth y. */
+	float smoothingTimeX = 0.f;
+	float smoothingTimeY = 0.f;
+	can::BlendSmoothing smoothingX = can::BlendSmoothing::Linear;
+	can::BlendSmoothing smoothingY = can::BlendSmoothing::Linear;
 	bool synchronized = false;
 	bool extrapolateSpeed = false;
 	/** Blend2D nodes: index in CompiledNetwork::blend2DLayouts. */
@@ -278,7 +280,7 @@ struct BlendSpaceState
 	/** Values of the inputs before smoothing, used by the last update. */
 	float targetX = 0.f;
 	float targetY = 0.f;
-	/** Rate of change of the smoothed values in the smoothing space, for EaseInOut smoothing. */
+	/** Rate of change of the smoothed values in units per second, for EaseInOut smoothing. */
 	float velocityX = 0.f;
 	float velocityY = 0.f;
 	/** Synchronized nodes: playback position of all animations, from 0 at the start to 1 at the end. */

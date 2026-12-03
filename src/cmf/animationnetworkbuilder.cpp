@@ -1055,7 +1055,7 @@ ValidationResult AnimationGraphBuilder::SetBlend1D( AnimationNodeId node, Animat
 	{
 		return result;
 	}
-	if( !can::IsDefinedBlend1DSmoothing( settings.smoothing ) )
+	if( !can::IsDefinedBlendSmoothing( settings.smoothing ) )
 	{
 		return Error( "Invalid smoothing mode" );
 	}
@@ -1075,7 +1075,7 @@ ValidationResult AnimationGraphBuilder::SetBlend2D( AnimationNodeId node, Animat
 	{
 		return result;
 	}
-	if( !can::IsDefinedBlend1DSmoothing( settings.smoothing ) )
+	if( !can::IsDefinedBlendSmoothing( settings.smoothingX ) || !can::IsDefinedBlendSmoothing( settings.smoothingY ) )
 	{
 		return Error( "Invalid smoothing mode" );
 	}
@@ -2441,7 +2441,7 @@ void AnimationNetworkBuilder::ValidateBlend1D( const AnimationBlend1DSettings& s
 	detail::Blend1DValues values;
 	values.minX = settings.minX;
 	values.maxX = settings.maxX;
-	values.smoothingSpeed = settings.smoothingSpeed;
+	values.smoothingTime = settings.smoothingTime;
 	values.extrapolateSpeed = settings.extrapolateSpeed;
 	for( size_t i = 0; i < settings.entries.size(); ++i )
 	{
@@ -2459,7 +2459,8 @@ void AnimationNetworkBuilder::ValidateBlend2D( const AnimationBlend2DSettings& s
 	values.maxX = settings.maxX;
 	values.minY = settings.minY;
 	values.maxY = settings.maxY;
-	values.smoothingSpeed = settings.smoothingSpeed;
+	values.smoothingTimeX = settings.smoothingTimeX;
+	values.smoothingTimeY = settings.smoothingTimeY;
 	values.extrapolateSpeed = settings.extrapolateSpeed;
 	for( size_t i = 0; i < settings.entries.size(); ++i )
 	{
@@ -2847,7 +2848,7 @@ private:
 		data.minX = settings.minX;
 		data.maxX = settings.maxX;
 		data.smoothing = settings.smoothing;
-		data.smoothingSpeed = settings.smoothingSpeed;
+		data.smoothingTime = settings.smoothingTime;
 		data.flags = ( settings.synchronized ? can::BLEND_1D_SYNCHRONIZED : 0 ) | ( settings.extrapolateSpeed ? can::BLEND_1D_EXTRAPOLATE_SPEED : 0 );
 		data.inputName = m_allocator.AllocateString( settings.inputName );
 		auto entries = settings.entries;
@@ -2881,8 +2882,10 @@ private:
 		data.maxX = settings.maxX;
 		data.minY = settings.minY;
 		data.maxY = settings.maxY;
-		data.smoothing = settings.smoothing;
-		data.smoothingSpeed = settings.smoothingSpeed;
+		data.smoothingX = settings.smoothingX;
+		data.smoothingY = settings.smoothingY;
+		data.smoothingTimeX = settings.smoothingTimeX;
+		data.smoothingTimeY = settings.smoothingTimeY;
 		data.mode = settings.mode;
 		data.flags = ( settings.synchronized ? can::BLEND_2D_SYNCHRONIZED : 0 ) | ( settings.extrapolateSpeed ? can::BLEND_2D_EXTRAPOLATE_SPEED : 0 );
 		data.inputNameX = m_allocator.AllocateString( settings.inputNameX );

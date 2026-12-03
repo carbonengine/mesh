@@ -388,7 +388,7 @@ std::string ValidateAnimationReference( const can::NetworkData& data, uint32_t a
 
 std::string ValidateBlend1D( const can::NetworkData& data, const can::Blend1DNode& blend )
 {
-	if( !can::IsDefinedBlend1DSmoothing( blend.smoothing ) )
+	if( !can::IsDefinedBlendSmoothing( blend.smoothing ) )
 	{
 		return "invalid smoothing mode";
 	}
@@ -406,7 +406,7 @@ std::string ValidateBlend1D( const can::NetworkData& data, const can::Blend1DNod
 
 std::string ValidateBlend2D( const can::NetworkData& data, const can::Blend2DNode& blend )
 {
-	if( !can::IsDefinedBlend1DSmoothing( blend.smoothing ) )
+	if( !can::IsDefinedBlendSmoothing( blend.smoothingX ) || !can::IsDefinedBlendSmoothing( blend.smoothingY ) )
 	{
 		return "invalid smoothing mode";
 	}
@@ -1186,15 +1186,23 @@ float GetBlend1DSpeedScale( float x, float minX, float maxX )
 	return scale > 0.f ? scale : 0.f;
 }
 
+namespace
+{
+bool IsValidSmoothingTime( float time )
+{
+	return std::isfinite( time ) && time >= 0.f;
+}
+}
+
 void ValidateBlend1DSettings( const Blend1DValues& values, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings )
 {
 	if( !std::isfinite( values.minX ) || !std::isfinite( values.maxX ) || !( values.minX < values.maxX ) )
 	{
 		errors.push_back( prefix + "the minimum x must be less than the maximum x" );
 	}
-	if( !std::isfinite( values.smoothingSpeed ) || values.smoothingSpeed < 0.f )
+	if( !IsValidSmoothingTime( values.smoothingTime ) )
 	{
-		errors.push_back( prefix + "the smoothing speed must not be negative" );
+		errors.push_back( prefix + "the smoothing time must not be negative" );
 	}
 	if( values.positions.empty() )
 	{
@@ -1541,9 +1549,13 @@ void ValidateBlend2DSettings( const Blend2DValues& values, const std::string& pr
 	{
 		errors.push_back( prefix + "the minimum y must be less than the maximum y" );
 	}
-	if( !std::isfinite( values.smoothingSpeed ) || values.smoothingSpeed < 0.f )
+	if( !IsValidSmoothingTime( values.smoothingTimeX ) )
 	{
-		errors.push_back( prefix + "the smoothing speed must not be negative" );
+		errors.push_back( prefix + "the smoothing time of x must not be negative" );
+	}
+	if( !IsValidSmoothingTime( values.smoothingTimeY ) )
+	{
+		errors.push_back( prefix + "the smoothing time of y must not be negative" );
 	}
 	if( values.positions.empty() )
 	{

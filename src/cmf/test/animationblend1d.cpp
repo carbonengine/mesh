@@ -269,7 +269,7 @@ TEST_F( Blend1DFixture, InvalidSmoothingModesAreRejected )
 {
 	const auto node = graph.AddNode( cmf::AnimationNodeType::Blend1D );
 	auto settings = ExampleSettings();
-	settings.smoothing = static_cast<cmf::AnimationBlend1DSmoothing>( 3 ); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange): tests that invalid modes are rejected
+	settings.smoothing = static_cast<cmf::AnimationBlendSmoothing>( 3 ); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange): tests that invalid modes are rejected
 	EXPECT_FALSE( graph.SetBlend1D( node, settings ) );
 	EXPECT_TRUE( graph.GetSettings<cmf::AnimationBlend1DSettings>( node )->entries.empty() );
 }
@@ -296,17 +296,20 @@ TEST_F( Blend1DFixture, ProblemsAreReported )
 	auto settings = ExampleSettings();
 	settings.entries[1].x = MOVE_X;
 	settings.minX = SLOW_X;
+	settings.smoothingTime = -1.f;
 	const auto node = AddBlend1D( settings, 0.f );
 	ExpectOk( graph.Connect( { node, 0 }, { output, 0 } ) );
 	auto errors = builder.GetErrors();
 	EXPECT_TRUE( Contains( errors, "several animations are at x" ) );
 	EXPECT_TRUE( Contains( errors, "the minimum x must be less than the maximum x" ) );
+	EXPECT_TRUE( Contains( errors, "the smoothing time must not be negative" ) );
 
 	// The loaded network reports the same errors and isn't played
 	ExpectOk( network.Load( SaveNetwork( builder ) ) );
 	errors = network.GetErrors();
 	EXPECT_TRUE( Contains( errors, "several animations are at x" ) );
 	EXPECT_TRUE( Contains( errors, "the minimum x must be less than the maximum x" ) );
+	EXPECT_TRUE( Contains( errors, "the smoothing time must not be negative" ) );
 	EXPECT_FALSE( network.IsReady() );
 
 	settings = ExampleSettings();
@@ -330,8 +333,8 @@ TEST_F( Blend1DFixture, SavedAnimationsAreSortedByPosition )
 	std::reverse( settings.entries.begin(), settings.entries.end() );
 	settings.inputName = "speedX";
 	settings.synchronized = true;
-	settings.smoothing = cmf::AnimationBlend1DSmoothing::EaseInOut;
-	settings.smoothingSpeed = TEN;
+	settings.smoothing = cmf::AnimationBlendSmoothing::EaseInOut;
+	settings.smoothingTime = TWO;
 	LoadNetwork( AddBlend1D( settings, 0.f ) );
 
 	const auto& data = *network.GetData();
@@ -343,8 +346,8 @@ TEST_F( Blend1DFixture, SavedAnimationsAreSortedByPosition )
 	EXPECT_EQ( saved.entries[2].x, SLOW_X );
 	EXPECT_EQ( cmf::ToStdString( saved.inputName ), "speedX" );
 	EXPECT_EQ( saved.flags, cmf::can::BLEND_1D_SYNCHRONIZED );
-	EXPECT_EQ( saved.smoothing, cmf::can::Blend1DSmoothing::EaseInOut );
-	EXPECT_EQ( saved.smoothingSpeed, TEN );
+	EXPECT_EQ( saved.smoothing, cmf::can::BlendSmoothing::EaseInOut );
+	EXPECT_EQ( saved.smoothingTime, TWO );
 	EXPECT_EQ( saved.minX, BELOW_MOVE_X );
 	EXPECT_EQ( saved.maxX, SLOW_X );
 }
@@ -370,7 +373,7 @@ TEST_F( Blend1DFixture, InvalidSmoothingModesInFilesAreRejected )
 {
 	LoadNetwork( AddBlend1D( ExampleSettings(), 0.f ) );
 	auto file = SaveNetwork( builder );
-	GetNetworkData( file ).graphs[0].blend1DNodes[0].smoothing = static_cast<cmf::can::Blend1DSmoothing>( 3 ); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange): tests that invalid modes are rejected
+	GetNetworkData( file ).graphs[0].blend1DNodes[0].smoothing = static_cast<cmf::can::BlendSmoothing>( 3 ); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange): tests that invalid modes are rejected
 	UpdateCrc( file );
 	EXPECT_FALSE( cmf::can::ValidateFile( file.data(), file.size() ) );
 }
@@ -457,14 +460,31 @@ TEST_F( Blend1DFixture, SpeedIsExtrapolatedOutsideTheRange )
 	ExpectPose( instance, Sample( SLOW_INDEX, ONE_AND_A_HALF ) );
 }
 
-TEST_F( Blend1DFixture, LinearSmoothingMovesAtTheSmoothingSpeed )
+TEST_F( Blend1DFixture, WithoutSmoothingTimeTheInputIsUsedAsIs )
+{
+	cmf::AnimationBlend1DSettings settings;
+	settings.entries = { { ASSET_PATH, MOVE_ANIMATION, 0.f }, { ASSET_PATH, LIFT_ANIMATION, TEN } };
+	settings.maxX = TEN;
+	EXPECT_EQ( settings.smoothingTime, 0.f );
+	const auto node = AddBlend1D( settings, 0.f );
+	LoadNetwork( node );
+
+	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( 0.f );
+	ASSERT_TRUE( instance.Evaluate() );
+	instance.SetParameter( instance.FindParameter( X_PARAMETER ), TEN );
+	instance.Update( 0.f );
+	EXPECT_FLOAT_EQ( GetInput( instance, node ), TEN );
+}
+
+TEST_F( Blend1DFixture, LinearSmoothingCrossesTheRangeInTheSmoothingTime )
 {
 	cmf::AnimationBlend1DSettings settings;
 	settings.entries = { { ASSET_PATH, MOVE_ANIMATION, 0.f }, { ASSET_PATH, LIFT_ANIMATION, TEN } };
 	settings.minX = 0.f;
 	settings.maxX = TEN;
-	settings.smoothing = cmf::AnimationBlend1DSmoothing::Linear;
-	settings.smoothingSpeed = TEN;
+	settings.smoothing = cmf::AnimationBlendSmoothing::Linear;
+	settings.smoothingTime = 1.f;
 	const auto node = AddBlend1D( settings, 0.f );
 	LoadNetwork( node );
 
@@ -492,8 +512,8 @@ TEST_F( Blend1DFixture, EaseInOutSmoothingIsLimitedAndDoesNotOvershoot )
 	settings.entries = { { ASSET_PATH, MOVE_ANIMATION, 0.f }, { ASSET_PATH, LIFT_ANIMATION, TEN } };
 	settings.minX = 0.f;
 	settings.maxX = TEN;
-	settings.smoothing = cmf::AnimationBlend1DSmoothing::EaseInOut;
-	settings.smoothingSpeed = TEN;
+	settings.smoothing = cmf::AnimationBlendSmoothing::EaseInOut;
+	settings.smoothingTime = 1.f;
 	const auto node = AddBlend1D( settings, 0.f );
 	LoadNetwork( node );
 
@@ -529,8 +549,8 @@ TEST_F( Blend1DFixture, InactiveNodesTakeTheInputWithoutSmoothing )
 	settings.entries = { { ASSET_PATH, MOVE_ANIMATION, 0.f }, { ASSET_PATH, LIFT_ANIMATION, TEN } };
 	settings.minX = 0.f;
 	settings.maxX = TEN;
-	settings.smoothing = cmf::AnimationBlend1DSmoothing::Linear;
-	settings.smoothingSpeed = 1.f;
+	settings.smoothing = cmf::AnimationBlendSmoothing::Linear;
+	settings.smoothingTime = TEN;
 	const auto blend = AddBlend1D( settings, 0.f );
 	const auto selector = graph.AddNode( cmf::AnimationNodeType::Switch );
 	ExpectOk( graph.Connect( { AddParameterNode( "active", 0.f ), 0 }, { selector, 0 } ) );

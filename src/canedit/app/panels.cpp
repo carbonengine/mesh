@@ -61,24 +61,28 @@ constexpr float POSITION_DRAG_SPEED = 0.005f;
 constexpr float POSITION_COLUMN_WIDTH = 6.f;
 /** Width of the file column of the Blend1D animation table relative to the animation column. */
 constexpr float FILE_COLUMN_WEIGHT = 2.f;
-/** Drag speed of the smoothing speed of Blend2D nodes, in ranges per second per pixel. */
-constexpr float RANGE_SPEED_DRAG_SPEED = 0.01f;
+/** Drag speed of smoothing times, in seconds per pixel. */
+constexpr float SMOOTHING_TIME_DRAG_SPEED = 0.01f;
 constexpr ImVec4 SELECTED_ROW = { 0.3f, 0.4f, 0.6f, 0.35f };
-constexpr std::array<cmf::AnimationBlend1DSmoothing, 3> SMOOTHING_MODES = { cmf::AnimationBlend1DSmoothing::None, cmf::AnimationBlend1DSmoothing::Linear, cmf::AnimationBlend1DSmoothing::EaseInOut };
+constexpr std::array<cmf::AnimationBlendSmoothing, 2> SMOOTHING_MODES = { cmf::AnimationBlendSmoothing::Linear, cmf::AnimationBlendSmoothing::EaseInOut };
 
-const char* GetSmoothingLabel( cmf::AnimationBlend1DSmoothing smoothing )
+const char* GetSmoothingLabel( cmf::AnimationBlendSmoothing smoothing )
 {
 	// Every smoothing mode needs a case; there is deliberately no default case
 	switch( smoothing )
 	{
-	case cmf::AnimationBlend1DSmoothing::None:
-		return "None";
-	case cmf::AnimationBlend1DSmoothing::Linear:
+	case cmf::AnimationBlendSmoothing::Linear:
 		return "Linear";
-	case cmf::AnimationBlend1DSmoothing::EaseInOut:
+	case cmf::AnimationBlendSmoothing::EaseInOut:
 		return "Ease in/out";
 	}
-	return "None";
+	return "Linear";
+}
+
+/** Returns the name of an input for labels; empty names mean the default name. */
+std::string GetInputLabel( const std::string& name, const char* fallback )
+{
+	return name.empty() ? fallback : name;
 }
 
 /** Returns the drag speed of positions on an axis, so that dragging across a field covers a useful part of its range. */
@@ -98,12 +102,11 @@ cmf::ValidationResult SetBlendSpace( cmf::AnimationGraphBuilder& graph, cmf::Ani
 	return graph.SetBlend2D( node, settings );
 }
 
-/** Draws the options Blend1D and Blend2D nodes share: synchronization, speed extrapolation and smoothing. apply sets the
-* edited settings on the node. */
+/** Draws the options Blend1D and Blend2D nodes share: synchronization and speed extrapolation. apply sets the edited
+* settings on the node. */
 template <typename Settings, typename Apply>
-void DrawBlendSpaceOptions( EditorSession& session, Settings& edited, const Apply& apply, float smoothingDragSpeed, const char* extrapolateHint, const char* smoothingHint )
+void DrawBlendSpaceOptions( EditorSession& session, Settings& edited, const Apply& apply, const char* extrapolateHint )
 {
-	const auto smoothing = edited.smoothing;
 	if( ImGui::Checkbox( "Synchronized", &edited.synchronized ) )
 	{
 		const ScopedEdit edit( session );
@@ -122,30 +125,40 @@ void DrawBlendSpaceOptions( EditorSession& session, Settings& edited, const Appl
 	{
 		ImGui::SetTooltip( "%s", extrapolateHint );
 	}
-	if( ImGui::BeginCombo( "Smoothing", GetSmoothingLabel( smoothing ) ) )
+}
+
+/** Draws the smoothing mode and time of an input of a Blend1D or Blend2D node, labelled with the input's name. apply
+* sets the edited settings on the node. */
+template <typename Apply>
+void DrawSmoothing( EditorSession& session, const char* id, const std::string& inputName, cmf::AnimationBlendSmoothing& mode, float& time, const Apply& apply )
+{
+	ImGui::PushID( id );
+	const std::string suffix = " (" + inputName + ")";
+	const auto current = mode;
+	if( ImGui::BeginCombo( ( "Smoothing" + suffix + "###mode" ).c_str(), GetSmoothingLabel( current ) ) )
 	{
-		for( const auto mode : SMOOTHING_MODES )
+		for( const auto candidate : SMOOTHING_MODES )
 		{
-			if( ImGui::Selectable( GetSmoothingLabel( mode ), mode == smoothing ) && mode != smoothing )
+			if( ImGui::Selectable( GetSmoothingLabel( candidate ), candidate == current ) && candidate != current )
 			{
 				const ScopedEdit edit( session );
-				edited.smoothing = mode;
+				mode = candidate;
 				apply();
 			}
 		}
 		ImGui::EndCombo();
 	}
-	ImGui::BeginDisabled( smoothing == cmf::AnimationBlend1DSmoothing::None );
-	if( ImGui::DragFloat( "Smoothing speed", &edited.smoothingSpeed, smoothingDragSpeed, 0.f, std::numeric_limits<float>::max() ) )
+	// The format shows that a time of 0 turns smoothing off
+	if( ImGui::DragFloat( ( "Smoothing time" + suffix + "###time" ).c_str(), &time, SMOOTHING_TIME_DRAG_SPEED, 0.f, std::numeric_limits<float>::max(), time > 0.f ? "%.2f s" : "%.0f s (off)" ) )
 	{
 		apply();
 	}
 	TrackEdit( session );
-	ImGui::EndDisabled();
 	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
 	{
-		ImGui::SetTooltip( "%s", smoothingHint );
+		ImGui::SetTooltip( "Time the value takes to cross the whole range; 0 turns smoothing off." );
 	}
+	ImGui::PopID();
 }
 
 /** Returns the names of the animations of a loaded CMF file of the network. */
@@ -856,7 +869,8 @@ void PropertiesPanel::DrawBlend1D( AppContext& context, cmf::AnimationGraphBuild
 		apply();
 	}
 	TrackEdit( session );
-	DrawBlendSpaceOptions( session, edited, apply, speed, "Above the maximum x, play faster by x / max x; below the minimum x, by x / min x.", "Largest change of the x value per second." );
+	DrawBlendSpaceOptions( session, edited, apply, "Above the maximum x, play faster by x / max x; below the minimum x, by x / min x." );
+	DrawSmoothing( session, "smoothing", GetInputLabel( settings.inputName, "x" ), edited.smoothing, edited.smoothingTime, apply );
 }
 
 void PropertiesPanel::DrawBlend2D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBlend2DSettings& settings )
@@ -894,7 +908,9 @@ void PropertiesPanel::DrawBlend2D( AppContext& context, cmf::AnimationGraphBuild
 	{
 		ImGui::SetTooltip( "The positions are scaled by the ranges before they are triangulated, so the ranges change the blend." );
 	}
-	DrawBlendSpaceOptions( session, edited, apply, RANGE_SPEED_DRAG_SPEED, "Each axis outside its range changes the speed like the x of a Blend1D node; the factors multiply.", "Largest movement of the point per second, in ranges: 1 crosses a range in a second." );
+	DrawBlendSpaceOptions( session, edited, apply, "Each axis outside its range changes the speed like the x of a Blend1D node; the factors multiply." );
+	DrawSmoothing( session, "smoothingX", GetInputLabel( settings.inputNameX, "x" ), edited.smoothingX, edited.smoothingTimeX, apply );
+	DrawSmoothing( session, "smoothingY", GetInputLabel( settings.inputNameY, "y" ), edited.smoothingY, edited.smoothingTimeY, apply );
 }
 
 void PropertiesPanel::DrawNetworkReference( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationNetworkReferenceSettings& settings )

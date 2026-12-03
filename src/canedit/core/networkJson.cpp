@@ -122,24 +122,22 @@ float ReadFloat( const Json& json, float fallback )
 	return json.is_number() ? json.get<float>() : fallback;
 }
 
-const char* SmoothingName( cmf::AnimationBlend1DSmoothing smoothing )
+const char* SmoothingName( cmf::AnimationBlendSmoothing smoothing )
 {
 	// Every smoothing mode needs a case; there is deliberately no default case
 	switch( smoothing )
 	{
-	case cmf::AnimationBlend1DSmoothing::None:
-		return "None";
-	case cmf::AnimationBlend1DSmoothing::Linear:
+	case cmf::AnimationBlendSmoothing::Linear:
 		return "Linear";
-	case cmf::AnimationBlend1DSmoothing::EaseInOut:
+	case cmf::AnimationBlendSmoothing::EaseInOut:
 		return "EaseInOut";
 	}
-	return "None";
+	return "Linear";
 }
 
-std::optional<cmf::AnimationBlend1DSmoothing> SmoothingFromName( const std::string& name )
+std::optional<cmf::AnimationBlendSmoothing> SmoothingFromName( const std::string& name )
 {
-	for( const auto smoothing : { cmf::AnimationBlend1DSmoothing::None, cmf::AnimationBlend1DSmoothing::Linear, cmf::AnimationBlend1DSmoothing::EaseInOut } )
+	for( const auto smoothing : { cmf::AnimationBlendSmoothing::Linear, cmf::AnimationBlendSmoothing::EaseInOut } )
 	{
 		if( name == SmoothingName( smoothing ) )
 		{
@@ -258,7 +256,7 @@ Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::Anim
 		json["synchronized"] = blend->synchronized;
 		json["extrapolateSpeed"] = blend->extrapolateSpeed;
 		json["smoothing"] = SmoothingName( blend->smoothing );
-		json["smoothingSpeed"] = blend->smoothingSpeed;
+		json["smoothingTime"] = blend->smoothingTime;
 	}
 	else if( const auto* blend2D = std::get_if<cmf::AnimationBlend2DSettings>( &settings ) )
 	{
@@ -276,8 +274,10 @@ Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::Anim
 		json["maxY"] = blend2D->maxY;
 		json["synchronized"] = blend2D->synchronized;
 		json["extrapolateSpeed"] = blend2D->extrapolateSpeed;
-		json["smoothing"] = SmoothingName( blend2D->smoothing );
-		json["smoothingSpeed"] = blend2D->smoothingSpeed;
+		json["smoothingX"] = SmoothingName( blend2D->smoothingX );
+		json["smoothingY"] = SmoothingName( blend2D->smoothingY );
+		json["smoothingTimeX"] = blend2D->smoothingTimeX;
+		json["smoothingTimeY"] = blend2D->smoothingTimeY;
 		json["mode"] = Blend2DModeName( blend2D->mode );
 	}
 	return json;
@@ -581,9 +581,9 @@ void GraphJsonReader::Check( const cmf::ValidationResult& result )
 	}
 }
 
-cmf::AnimationBlend1DSmoothing GraphJsonReader::ReadSmoothing( const Json& json, cmf::AnimationBlend1DSmoothing fallback )
+cmf::AnimationBlendSmoothing GraphJsonReader::ReadSmoothing( const Json& json, const char* key, cmf::AnimationBlendSmoothing fallback )
 {
-	const auto name = json.value( "smoothing", std::string( SmoothingName( fallback ) ) );
+	const auto name = json.value( key, std::string( SmoothingName( fallback ) ) );
 	if( const auto smoothing = SmoothingFromName( name ) )
 	{
 		return *smoothing;
@@ -710,8 +710,8 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 		settings.maxX = json.value( "maxX", settings.maxX );
 		settings.synchronized = json.value( "synchronized", settings.synchronized );
 		settings.extrapolateSpeed = json.value( "extrapolateSpeed", settings.extrapolateSpeed );
-		settings.smoothingSpeed = json.value( "smoothingSpeed", settings.smoothingSpeed );
-		settings.smoothing = ReadSmoothing( json, settings.smoothing );
+		settings.smoothingTime = json.value( "smoothingTime", settings.smoothingTime );
+		settings.smoothing = ReadSmoothing( json, "smoothing", settings.smoothing );
 		Check( graph.SetBlend1D( id, std::move( settings ) ) );
 		break;
 	}
@@ -729,8 +729,10 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 		settings.maxY = json.value( "maxY", settings.maxY );
 		settings.synchronized = json.value( "synchronized", settings.synchronized );
 		settings.extrapolateSpeed = json.value( "extrapolateSpeed", settings.extrapolateSpeed );
-		settings.smoothingSpeed = json.value( "smoothingSpeed", settings.smoothingSpeed );
-		settings.smoothing = ReadSmoothing( json, settings.smoothing );
+		settings.smoothingTimeX = json.value( "smoothingTimeX", settings.smoothingTimeX );
+		settings.smoothingTimeY = json.value( "smoothingTimeY", settings.smoothingTimeY );
+		settings.smoothingX = ReadSmoothing( json, "smoothingX", settings.smoothingX );
+		settings.smoothingY = ReadSmoothing( json, "smoothingY", settings.smoothingY );
 		const auto modeName = json.value( "mode", std::string( Blend2DModeName( settings.mode ) ) );
 		if( const auto blendMode = Blend2DModeFromName( modeName ) )
 		{

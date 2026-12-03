@@ -17,7 +17,7 @@ constexpr const char* SLOW_REFERENCE = "res:/animations/slow.cmf";
 constexpr canedit::Vec2 PASTE_ORIGIN = { 400.f, 300.f };
 constexpr float WIDE_POSITION = 4.f;
 constexpr float DRAGGED_POSITION = 2.5f;
-constexpr float SMOOTHING_SPEED = 3.f;
+constexpr float SMOOTHING_TIME = 3.f;
 constexpr float MIN_POSITION = -2.f;
 
 /** A document whose root graph outputs a Blend1D node. */
@@ -48,14 +48,14 @@ struct Blend1DFixture : public EditorFixture
 		settings.maxX = WIDE_POSITION;
 		settings.synchronized = true;
 		settings.extrapolateSpeed = true;
-		settings.smoothing = cmf::AnimationBlend1DSmoothing::EaseInOut;
-		settings.smoothingSpeed = SMOOTHING_SPEED;
+		settings.smoothing = cmf::AnimationBlendSmoothing::EaseInOut;
+		settings.smoothingTime = SMOOTHING_TIME;
 		return settings;
 	}
 
 	static bool SameSettings( const cmf::AnimationBlend1DSettings& a, const cmf::AnimationBlend1DSettings& b )
 	{
-		return a.entries == b.entries && a.inputName == b.inputName && a.minX == b.minX && a.maxX == b.maxX && a.synchronized == b.synchronized && a.extrapolateSpeed == b.extrapolateSpeed && a.smoothing == b.smoothing && a.smoothingSpeed == b.smoothingSpeed;
+		return a.entries == b.entries && a.inputName == b.inputName && a.minX == b.minX && a.maxX == b.maxX && a.synchronized == b.synchronized && a.extrapolateSpeed == b.extrapolateSpeed && a.smoothing == b.smoothing && a.smoothingTime == b.smoothingTime;
 	}
 
 	[[nodiscard]] std::vector<float> Positions()
@@ -193,7 +193,7 @@ TEST_F( Blend1DFixture, SettingsSurviveCopying )
 TEST_F( Blend1DFixture, UnknownSmoothingModesAreReported )
 {
 	auto text = document.Serialize();
-	const std::string mode = "\"None\"";
+	const std::string mode = "\"Linear\"";
 	const auto position = text.find( mode, text.find( "\"smoothing\"" ) );
 	ASSERT_NE( position, std::string::npos );
 	text.replace( position, mode.size(), "\"Bouncy\"" );

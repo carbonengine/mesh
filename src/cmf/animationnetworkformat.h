@@ -380,12 +380,13 @@ struct Blend2DValues
 	float maxX = 1.f;
 	float minY = 0.f;
 	float maxY = 1.f;
-	float smoothingSpeed = 0.f;
+	float smoothingTimeX = 0.f;
+	float smoothingTimeY = 0.f;
 	bool extrapolateSpeed = false;
 };
 
 /** Adds the problems of the settings of a Blend2D node: errors for empty or invalid ranges, positions that are not
-* finite or not unique and an invalid smoothing speed; warnings for a node without animations, positions on a line and,
+* finite or not unique and invalid smoothing times; warnings for a node without animations, positions on a line and,
 * with speed extrapolation, positions outside the ranges. */
 void ValidateBlend2DSettings( const Blend2DValues& values, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings );
 
@@ -396,12 +397,12 @@ struct Blend1DValues
 	std::vector<float> positions;
 	float minX = 0.f;
 	float maxX = 1.f;
-	float smoothingSpeed = 0.f;
+	float smoothingTime = 0.f;
 	bool extrapolateSpeed = false;
 };
 
 /** Adds the problems of the settings of a Blend1D node: errors for an empty or invalid x range, positions that are not
-* finite or not unique and an invalid smoothing speed; warnings for a node without animations and, with speed
+* finite or not unique and an invalid smoothing time; warnings for a node without animations and, with speed
 * extrapolation, positions outside the x range. */
 void ValidateBlend1DSettings( const Blend1DValues& values, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings );
 }

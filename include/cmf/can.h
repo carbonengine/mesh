@@ -596,30 +596,31 @@ struct NetworkReferenceNode
 	}
 };
 
-/** @brief How a Blend1D node smooths changes of its x input. */
-enum class Blend1DSmoothing : uint8_t
+/** @brief How a Blend1D or Blend2D node smooths changes of an input.
+*
+* The smoothing time of the input is the time the smoothed value takes to cross the whole range of its axis; a smoothing
+* time of 0 disables smoothing, and the value follows the input exactly.
+*/
+enum class BlendSmoothing : uint8_t
 {
-	/** The node uses the input value as is. */
-	None,
-	/** The value moves towards the input at a constant speed (Blend1DNode::smoothingSpeed, in x units per second). */
+	/** The value moves towards the input at a constant speed: the range divided by the smoothing time. */
 	Linear,
 	/** The value follows the input like a critically damped spring: it accelerates and slows down smoothly and moves
-	* at most at Blend1DNode::smoothingSpeed x units per second. */
+	* at most at the speed of Linear smoothing. */
 	EaseInOut,
 };
 
-/** @brief Returns true if the value is one of the Blend1DSmoothing enumerators.
+/** @brief Returns true if the value is one of the BlendSmoothing enumerators.
 *
 * Use it to check smoothing modes read from untrusted data.
 */
-constexpr bool IsDefinedBlend1DSmoothing( Blend1DSmoothing smoothing )
+constexpr bool IsDefinedBlendSmoothing( BlendSmoothing smoothing )
 {
 	// No default case: the compiler reports a mode that is missing here
 	switch( smoothing )
 	{
-	case Blend1DSmoothing::None:
-	case Blend1DSmoothing::Linear:
-	case Blend1DSmoothing::EaseInOut:
+	case BlendSmoothing::Linear:
+	case BlendSmoothing::EaseInOut:
 		return true;
 	}
 	return false;
@@ -671,12 +672,12 @@ struct Blend1DNode
 	float minX = 0.f;
 	/** Upper bound of the x axis. */
 	float maxX = 1.f;
-	/** Smoothing speed in x units per second; 0 disables smoothing. */
-	float smoothingSpeed = 0.f;
+	/** Time in seconds the smoothed x takes to cross [minX, maxX]; 0 disables smoothing. See BlendSmoothing. */
+	float smoothingTime = 0.f;
 	/** Combination of BLEND_1D_* flags. */
 	uint32_t flags = 0;
 	/** How changes of the x input are smoothed. */
-	Blend1DSmoothing smoothing = Blend1DSmoothing::None;
+	BlendSmoothing smoothing = BlendSmoothing::Linear;
 	/** Reserved, always 0. Keeps the structure free of implicit padding. */
 	uint8_t reserved0 = 0;
 	uint8_t reserved1 = 0;
@@ -693,7 +694,7 @@ struct Blend1DNode
 	{
 		visitor( *this, minX, "minX" );
 		visitor( *this, maxX, "maxX" );
-		visitor( *this, smoothingSpeed, "smoothingSpeed" );
+		visitor( *this, smoothingTime, "smoothingTime" );
 		visitor( *this, flags, "flags" );
 		visitor( *this, smoothing, "smoothing" );
 		visitor( *this, inputName, "inputName" );
@@ -761,8 +762,7 @@ struct Blend2DEntry
 /** @brief Data of Blend2D nodes: blends animations placed in a plane by the values of the x and y inputs (see
 * Blend2DMode).
 *
-* Smoothing works in the plane scaled by the ranges, where both ranges are [0, 1]: the point moves towards the input
-* along a straight line, at most at smoothingSpeed ranges per second.
+* The x and y inputs are smoothed independently, each with its own mode and time (see BlendSmoothing).
 *
 * With BLEND_2D_EXTRAPOLATE_SPEED, each axis scales the playback speed like the x input of a Blend1D node (see
 * Blend1DNode), and the two factors are multiplied.
@@ -775,17 +775,17 @@ struct Blend2DNode
 	/** Range of the y axis. minY must be less than maxY. */
 	float minY = 0.f;
 	float maxY = 1.f;
-	/** Smoothing speed in ranges per second; 0 disables smoothing. */
-	float smoothingSpeed = 0.f;
+	/** Times in seconds the smoothed x and y take to cross their ranges; 0 disables smoothing of the axis. */
+	float smoothingTimeX = 0.f;
+	float smoothingTimeY = 0.f;
 	/** Combination of BLEND_2D_* flags. */
 	uint32_t flags = 0;
-	/** How changes of the inputs are smoothed. */
-	Blend1DSmoothing smoothing = Blend1DSmoothing::None;
+	/** How changes of the x and y inputs are smoothed. */
+	BlendSmoothing smoothingX = BlendSmoothing::Linear;
+	BlendSmoothing smoothingY = BlendSmoothing::Linear;
 	Blend2DMode mode = Blend2DMode::Triangulation;
 	/** Reserved, always 0. Keeps the structure free of implicit padding. */
-	uint8_t reserved0 = 0;
-	uint8_t reserved1 = 0;
-	uint32_t reserved2 = 0;
+	uint8_t reserved = 0;
 	/** Names of the x and y input sockets; empty means "x" and "y". */
 	String inputNameX;
 	String inputNameY;
@@ -800,9 +800,11 @@ struct Blend2DNode
 		visitor( *this, maxX, "maxX" );
 		visitor( *this, minY, "minY" );
 		visitor( *this, maxY, "maxY" );
-		visitor( *this, smoothingSpeed, "smoothingSpeed" );
+		visitor( *this, smoothingTimeX, "smoothingTimeX" );
+		visitor( *this, smoothingTimeY, "smoothingTimeY" );
 		visitor( *this, flags, "flags" );
-		visitor( *this, smoothing, "smoothing" );
+		visitor( *this, smoothingX, "smoothingX" );
+		visitor( *this, smoothingY, "smoothingY" );
 		visitor( *this, mode, "mode" );
 		visitor( *this, inputNameX, "inputNameX" );
 		visitor( *this, inputNameY, "inputNameY" );
@@ -955,7 +957,7 @@ static_assert( sizeof( ReferenceInput ) == offsetof( ReferenceInput, reserved ) 
 static_assert( sizeof( Blend1DEntry ) == offsetof( Blend1DEntry, reserved ) + sizeof( uint32_t ), "Blend1DEntry must not have implicit padding" );
 static_assert( sizeof( Blend1DNode ) == offsetof( Blend1DNode, entries ) + sizeof( Span<Blend1DEntry> ) && offsetof( Blend1DNode, inputName ) == offsetof( Blend1DNode, reserved3 ) + sizeof( uint32_t ), "Blend1DNode must not have implicit padding" );
 static_assert( sizeof( Blend2DEntry ) == offsetof( Blend2DEntry, y ) + sizeof( float ) && offsetof( Blend2DEntry, x ) == offsetof( Blend2DEntry, animationName ) + sizeof( String ), "Blend2DEntry must not have implicit padding" );
-static_assert( sizeof( Blend2DNode ) == offsetof( Blend2DNode, entries ) + sizeof( Span<Blend2DEntry> ) && offsetof( Blend2DNode, inputNameX ) == offsetof( Blend2DNode, reserved2 ) + sizeof( uint32_t ), "Blend2DNode must not have implicit padding" );
+static_assert( sizeof( Blend2DNode ) == offsetof( Blend2DNode, entries ) + sizeof( Span<Blend2DEntry> ) && offsetof( Blend2DNode, inputNameX ) == offsetof( Blend2DNode, reserved ) + sizeof( uint8_t ), "Blend2DNode must not have implicit padding" );
 
 enum class SectionType : uint8_t
 {

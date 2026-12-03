@@ -21,7 +21,8 @@ constexpr float EPSILON = 0.0001f;
 constexpr float DIAGONAL = 0.70711f;
 constexpr float DRAGGED_X = 0.25f;
 constexpr float DRAGGED_Y = -0.5f;
-constexpr float SMOOTHING_SPEED = 2.f;
+constexpr float SMOOTHING_TIME_X = 2.f;
+constexpr float SMOOTHING_TIME_Y = 0.5f;
 constexpr float RANGE = 3.f;
 /** Animations placed near the center are within this distance of it. */
 constexpr float HALF_RANGE_LIMIT = 0.5f;
@@ -77,14 +78,15 @@ struct Blend2DFixture : public EditorFixture
 		settings.maxY = RANGE;
 		settings.synchronized = true;
 		settings.extrapolateSpeed = true;
-		settings.smoothing = cmf::AnimationBlend1DSmoothing::EaseInOut;
-		settings.smoothingSpeed = SMOOTHING_SPEED;
+		settings.smoothingX = cmf::AnimationBlendSmoothing::EaseInOut;
+		settings.smoothingTimeX = SMOOTHING_TIME_X;
+		settings.smoothingTimeY = SMOOTHING_TIME_Y;
 		return settings;
 	}
 
 	static bool SameSettings( const cmf::AnimationBlend2DSettings& a, const cmf::AnimationBlend2DSettings& b )
 	{
-		return a.entries == b.entries && a.inputNameX == b.inputNameX && a.inputNameY == b.inputNameY && a.minX == b.minX && a.maxX == b.maxX && a.minY == b.minY && a.maxY == b.maxY && a.synchronized == b.synchronized && a.extrapolateSpeed == b.extrapolateSpeed && a.smoothing == b.smoothing && a.smoothingSpeed == b.smoothingSpeed && a.mode == b.mode;
+		return a.entries == b.entries && a.inputNameX == b.inputNameX && a.inputNameY == b.inputNameY && a.minX == b.minX && a.maxX == b.maxX && a.minY == b.minY && a.maxY == b.maxY && a.synchronized == b.synchronized && a.extrapolateSpeed == b.extrapolateSpeed && a.smoothingX == b.smoothingX && a.smoothingY == b.smoothingY && a.smoothingTimeX == b.smoothingTimeX && a.smoothingTimeY == b.smoothingTimeY && a.mode == b.mode;
 	}
 };
 
