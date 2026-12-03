@@ -96,12 +96,6 @@ void DrawGridField( EditorSession& session, const char* label, uint32_t& cells, 
 	}
 }
 
-/** Returns the name of an input for labels; empty names mean the default name. */
-std::string GetInputLabel( const std::string& name, const char* fallback )
-{
-	return name.empty() ? fallback : name;
-}
-
 /** Returns the drag speed of positions on an axis, so that dragging across a field covers a useful part of its range. */
 float GetPositionDragSpeed( float minimum, float maximum )
 {
@@ -144,15 +138,13 @@ void DrawBlendSpaceOptions( EditorSession& session, Settings& edited, const Appl
 	}
 }
 
-/** Draws the smoothing mode and time of an input of a Blend1D or Blend2D node, labelled with the input's name. apply
-* sets the edited settings on the node. */
+/** Draws the smoothing mode and time of an input of a Blend1D or Blend2D node. apply sets the edited settings on the
+* node. */
 template <typename Apply>
-void DrawSmoothing( EditorSession& session, const char* id, const std::string& inputName, cmf::AnimationBlendSmoothing& mode, float& time, const Apply& apply )
+void DrawSmoothing( EditorSession& session, cmf::AnimationBlendSmoothing& mode, float& time, const Apply& apply )
 {
-	ImGui::PushID( id );
-	const std::string suffix = " (" + inputName + ")";
 	const auto current = mode;
-	if( ImGui::BeginCombo( ( "Smoothing" + suffix + "###mode" ).c_str(), GetSmoothingLabel( current ) ) )
+	if( ImGui::BeginCombo( "Smoothing", GetSmoothingLabel( current ) ) )
 	{
 		for( const auto candidate : SMOOTHING_MODES )
 		{
@@ -166,7 +158,7 @@ void DrawSmoothing( EditorSession& session, const char* id, const std::string& i
 		ImGui::EndCombo();
 	}
 	// The format shows that a time of 0 turns smoothing off
-	if( ImGui::DragFloat( ( "Smoothing time" + suffix + "###time" ).c_str(), &time, SMOOTHING_TIME_DRAG_SPEED, 0.f, std::numeric_limits<float>::max(), time > 0.f ? "%.2f s" : "%.0f s (off)" ) )
+	if( ImGui::DragFloat( "Smoothing time", &time, SMOOTHING_TIME_DRAG_SPEED, 0.f, std::numeric_limits<float>::max(), time > 0.f ? "%.2f s" : "%.0f s (off)" ) )
 	{
 		apply();
 	}
@@ -175,7 +167,6 @@ void DrawSmoothing( EditorSession& session, const char* id, const std::string& i
 	{
 		ImGui::SetTooltip( "Time the value takes to cross the whole range; 0 turns smoothing off." );
 	}
-	ImGui::PopID();
 }
 
 /** Returns the names of the animations of a loaded CMF file of the network. */
@@ -889,7 +880,7 @@ void PropertiesPanel::DrawBlend1D( AppContext& context, cmf::AnimationGraphBuild
 	auto grid = context.document->GetBlendGrid( graph, node );
 	DrawGridField( session, "Grid x", grid.x, [&context, &graph, node, &grid]() { context.document->SetBlendGrid( graph, node, grid ); } );
 	DrawBlendSpaceOptions( session, edited, apply, "Above the maximum x, play faster by x / max x; below the minimum x, by x / min x." );
-	DrawSmoothing( session, "smoothing", GetInputLabel( settings.inputName, "x" ), edited.smoothing, edited.smoothingTime, apply );
+	DrawSmoothing( session, edited.smoothing, edited.smoothingTime, apply );
 }
 
 void PropertiesPanel::DrawBlend2D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBlend2DSettings& settings )
@@ -900,40 +891,40 @@ void PropertiesPanel::DrawBlend2D( AppContext& context, cmf::AnimationGraphBuild
 	const auto count = settings.entries.size();
 	ImGui::Text( "%zu %s", count, count == 1 ? "animation" : "animations" );
 
+	DrawBlendSpaceOptions( session, edited, apply, "Each axis outside its range changes the speed like the x of a Blend1D node; the factors multiply." );
+	auto grid = context.document->GetBlendGrid( graph, node );
+	const auto applyGrid = [&context, &graph, node, &grid]() { context.document->SetBlendGrid( graph, node, grid ); };
+	DrawBlend2DAxis( session, false, settings, edited, grid, apply, applyGrid );
+	DrawBlend2DAxis( session, true, settings, edited, grid, apply, applyGrid );
+}
+
+void PropertiesPanel::DrawBlend2DAxis( EditorSession& session, bool yAxis, const cmf::AnimationBlend2DSettings& settings, cmf::AnimationBlend2DSettings& edited, BlendGrid& grid, const std::function<void()>& apply, const std::function<void()>& applyGrid )
+{
+	ImGui::PushID( yAxis ? "y" : "x" );
+	ImGui::SeparatorText( yAxis ? "Y axis" : "X axis" );
 	std::string name;
-	if( CommitText( m_text, "blend2DInputX", "X input name", settings.inputNameX, name ) )
+	if( CommitText( m_text, yAxis ? "blend2DInputY" : "blend2DInputX", "Input name", yAxis ? settings.inputNameY : settings.inputNameX, name ) )
 	{
 		const ScopedEdit edit( session );
-		edited.inputNameX = name;
+		( yAxis ? edited.inputNameY : edited.inputNameX ) = name;
 		apply();
 	}
-	if( CommitText( m_text, "blend2DInputY", "Y input name", settings.inputNameY, name ) )
-	{
-		const ScopedEdit edit( session );
-		edited.inputNameY = name;
-		apply();
-	}
-	const float speedX = GetPositionDragSpeed( settings.minX, settings.maxX );
-	const float speedY = GetPositionDragSpeed( settings.minY, settings.maxY );
-	for( const auto& [label, value, speed] : { std::tuple{ "Min x", &edited.minX, speedX }, std::tuple{ "Max x", &edited.maxX, speedX }, std::tuple{ "Min y", &edited.minY, speedY }, std::tuple{ "Max y", &edited.maxY, speedY } } )
+	const float speed = yAxis ? GetPositionDragSpeed( settings.minY, settings.maxY ) : GetPositionDragSpeed( settings.minX, settings.maxX );
+	for( const auto& [label, value] : { std::pair{ "Min", yAxis ? &edited.minY : &edited.minX }, std::pair{ "Max", yAxis ? &edited.maxY : &edited.maxX } } )
 	{
 		if( ImGui::DragFloat( label, value, speed ) )
 		{
 			apply();
 		}
 		TrackEdit( session );
+		if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+		{
+			ImGui::SetTooltip( "The positions are scaled by the ranges before they are triangulated, so the ranges change the blend." );
+		}
 	}
-	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
-	{
-		ImGui::SetTooltip( "The positions are scaled by the ranges before they are triangulated, so the ranges change the blend." );
-	}
-	auto grid = context.document->GetBlendGrid( graph, node );
-	const auto applyGrid = [&context, &graph, node, &grid]() { context.document->SetBlendGrid( graph, node, grid ); };
-	DrawGridField( session, "Grid x", grid.x, applyGrid );
-	DrawGridField( session, "Grid y", grid.y, applyGrid );
-	DrawBlendSpaceOptions( session, edited, apply, "Each axis outside its range changes the speed like the x of a Blend1D node; the factors multiply." );
-	DrawSmoothing( session, "smoothingX", GetInputLabel( settings.inputNameX, "x" ), edited.smoothingX, edited.smoothingTimeX, apply );
-	DrawSmoothing( session, "smoothingY", GetInputLabel( settings.inputNameY, "y" ), edited.smoothingY, edited.smoothingTimeY, apply );
+	DrawGridField( session, "Grid", yAxis ? grid.y : grid.x, applyGrid );
+	DrawSmoothing( session, yAxis ? edited.smoothingY : edited.smoothingX, yAxis ? edited.smoothingTimeY : edited.smoothingTimeX, apply );
+	ImGui::PopID();
 }
 
 void PropertiesPanel::DrawNetworkReference( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationNetworkReferenceSettings& settings )

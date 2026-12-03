@@ -4,6 +4,7 @@
 
 #include "appContext.h"
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -48,6 +49,9 @@ private:
 	static void DrawStateMachine( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationStateMachineSettings& settings );
 	void DrawBlend1D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBlend1DSettings& settings );
 	void DrawBlend2D( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBlend2DSettings& settings );
+	/** Draws the settings of the x or y axis of a Blend2D node as a group. apply sets the edited settings on the node and
+	* applyGrid the edited grid. */
+	void DrawBlend2DAxis( EditorSession& session, bool yAxis, const cmf::AnimationBlend2DSettings& settings, cmf::AnimationBlend2DSettings& edited, BlendGrid& grid, const std::function<void()>& apply, const std::function<void()>& applyGrid );
 	/** Draws the properties in a state machine view: of the selected state or transition, or of the node. */
 	void DrawStateMachineView( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
 	void DrawState( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, uint32_t state );

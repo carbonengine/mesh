@@ -168,9 +168,9 @@ A Blend2D node, also in the **Blending** category, blends animations placed in a
   going clockwise, which suits an idle animation and a set of directions; the ranges are set to [-1, 1]. Later
   animations go to a free place near the center of the ranges.
 
-The **Properties** panel edits the names of the inputs, the ranges, synchronization, speed extrapolation, and the
-smoothing mode and time of each input, labelled with the input's name. **Grid x** and **Grid y** set the grid of each
-axis, like the grid of a Blend1D node. Animations on a line are reported as a warning, because the blend only
+The **Properties** panel edits synchronization and speed extrapolation, then groups the settings of each axis under
+**X axis** and **Y axis**: the name of its input, its range, its grid (like the grid of a Blend1D node), and its
+smoothing mode and time. Animations on a line are reported as a warning, because the blend only
 changes along the line.
 
 Referencing Networks
