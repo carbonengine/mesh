@@ -3,6 +3,7 @@
 #pragma once
 
 #include "appContext.h"
+#include "plotUtils.h"
 
 #include <cmf/animationnetworkinstance.h>
 
@@ -56,6 +57,7 @@ private:
 	[[nodiscard]] std::optional<PreviewInput> GetPreviewInput() const;
 
 	void DrawBackground( ImDrawList& drawList, const cmf::AnimationBlend2DSettings& settings ) const;
+	void UpdateGrid( const cmf::AnimationBlend2DSettings& settings, cmf::AnimationNodeId node );
 	void DrawGrid( ImDrawList& drawList, const cmf::AnimationBlend2DSettings& settings ) const;
 	void DrawTriangles( ImDrawList& drawList, const cmf::AnimationBlend2DSettings& settings, const std::vector<std::array<uint32_t, 3>>& triangles ) const;
 	void DrawPoints( ImDrawList& drawList, const cmf::AnimationBlend2DSettings& settings ) const;
@@ -64,6 +66,9 @@ private:
 
 	AppContext* m_context;
 	View m_view;
+	/** Grids of the axes, which dragged points snap to. */
+	plot::GridLines m_gridX;
+	plot::GridLines m_gridY;
 	std::optional<uint32_t> m_hoveredPoint;
 	/** Animation being dragged; the drag is a single edit of the session. */
 	std::optional<uint32_t> m_draggedPoint;

@@ -360,6 +360,20 @@ Json WriteNode( const Document& document, const cmf::AnimationGraphBuilder& grap
 	const auto position = document.GetNodePosition( graph, id ).value_or( Vec2{} );
 	json["position"] = { position.x, position.y };
 	json["settings"] = WriteSettings( graph.GetNetwork(), node.settings, mode );
+	// The grid of blend views is editor state; automatic grids are left out
+	const bool blend1D = node.type == cmf::AnimationNodeType::Blend1D;
+	if( blend1D || node.type == cmf::AnimationNodeType::Blend2D )
+	{
+		const auto grid = document.GetBlendGrid( graph, id );
+		if( grid.x != 0 )
+		{
+			json["gridX"] = grid.x;
+		}
+		if( !blend1D && grid.y != 0 )
+		{
+			json["gridY"] = grid.y;
+		}
+	}
 	if( const auto* subgraph = graph.GetSubgraph( id ) )
 	{
 		json["graph"] = WriteGraphJson( document, *subgraph, subgraph->GetNodes(), mode );
@@ -479,6 +493,10 @@ cmf::AnimationNodeId GraphJsonReader::ReadNode( cmf::AnimationGraphBuilder& grap
 		m_document->SetNodePosition( graph, id, { position->at( 0 ).get<float>() + offset.x, position->at( 1 ).get<float>() + offset.y } );
 	}
 	ApplySettings( graph, id, *type, json.value( "settings", Json::object() ) );
+	if( *type == cmf::AnimationNodeType::Blend1D || *type == cmf::AnimationNodeType::Blend2D )
+	{
+		ReadBlendGrid( graph, id, *type == cmf::AnimationNodeType::Blend2D, json );
+	}
 	const auto subgraphContents = json.find( "graph" );
 	if( subgraphContents != json.end() )
 	{
@@ -590,6 +608,35 @@ cmf::AnimationBlendSmoothing GraphJsonReader::ReadSmoothing( const Json& json, c
 	}
 	m_warnings->push_back( "Unknown smoothing mode '" + name + "'" );
 	return fallback;
+}
+
+void GraphJsonReader::ReadBlendGrid( cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId id, bool twoDimensional, const Json& json )
+{
+	BlendGrid grid;
+	grid.x = ReadGridCount( json, "gridX" );
+	grid.y = twoDimensional ? ReadGridCount( json, "gridY" ) : 0;
+	m_document->SetBlendGrid( graph, id, grid );
+}
+
+uint32_t GraphJsonReader::ReadGridCount( const Json& json, const char* key )
+{
+	const auto it = json.find( key );
+	if( it == json.end() )
+	{
+		return 0;
+	}
+	if( !it->is_number_unsigned() )
+	{
+		m_warnings->push_back( std::string( "Invalid grid '" ) + it->dump() + "'" );
+		return 0;
+	}
+	const auto count = it->get<uint64_t>();
+	if( count > MAX_BLEND_GRID )
+	{
+		m_warnings->push_back( "Grid " + std::to_string( count ) + " is limited to " + std::to_string( MAX_BLEND_GRID ) );
+		return MAX_BLEND_GRID;
+	}
+	return static_cast<uint32_t>( count );
 }
 
 uint32_t GraphJsonReader::FindParameter( const Json& json )

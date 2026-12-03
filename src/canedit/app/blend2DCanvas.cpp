@@ -36,7 +36,7 @@ constexpr float BOTTOM_MARGIN = 2.f;
 constexpr float POINT_RADIUS = 0.45f;
 /** Distance within which a point is picked, in point radii. */
 constexpr float PICK_RANGE = 1.8f;
-/** Minimum distance between grid lines. */
+/** Minimum distance between labelled grid lines. */
 constexpr float GRID_SPACING = 5.f;
 /** Distance of the x values below the plot and of the y values left of it. */
 constexpr float LABEL_OFFSET = 0.3f;
@@ -48,7 +48,7 @@ constexpr float RANGE_PADDING = 0.08f;
 /** Distance between the smoothed point and the target, relative to the shown range, below which the target is not
 * shown. */
 constexpr float TARGET_EPSILON = 0.001f;
-constexpr int MAX_GRID_LINES = 200;
+constexpr int MAX_GRID_LINES = 2000;
 constexpr float HALF = 0.5f;
 constexpr float TWO = 2.f;
 constexpr float PERCENT = 100.f;
@@ -152,6 +152,7 @@ void Blend2DCanvas::Draw( float height )
 	{
 		UpdateView( settings, origin, size );
 	}
+	UpdateGrid( settings, node );
 
 	ImGui::InvisibleButton( "blend2DCanvas", size, ImGuiButtonFlags_MouseButtonLeft );
 	const bool hovered = ImGui::IsItemHovered();
@@ -284,27 +285,18 @@ void Blend2DCanvas::HandleInput( bool hovered, const cmf::AnimationBlend2DSettin
 	{
 		return;
 	}
-	ImVec2 mouse = io.MousePos;
-	if( io.KeyShift )
-	{
-		// Only along the axis the mouse moved farther on
-		if( std::abs( mouse.x - m_dragStartMouse.x ) >= std::abs( mouse.y - m_dragStartMouse.y ) )
-		{
-			mouse.y = m_dragStartMouse.y;
-		}
-		else
-		{
-			mouse.x = m_dragStartMouse.x;
-		}
-	}
+	// With Shift, only along the axis the mouse moved farther on; the other axis keeps its value, also when snapping
+	const bool alongX = std::abs( io.MousePos.x - m_dragStartMouse.x ) >= std::abs( io.MousePos.y - m_dragStartMouse.y );
+	const bool moveX = !io.KeyShift || alongX;
+	const bool moveY = !io.KeyShift || !alongX;
 	const auto start = m_view.ToValue( m_dragStartMouse );
-	const auto now = m_view.ToValue( mouse );
-	float x = m_dragStartPosition.x + now.x - start.x;
-	float y = m_dragStartPosition.y + now.y - start.y;
+	const auto now = m_view.ToValue( io.MousePos );
+	float x = moveX ? m_dragStartPosition.x + now.x - start.x : m_dragStartPosition.x;
+	float y = moveY ? m_dragStartPosition.y + now.y - start.y : m_dragStartPosition.y;
 	if( io.KeyCtrl )
 	{
-		x = std::round( x );
-		y = std::round( y );
+		x = moveX ? plot::SnapToGrid( x, m_gridX ) : x;
+		y = moveY ? plot::SnapToGrid( y, m_gridY ) : y;
 	}
 	if( !session.SetBlendSpaceEntryPosition( *m_draggedPoint, x, y ) )
 	{
@@ -362,39 +354,35 @@ void Blend2DCanvas::DrawBackground( ImDrawList& drawList, const cmf::AnimationBl
 	}
 }
 
+void Blend2DCanvas::UpdateGrid( const cmf::AnimationBlend2DSettings& settings, cmf::AnimationNodeId node )
+{
+	const auto cells = m_context->document->GetBlendGrid( m_context->session->GetGraph(), node );
+	const float labelSpacing = ImGui::GetFontSize() * GRID_SPACING;
+	m_gridX = plot::GetGridLines( m_view.fromX, m_view.toX, m_view.right - m_view.left, settings.minX, settings.maxX, cells.x, labelSpacing );
+	m_gridY = plot::GetGridLines( m_view.fromY, m_view.toY, m_view.bottom - m_view.top, settings.minY, settings.maxY, cells.y, labelSpacing );
+}
+
 void Blend2DCanvas::DrawGrid( ImDrawList& drawList, const cmf::AnimationBlend2DSettings& settings ) const
 {
 	const float fontSize = ImGui::GetFontSize();
-	const float stepX = plot::GetGridStep( ( m_view.toX - m_view.fromX ) * fontSize * GRID_SPACING / ( m_view.right - m_view.left ) );
-	const float stepY = plot::GetGridStep( ( m_view.toY - m_view.fromY ) * fontSize * GRID_SPACING / ( m_view.bottom - m_view.top ) );
-	const float firstX = std::ceil( m_view.fromX / stepX ) * stepX;
-	for( int line = 0; line < MAX_GRID_LINES; ++line )
-	{
-		const float value = firstX + static_cast<float>( line ) * stepX;
-		if( value > m_view.toX )
-		{
-			break;
-		}
+	plot::ForEachGridLine( m_gridX, m_view.fromX, m_view.toX, MAX_GRID_LINES, [this, &drawList, fontSize]( float value, bool labelled ) {
 		const float x = m_view.ToScreen( value, 0.f ).x;
 		drawList.AddLine( { x, m_view.top }, { x, m_view.bottom }, GRID_COLOR );
-		const float shown = std::abs( value ) < stepX * HALF ? 0.f : value;
-		plot::AddCenteredText( drawList, { x, m_view.bottom + fontSize * LABEL_OFFSET }, DIM_TEXT_COLOR, plot::FormatValue( "%g", shown ) );
-	}
-	const float firstY = std::ceil( m_view.fromY / stepY ) * stepY;
-	for( int line = 0; line < MAX_GRID_LINES; ++line )
-	{
-		const float value = firstY + static_cast<float>( line ) * stepY;
-		if( value > m_view.toY )
+		if( labelled )
 		{
-			break;
+			plot::AddCenteredText( drawList, { x, m_view.bottom + fontSize * LABEL_OFFSET }, DIM_TEXT_COLOR, plot::FormatValue( "%g", plot::CleanGridValue( value, m_gridX ) ) );
 		}
+	} );
+	plot::ForEachGridLine( m_gridY, m_view.fromY, m_view.toY, MAX_GRID_LINES, [this, &drawList, fontSize]( float value, bool labelled ) {
 		const float y = m_view.ToScreen( 0.f, value ).y;
 		drawList.AddLine( { m_view.left, y }, { m_view.right, y }, GRID_COLOR );
-		const float shown = std::abs( value ) < stepY * HALF ? 0.f : value;
-		const auto text = plot::FormatValue( "%g", shown );
-		const auto textSize = ImGui::CalcTextSize( text.c_str() );
-		drawList.AddText( { m_view.left - textSize.x - fontSize * LABEL_OFFSET, y - textSize.y * HALF }, DIM_TEXT_COLOR, text.c_str() );
-	}
+		if( labelled )
+		{
+			const auto text = plot::FormatValue( "%g", plot::CleanGridValue( value, m_gridY ) );
+			const auto textSize = ImGui::CalcTextSize( text.c_str() );
+			drawList.AddText( { m_view.left - textSize.x - fontSize * LABEL_OFFSET, y - textSize.y * HALF }, DIM_TEXT_COLOR, text.c_str() );
+		}
+	} );
 	// The names of the inputs at the ends of the axes
 	const auto& nameX = settings.inputNameX.empty() ? std::string( "x" ) : settings.inputNameX;
 	const auto& nameY = settings.inputNameY.empty() ? std::string( "y" ) : settings.inputNameY;
@@ -523,7 +511,7 @@ void Blend2DCanvas::DrawTooltip( const cmf::AnimationBlend2DSettings& settings )
 	ImGui::TextUnformatted( GetBlendEntryTitle( entry ).c_str() );
 	ImGui::TextDisabled( "%s", entry.assetPath.empty() ? "<no file>" : entry.assetPath.c_str() );
 	ImGui::Text( "x = %g, y = %g", static_cast<double>( entry.x ), static_cast<double>( entry.y ) );
-	ImGui::TextDisabled( "Drag to move; hold Ctrl to snap to whole numbers, Shift to move along one axis" );
+	ImGui::TextDisabled( "Drag to move; hold Ctrl to snap to the grid, Shift to move along one axis" );
 	ImGui::EndTooltip();
 }
 

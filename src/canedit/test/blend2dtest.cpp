@@ -28,6 +28,9 @@ constexpr float RANGE = 3.f;
 constexpr float HALF_RANGE_LIMIT = 0.5f;
 /** The center and the eight directions around it. */
 constexpr size_t DIRECTION_COUNT = 9;
+constexpr canedit::BlendGrid GRID = { 4, 6 };
+/** A grid larger than MAX_BLEND_GRID, as written in a document. */
+constexpr const char* LARGE_GRID = "5000";
 
 std::vector<std::string> MakeReferences( size_t count )
 {
@@ -82,6 +85,24 @@ struct Blend2DFixture : public EditorFixture
 		settings.smoothingTimeX = SMOOTHING_TIME_X;
 		settings.smoothingTimeY = SMOOTHING_TIME_Y;
 		return settings;
+	}
+
+	/** Loads a document and returns the grid of its Blend2D node. */
+	canedit::BlendGrid LoadGrid( const std::string& text, std::vector<std::string>& warnings )
+	{
+		canedit::Document loaded( loader, resolver );
+		std::string error;
+		EXPECT_TRUE( loaded.Deserialize( text, error, &warnings ) ) << error;
+		const auto& root = loaded.GetNetwork().GetRootGraph();
+		for( const auto node : root.GetNodes() )
+		{
+			if( root.GetNode( node )->type == cmf::AnimationNodeType::Blend2D )
+			{
+				return loaded.GetBlendGrid( root, node );
+			}
+		}
+		ADD_FAILURE() << "no Blend2D node";
+		return {};
 	}
 
 	static bool SameSettings( const cmf::AnimationBlend2DSettings& a, const cmf::AnimationBlend2DSettings& b )
@@ -191,6 +212,62 @@ TEST_F( Blend2DFixture, SettingsSurviveCopying )
 	ASSERT_TRUE( pasted.error.empty() ) << pasted.error;
 	ASSERT_EQ( pasted.nodes.size(), 1u );
 	EXPECT_TRUE( SameSettings( *Root().GetSettings<cmf::AnimationBlend2DSettings>( pasted.nodes[0] ), settings ) );
+}
+
+TEST_F( Blend2DFixture, GridsAreAutomaticByDefault )
+{
+	EXPECT_EQ( document.GetBlendGrid( Root(), blend ), canedit::BlendGrid{} );
+	const auto text = document.Serialize();
+	EXPECT_EQ( text.find( "gridX" ), std::string::npos );
+	EXPECT_EQ( text.find( "gridY" ), std::string::npos );
+}
+
+TEST_F( Blend2DFixture, GridsSurviveSaving )
+{
+	session.BeginEdit();
+	document.SetBlendGrid( Root(), blend, GRID );
+	session.EndEdit();
+	EXPECT_TRUE( document.IsModified() );
+	std::vector<std::string> warnings;
+	EXPECT_EQ( LoadGrid( document.Serialize(), warnings ), GRID );
+	EXPECT_TRUE( warnings.empty() );
+}
+
+TEST_F( Blend2DFixture, GridsSurviveCopying )
+{
+	document.SetBlendGrid( Root(), blend, GRID );
+	session.Select( blend );
+	const auto pasted = session.Paste( session.CopySelection(), PASTE_ORIGIN );
+	ASSERT_EQ( pasted.nodes.size(), 1u );
+	EXPECT_EQ( document.GetBlendGrid( Root(), pasted.nodes[0] ), GRID );
+}
+
+TEST_F( Blend2DFixture, GridChangesCanBeUndone )
+{
+	session.BeginEdit();
+	document.SetBlendGrid( Root(), blend, GRID );
+	session.EndEdit();
+	ASSERT_TRUE( session.Undo() );
+	EXPECT_EQ( document.GetBlendGrid( Root(), blend ), canedit::BlendGrid{} );
+	ASSERT_TRUE( session.Redo() );
+	EXPECT_EQ( document.GetBlendGrid( Root(), blend ), GRID );
+}
+
+TEST_F( Blend2DFixture, LargeGridsAreLimited )
+{
+	document.SetBlendGrid( Root(), blend, { canedit::MAX_BLEND_GRID + 1, GRID.y } );
+	EXPECT_EQ( document.GetBlendGrid( Root(), blend ).x, canedit::MAX_BLEND_GRID );
+
+	document.SetBlendGrid( Root(), blend, GRID );
+	auto text = document.Serialize();
+	const auto key = text.find( "\"gridX\"" );
+	ASSERT_NE( key, std::string::npos );
+	const auto value = text.find( std::to_string( GRID.x ), key );
+	ASSERT_NE( value, std::string::npos );
+	text.replace( value, 1, LARGE_GRID );
+	std::vector<std::string> warnings;
+	EXPECT_EQ( LoadGrid( text, warnings ).x, canedit::MAX_BLEND_GRID );
+	EXPECT_NE( std::find( warnings.begin(), warnings.end(), std::string( "Grid " ) + LARGE_GRID + " is limited to 1000" ), warnings.end() );
 }
 
 TEST_F( Blend2DFixture, UnknownModesAreReported )

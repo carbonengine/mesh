@@ -223,6 +223,37 @@ void Document::SetNodePosition( const cmf::AnimationGraphBuilder& graph, cmf::An
 	++m_editorRevision;
 }
 
+BlendGrid Document::GetBlendGrid( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const
+{
+	const auto it = m_graphs.find( &graph );
+	if( it == m_graphs.end() )
+	{
+		return {};
+	}
+	const auto grid = it->second.blendGrids.find( node.index );
+	return grid == it->second.blendGrids.end() ? BlendGrid{} : grid->second;
+}
+
+void Document::SetBlendGrid( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, BlendGrid grid )
+{
+	grid.x = std::min( grid.x, MAX_BLEND_GRID );
+	grid.y = std::min( grid.y, MAX_BLEND_GRID );
+	if( GetBlendGrid( graph, node ) == grid )
+	{
+		return;
+	}
+	auto& grids = m_graphs[&graph].blendGrids;
+	if( grid == BlendGrid{} )
+	{
+		grids.erase( node.index );
+	}
+	else
+	{
+		grids[node.index] = grid;
+	}
+	++m_editorRevision;
+}
+
 GraphView Document::GetView( const cmf::AnimationGraphBuilder& graph ) const
 {
 	const auto it = m_graphs.find( &graph );

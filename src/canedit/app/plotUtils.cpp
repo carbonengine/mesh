@@ -16,7 +16,10 @@ constexpr float HALF = 0.5f;
 constexpr float TWO = 2.f;
 constexpr float FIVE = 5.f;
 constexpr float TEN = 10.f;
-
+/** Smallest distance between the lines of a fixed grid, in pixels. */
+constexpr float MIN_LINE_SPACING = 4.f;
+/** Values of grid lines closer to 0 than this many snap steps are shown as 0. */
+constexpr float ZERO_TOLERANCE = 0.0001f;
 }
 
 ImU32 WithAlpha( ImU32 color, int alpha )
@@ -39,6 +42,34 @@ float GetGridStep( float minimum )
 		}
 	}
 	return power * TEN;
+}
+
+GridLines GetGridLines( float from, float to, float pixels, float minimum, float maximum, uint32_t cells, float labelSpacing )
+{
+	GridLines grid;
+	const float pixelsPerUnit = pixels / ( to - from );
+	const float range = maximum - minimum;
+	if( cells == 0 || !( range > 0.f ) || !std::isfinite( range ) || !( pixelsPerUnit > 0.f ) || !std::isfinite( pixelsPerUnit ) )
+	{
+		grid.step = GetGridStep( labelSpacing / pixelsPerUnit );
+		grid.snapStep = grid.step;
+		return grid;
+	}
+	grid.origin = minimum;
+	grid.snapStep = range / static_cast<float>( cells );
+	grid.step = grid.snapStep * std::max( 1.f, std::ceil( MIN_LINE_SPACING / ( grid.snapStep * pixelsPerUnit ) ) );
+	grid.labelEvery = static_cast<int>( std::max( 1.f, std::ceil( labelSpacing / ( grid.step * pixelsPerUnit ) ) ) );
+	return grid;
+}
+
+float SnapToGrid( float value, const GridLines& grid )
+{
+	return grid.origin + std::round( ( value - grid.origin ) / grid.snapStep ) * grid.snapStep;
+}
+
+float CleanGridValue( float value, const GridLines& grid )
+{
+	return std::abs( value ) < grid.snapStep * ZERO_TOLERANCE ? 0.f : value;
 }
 
 std::string FormatValue( const char* format, float value )

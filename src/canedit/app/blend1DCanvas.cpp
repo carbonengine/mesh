@@ -35,14 +35,14 @@ constexpr float MARKER_SIZE = 0.45f;
 constexpr float MARKER_HEIGHT = 1.6f;
 /** Distance of the value labels below the axis. */
 constexpr float LABEL_OFFSET = 1.3f;
-/** Minimum distance between grid lines. */
+/** Minimum distance between labelled grid lines. */
 constexpr float GRID_SPACING = 6.f;
 /** Distance within which a marker or the peak of its weight curve is picked, in marker sizes. */
 constexpr float PICK_RANGE = 1.5f;
 
 /** Part of the range of the animations added on both sides of the shown range. */
 constexpr float RANGE_PADDING = 0.05f;
-constexpr int MAX_GRID_LINES = 200;
+constexpr int MAX_GRID_LINES = 2000;
 constexpr float HALF = 0.5f;
 constexpr float TWO = 2.f;
 constexpr float PERCENT = 100.f;
@@ -75,7 +75,6 @@ constexpr ImU32 SELECTED_OUTLINE_COLOR = IM_COL32( 255, 255, 255, 255 );
 
 using plot::AddCenteredText;
 using plot::FormatValue;
-using plot::GetGridStep;
 using plot::WithAlpha;
 
 /** Returns the indices of the animations sorted by position. */
@@ -140,6 +139,7 @@ void Blend1DCanvas::Draw( float height )
 	}
 	m_origin = origin;
 	m_size = size;
+	UpdateGrid( settings, node );
 
 	ImGui::InvisibleButton( "blend1DCanvas", size, ImGuiButtonFlags_MouseButtonLeft );
 	const bool hovered = ImGui::IsItemHovered();
@@ -265,7 +265,7 @@ void Blend1DCanvas::HandleInput( bool hovered, const cmf::AnimationBlend1DSettin
 		float x = m_axis.ToValue( io.MousePos.x - m_dragOffset );
 		if( io.KeyCtrl )
 		{
-			x = std::round( x );
+			x = plot::SnapToGrid( x, m_grid );
 		}
 		if( !session.SetBlendSpaceEntryPosition( *m_draggedMarker, x ) )
 		{
@@ -339,6 +339,12 @@ void Blend1DCanvas::DrawRanges( ImDrawList& drawList, const cmf::AnimationBlend1
 	}
 }
 
+void Blend1DCanvas::UpdateGrid( const cmf::AnimationBlend1DSettings& settings, cmf::AnimationNodeId node )
+{
+	const auto cells = m_context->document->GetBlendGrid( m_context->session->GetGraph(), node ).x;
+	m_grid = plot::GetGridLines( m_axis.from, m_axis.to, m_axis.right - m_axis.left, settings.minX, settings.maxX, cells, ImGui::GetFontSize() * GRID_SPACING );
+}
+
 void Blend1DCanvas::DrawGrid( ImDrawList& drawList ) const
 {
 	const float fontSize = ImGui::GetFontSize();
@@ -348,23 +354,14 @@ void Blend1DCanvas::DrawGrid( ImDrawList& drawList ) const
 		const float y = m_plotBottom - ( m_plotBottom - m_plotTop ) * weight;
 		drawList.AddLine( { m_axis.left, y }, { m_axis.right, y }, GRID_COLOR );
 	}
-	const float pixels = m_axis.right - m_axis.left;
-	const float step = GetGridStep( ( m_axis.to - m_axis.from ) * fontSize * GRID_SPACING / pixels );
-	const float first = std::ceil( m_axis.from / step ) * step;
-	for( int line = 0; line < MAX_GRID_LINES; ++line )
-	{
-		// Computed from the line number, so that rounding errors don't add up
-		const float value = first + static_cast<float>( line ) * step;
-		if( value > m_axis.to )
-		{
-			break;
-		}
+	plot::ForEachGridLine( m_grid, m_axis.from, m_axis.to, MAX_GRID_LINES, [this, &drawList, fontSize]( float value, bool labelled ) {
 		const float x = m_axis.ToScreen( value );
 		drawList.AddLine( { x, m_plotTop }, { x, m_plotBottom }, GRID_COLOR );
-		// Avoid "-0" from rounding errors
-		const float shown = std::abs( value ) < step * HALF ? 0.f : value;
-		AddCenteredText( drawList, { x, m_axisY + fontSize * LABEL_OFFSET }, DIM_TEXT_COLOR, FormatValue( "%g", shown ) );
-	}
+		if( labelled )
+		{
+			AddCenteredText( drawList, { x, m_axisY + fontSize * LABEL_OFFSET }, DIM_TEXT_COLOR, FormatValue( "%g", plot::CleanGridValue( value, m_grid ) ) );
+		}
+	} );
 	drawList.AddLine( { m_axis.left, m_axisY }, { m_axis.right, m_axisY }, AXIS_COLOR );
 }
 
@@ -477,7 +474,7 @@ void Blend1DCanvas::DrawTooltip( const cmf::AnimationBlend1DSettings& settings )
 	ImGui::TextUnformatted( GetBlendEntryTitle( entry ).c_str() );
 	ImGui::TextDisabled( "%s", entry.assetPath.empty() ? "<no file>" : entry.assetPath.c_str() );
 	ImGui::Text( "x = %g", static_cast<double>( entry.x ) );
-	ImGui::TextDisabled( "Drag to move, hold Ctrl to snap to whole numbers" );
+	ImGui::TextDisabled( "Drag to move, hold Ctrl to snap to the grid" );
 	ImGui::EndTooltip();
 }
 

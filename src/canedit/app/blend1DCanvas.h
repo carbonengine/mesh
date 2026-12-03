@@ -3,6 +3,7 @@
 #pragma once
 
 #include "appContext.h"
+#include "plotUtils.h"
 
 #include <imgui.h>
 
@@ -53,6 +54,7 @@ private:
 	[[nodiscard]] std::optional<PreviewInput> GetPreviewInput() const;
 
 	void DrawRanges( ImDrawList& drawList, const cmf::AnimationBlend1DSettings& settings ) const;
+	void UpdateGrid( const cmf::AnimationBlend1DSettings& settings, cmf::AnimationNodeId node );
 	void DrawGrid( ImDrawList& drawList ) const;
 	void DrawWeights( ImDrawList& drawList, const cmf::AnimationBlend1DSettings& settings ) const;
 	void DrawMarkers( ImDrawList& drawList, const cmf::AnimationBlend1DSettings& settings ) const;
@@ -70,6 +72,8 @@ private:
 	float m_axisY = 0.f;
 	ImVec2 m_origin;
 	ImVec2 m_size;
+	/** Grid of the x axis, which dragged markers snap to. */
+	plot::GridLines m_grid;
 
 	std::optional<uint32_t> m_hoveredMarker;
 	/** Animation being dragged; the drag is a single edit of the session. */

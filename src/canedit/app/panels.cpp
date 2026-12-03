@@ -79,6 +79,23 @@ const char* GetSmoothingLabel( cmf::AnimationBlendSmoothing smoothing )
 	return "Linear";
 }
 
+/** Draws the grid of an axis of a blend view, 0 meaning automatic. apply sets the edited grid on the node. */
+template <typename Apply>
+void DrawGridField( EditorSession& session, const char* label, uint32_t& cells, const Apply& apply )
+{
+	int value = static_cast<int>( cells );
+	if( ImGui::DragInt( label, &value, INTEGER_DRAG_SPEED, 0, static_cast<int>( MAX_BLEND_GRID ), value > 0 ? "%d" : "%d (auto)", ImGuiSliderFlags_AlwaysClamp ) )
+	{
+		cells = static_cast<uint32_t>( std::max( value, 0 ) );
+		apply();
+	}
+	TrackEdit( session );
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Grid cells between the minimum and the maximum in the blend view; Ctrl snaps dragged animations to them. 0 adapts the grid to the zoom." );
+	}
+}
+
 /** Returns the name of an input for labels; empty names mean the default name. */
 std::string GetInputLabel( const std::string& name, const char* fallback )
 {
@@ -869,6 +886,8 @@ void PropertiesPanel::DrawBlend1D( AppContext& context, cmf::AnimationGraphBuild
 		apply();
 	}
 	TrackEdit( session );
+	auto grid = context.document->GetBlendGrid( graph, node );
+	DrawGridField( session, "Grid x", grid.x, [&context, &graph, node, &grid]() { context.document->SetBlendGrid( graph, node, grid ); } );
 	DrawBlendSpaceOptions( session, edited, apply, "Above the maximum x, play faster by x / max x; below the minimum x, by x / min x." );
 	DrawSmoothing( session, "smoothing", GetInputLabel( settings.inputName, "x" ), edited.smoothing, edited.smoothingTime, apply );
 }
@@ -908,6 +927,10 @@ void PropertiesPanel::DrawBlend2D( AppContext& context, cmf::AnimationGraphBuild
 	{
 		ImGui::SetTooltip( "The positions are scaled by the ranges before they are triangulated, so the ranges change the blend." );
 	}
+	auto grid = context.document->GetBlendGrid( graph, node );
+	const auto applyGrid = [&context, &graph, node, &grid]() { context.document->SetBlendGrid( graph, node, grid ); };
+	DrawGridField( session, "Grid x", grid.x, applyGrid );
+	DrawGridField( session, "Grid y", grid.y, applyGrid );
 	DrawBlendSpaceOptions( session, edited, apply, "Each axis outside its range changes the speed like the x of a Blend1D node; the factors multiply." );
 	DrawSmoothing( session, "smoothingX", GetInputLabel( settings.inputNameX, "x" ), edited.smoothingX, edited.smoothingTimeX, apply );
 	DrawSmoothing( session, "smoothingY", GetInputLabel( settings.inputNameY, "y" ), edited.smoothingY, edited.smoothingTimeY, apply );

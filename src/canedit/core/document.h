@@ -41,6 +41,27 @@ struct GraphView
 	float zoom = 1.f;
 };
 
+/** Largest number of grid cells of an axis of a blend view. */
+constexpr uint32_t MAX_BLEND_GRID = 1000;
+
+/** Grid of the view of a Blend1D or Blend2D node: the number of cells each axis is divided into between its minimum and
+* maximum, or 0 for a grid that adapts to the zoom. Blend1D nodes only use x. Editor state, not exported. */
+struct BlendGrid
+{
+	uint32_t x = 0;
+	uint32_t y = 0;
+
+	bool operator==( const BlendGrid& other ) const
+	{
+		return x == other.x && y == other.y;
+	}
+
+	bool operator!=( const BlendGrid& other ) const
+	{
+		return !( *this == other );
+	}
+};
+
 /** Location of a node in a network: graph index and node index (see AnimationNetworkBuilder::GetLayout, or
 * AnimationNetworkBuilder::GetSaveLayout for locations in the exported network). */
 struct NodeLocation
@@ -135,6 +156,11 @@ public:
 	/** Returns the position of a node, if it has one. */
 	[[nodiscard]] std::optional<Vec2> GetNodePosition( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;
 	void SetNodePosition( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, Vec2 position );
+
+	/** Returns the grid of the view of a Blend1D or Blend2D node; nodes without one have automatic grids. */
+	[[nodiscard]] BlendGrid GetBlendGrid( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;
+	/** Sets the grid of a node, limiting each axis to MAX_BLEND_GRID. Setting it is a modification. */
+	void SetBlendGrid( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, BlendGrid grid );
 
 	/** View of a graph. View changes are stored in the file but don't count as modifications. */
 	[[nodiscard]] GraphView GetView( const cmf::AnimationGraphBuilder& graph ) const;
@@ -232,6 +258,8 @@ private:
 	struct GraphState
 	{
 		std::map<uint32_t, Vec2> positions;
+		/** Grids of the Blend1D and Blend2D nodes that don't use automatic grids, by node slot index. */
+		std::map<uint32_t, BlendGrid> blendGrids;
 		GraphView view;
 		/** Views of the StateMachine nodes of the graph, by node slot index. */
 		std::map<uint32_t, GraphView> stateMachineViews;

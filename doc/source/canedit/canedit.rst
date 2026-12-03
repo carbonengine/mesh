@@ -131,7 +131,7 @@ behaves). Connect a Parameter or Expression node to its x input. The view opened
   weight at its position and blends linearly into its neighbors. The x range of the node is the lighter area; outside
   it, the speed is marked if the node extrapolates it.
 * A marker below the axis for every animation, with its name above its peak. Click a marker to select the animation and
-  drag it to move the animation along the axis; hold Ctrl to snap to whole numbers. Delete removes the selected
+  drag it to move the animation along the axis; hold Ctrl to snap to the grid. Delete removes the selected
   animation, and Backspace goes back to the graph.
 * While the preview plays, a vertical line at the x value the node uses, after smoothing, with the weight of each
   animation that contributes, and the speed factor when the speed is extrapolated. While the smoothed value is still
@@ -143,7 +143,9 @@ behaves). Connect a Parameter or Expression node to its x input. The view opened
 
 The **Properties** panel edits the node: the name of the x input, the x range, whether the animations are
 synchronized, whether the speed is extrapolated outside the x range, and the smoothing mode and time; a time of 0,
-shown as off, disables smoothing. Animations at
+shown as off, disables smoothing. **Grid x** divides the x range into that many cells in the view, and Ctrl snaps
+dragged animations to them; 0, shown as auto, keeps a grid that adapts to the zoom and snaps to its lines. Lines too
+close to see apart are thinned out. The grid is stored in the document but not exported. Animations at
 the same position and an x range whose minimum isn't below its maximum are errors, shown in the panel.
 
 Editing 2D Blends
@@ -154,8 +156,8 @@ A Blend2D node, also in the **Blending** category, blends animations placed in a
 
 * A point for every animation, in the color of the animation and with its name, and the triangles the node blends in.
   Click a point to select the animation; its triangles are shaded by its weight, which falls from its point to the
-  opposite edges. Drag a point to move the animation; hold Ctrl to snap to whole numbers and Shift to move along one
-  axis only.
+  opposite edges. Drag a point to move the animation; hold Ctrl to snap to the grid and Shift to move along one
+  axis only. With both, only the moving axis snaps.
 * The ranges of the node as the lighter rectangle. Animations can lie outside it; there the speed is marked if the node
   extrapolates it.
 * While the preview plays, the point the node uses, after smoothing, as a white dot, with a line and the weight to each
@@ -167,7 +169,8 @@ A Blend2D node, also in the **Blending** category, blends animations placed in a
   animations go to a free place near the center of the ranges.
 
 The **Properties** panel edits the names of the inputs, the ranges, synchronization, speed extrapolation, and the
-smoothing mode and time of each input, labelled with the input's name. Animations on a line are reported as a warning, because the blend only
+smoothing mode and time of each input, labelled with the input's name. **Grid x** and **Grid y** set the grid of each
+axis, like the grid of a Blend1D node. Animations on a line are reported as a warning, because the blend only
 changes along the line.
 
 Referencing Networks

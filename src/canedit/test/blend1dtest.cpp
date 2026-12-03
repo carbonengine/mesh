@@ -19,6 +19,7 @@ constexpr float WIDE_POSITION = 4.f;
 constexpr float DRAGGED_POSITION = 2.5f;
 constexpr float SMOOTHING_TIME = 3.f;
 constexpr float MIN_POSITION = -2.f;
+constexpr uint32_t GRID_CELLS = 8;
 
 /** A document whose root graph outputs a Blend1D node. */
 struct Blend1DFixture : public EditorFixture
@@ -177,6 +178,23 @@ TEST_F( Blend1DFixture, SettingsSurviveSaving )
 	ASSERT_NE( loadedBlend, nodes.end() );
 	EXPECT_TRUE( SameSettings( *root.GetSettings<cmf::AnimationBlend1DSettings>( *loadedBlend ), settings ) );
 	EXPECT_EQ( root.GetInputName( { *loadedBlend, 0 } ), settings.inputName );
+}
+
+TEST_F( Blend1DFixture, OnlyTheXGridIsStored )
+{
+	document.SetBlendGrid( Root(), blend, { GRID_CELLS, GRID_CELLS } );
+	const auto text = document.Serialize();
+	EXPECT_NE( text.find( "gridX" ), std::string::npos );
+	EXPECT_EQ( text.find( "gridY" ), std::string::npos );
+	canedit::Document loaded( loader, resolver );
+	std::string error;
+	ASSERT_TRUE( loaded.Deserialize( text, error ) ) << error;
+	const auto& root = loaded.GetNetwork().GetRootGraph();
+	const auto nodes = root.GetNodes();
+	const auto loadedBlend = std::find_if( nodes.begin(), nodes.end(), [&root]( cmf::AnimationNodeId node ) { return root.GetNode( node )->type == cmf::AnimationNodeType::Blend1D; } );
+	ASSERT_NE( loadedBlend, nodes.end() );
+	const canedit::BlendGrid expected = { GRID_CELLS, 0 };
+	EXPECT_EQ( loaded.GetBlendGrid( root, *loadedBlend ), expected );
 }
 
 TEST_F( Blend1DFixture, SettingsSurviveCopying )
