@@ -25,6 +25,10 @@
     {
       "name": "cli11",
       "version": "2.4.2"
+    },
+    {
+      "name": "imgui",
+      "version": "1.91.9"
     }
   ],
   "features": {
