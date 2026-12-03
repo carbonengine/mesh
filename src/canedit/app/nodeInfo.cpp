@@ -78,7 +78,7 @@ void DiagnoseBlend1D( const cmf::AnimationNetworkBuilder& network, const cmf::An
 	for( const auto& entry : blend.entries )
 	{
 		positions.push_back( entry.x );
-		DiagnoseAnimation( network, entry.assetPath, entry.animationName, GetBlend1DEntryTitle( entry ) + ": ", "it plays the rest pose", issues );
+		DiagnoseAnimation( network, entry.assetPath, entry.animationName, GetBlendEntryTitle( entry ) + ": ", "it plays the rest pose", issues );
 	}
 	std::sort( positions.begin(), positions.end() );
 	if( std::adjacent_find( positions.begin(), positions.end() ) != positions.end() )
@@ -89,6 +89,57 @@ void DiagnoseBlend1D( const cmf::AnimationNetworkBuilder& network, const cmf::An
 	{
 		issues.warnings.emplace_back( "Animations outside the x range play at an extrapolated speed" );
 	}
+}
+
+void DiagnoseBlend2DLayout( const cmf::AnimationBlend2DSettings& blend, NodeIssues& issues )
+{
+	std::vector<std::pair<float, float>> positions;
+	std::vector<Vector2> points;
+	for( const auto& entry : blend.entries )
+	{
+		positions.emplace_back( entry.x, entry.y );
+		points.emplace_back( entry.x, entry.y );
+	}
+	std::sort( positions.begin(), positions.end() );
+	if( std::adjacent_find( positions.begin(), positions.end() ) != positions.end() )
+	{
+		issues.errors.emplace_back( "Several animations are at the same position" );
+	}
+	else if( blend.minX < blend.maxX && blend.minY < blend.maxY && points.size() >= 2 && cmf::GetBlend2DTriangles( points, { blend.minX, blend.maxX, blend.minY, blend.maxY } ).empty() )
+	{
+		issues.warnings.emplace_back( "The animations lie on a line, so the blend only changes along it" );
+	}
+	const auto outside = [&blend]( const std::pair<float, float>& position ) { return position.first < blend.minX || position.first > blend.maxX || position.second < blend.minY || position.second > blend.maxY; };
+	if( blend.extrapolateSpeed && std::any_of( positions.begin(), positions.end(), outside ) )
+	{
+		issues.warnings.emplace_back( "Animations outside the ranges play at an extrapolated speed" );
+	}
+}
+
+void DiagnoseBlend2D( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationBlend2DSettings& blend, NodeIssues& issues )
+{
+	if( !( blend.minX < blend.maxX ) )
+	{
+		issues.errors.emplace_back( "The minimum x must be less than the maximum x" );
+	}
+	if( !( blend.minY < blend.maxY ) )
+	{
+		issues.errors.emplace_back( "The minimum y must be less than the maximum y" );
+	}
+	if( !( blend.smoothingSpeed >= 0.f ) )
+	{
+		issues.errors.emplace_back( "The smoothing speed must not be negative" );
+	}
+	if( blend.entries.empty() )
+	{
+		issues.warnings.emplace_back( "No animations are set; the node plays the rest pose" );
+		return;
+	}
+	for( const auto& entry : blend.entries )
+	{
+		DiagnoseAnimation( network, entry.assetPath, entry.animationName, GetBlendEntryTitle( entry ) + ": ", "it plays the rest pose", issues );
+	}
+	DiagnoseBlend2DLayout( blend, issues );
 }
 
 void DiagnoseReference( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationNetworkReferenceSettings& reference, NodeIssues& issues )
@@ -194,7 +245,7 @@ const std::vector<NodeCategory>& GetNodeCategories()
 	static const std::vector<NodeCategory> categories = {
 		{ "Interface", IM_COL32( 90, 90, 110, 255 ), { Type::Output, Type::SubgraphInput } },
 		{ "Poses", IM_COL32( 150, 105, 40, 255 ), { Type::AnimationSample, Type::RestPose } },
-		{ "Blending", IM_COL32( 160, 70, 60, 255 ), { Type::Blend, Type::Blend1D, Type::AdditiveBlend, Type::Switch, Type::RandomSwitch } },
+		{ "Blending", IM_COL32( 160, 70, 60, 255 ), { Type::Blend, Type::Blend1D, Type::Blend2D, Type::AdditiveBlend, Type::Switch, Type::RandomSwitch } },
 		{ "Values", IM_COL32( 60, 120, 70, 255 ), { Type::Parameter, Type::Expression } },
 		{ "Bone Weights", IM_COL32( 60, 90, 150, 255 ), { Type::NamedBoneWeights, Type::BoneWeights } },
 		{ "Structure", IM_COL32( 110, 70, 140, 255 ), { Type::Subgraph, Type::StateMachine, Type::NetworkReference } },
@@ -278,6 +329,8 @@ const char* GetNodeDescription( cmf::AnimationNodeType type )
 		return "Plays another network, from an exported .can file. Its inputs feed the parameters of that network.";
 	case Type::Blend1D:
 		return "Blends animations placed along an axis by the value of its x input. Double-click to edit the animations.";
+	case Type::Blend2D:
+		return "Blends animations placed in a plane by the values of its x and y inputs. Double-click to edit the animations.";
 	}
 	return "";
 }
@@ -332,24 +385,42 @@ std::string GetNodeSummary( const cmf::AnimationGraphBuilder& graph, cmf::Animat
 	{
 		return GetStateMachineSummary( *stateMachine );
 	}
+	size_t count = 0;
 	if( const auto* blend = std::get_if<cmf::AnimationBlend1DSettings>( &data->settings ) )
 	{
-		const auto count = blend->entries.size();
-		return count == 0 ? std::string( "<no animations>" ) : std::to_string( count ) + ( count == 1 ? " animation" : " animations" );
+		count = blend->entries.size();
 	}
-	return {};
-}
-
-std::string GetBlend1DEntryTitle( const cmf::AnimationBlend1DEntry& entry )
-{
-	if( !entry.animationName.empty() )
+	else if( const auto* blend2D = std::get_if<cmf::AnimationBlend2DSettings>( &data->settings ) )
 	{
-		return entry.animationName;
+		count = blend2D->entries.size();
 	}
-	return entry.assetPath.empty() ? std::string( "<no animation>" ) : GetFileName( entry.assetPath );
+	else
+	{
+		return {};
+	}
+	return count == 0 ? std::string( "<no animations>" ) : std::to_string( count ) + ( count == 1 ? " animation" : " animations" );
 }
 
-ImU32 GetBlend1DEntryColor( size_t index )
+std::string GetBlendEntryTitle( const std::string& assetPath, const std::string& animationName )
+{
+	if( !animationName.empty() )
+	{
+		return animationName;
+	}
+	return assetPath.empty() ? std::string( "<no animation>" ) : GetFileName( assetPath );
+}
+
+std::string GetBlendEntryTitle( const cmf::AnimationBlend1DEntry& entry )
+{
+	return GetBlendEntryTitle( entry.assetPath, entry.animationName );
+}
+
+std::string GetBlendEntryTitle( const cmf::AnimationBlend2DEntry& entry )
+{
+	return GetBlendEntryTitle( entry.assetPath, entry.animationName );
+}
+
+ImU32 GetBlendEntryColor( size_t index )
 {
 	// Hues spaced by the golden ratio stay distinct for any number of animations
 	constexpr float goldenRatio = 0.618034f;
@@ -481,6 +552,10 @@ NodeIssues DiagnoseNode( const cmf::AnimationGraphBuilder& graph, cmf::Animation
 	else if( const auto* blend = std::get_if<cmf::AnimationBlend1DSettings>( &data->settings ) )
 	{
 		DiagnoseBlend1D( network, *blend, issues );
+	}
+	else if( const auto* blend2D = std::get_if<cmf::AnimationBlend2DSettings>( &data->settings ) )
+	{
+		DiagnoseBlend2D( network, *blend2D, issues );
 	}
 	return issues;
 }

@@ -2,6 +2,7 @@
 
 set(CANEDIT_TEST_SOURCES
     blend1dtest.cpp
+    blend2dtest.cpp
     clipboardtest.cpp
     documenttest.cpp
     loadertest.cpp

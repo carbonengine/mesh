@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <map>
+#include <numeric>
 #include <set>
 
 namespace cmf::detail
@@ -45,8 +47,22 @@ constexpr std::array<SocketInfo, 3> BLEND_1D_INPUTS = { {
 	{ "loop", can::SocketType::Float, 1.f, ValueKind::Boolean },
 	{ "speed", can::SocketType::Float, 1.f },
 } };
+constexpr std::array<SocketInfo, 4> BLEND_2D_INPUTS = { {
+	{ "x", can::SocketType::Float, 0.f },
+	{ "y", can::SocketType::Float, 0.f },
+	{ "loop", can::SocketType::Float, 1.f, ValueKind::Boolean },
+	{ "speed", can::SocketType::Float, 1.f },
+} };
 
-static_assert( SAMPLE_INPUTS.size() == SAMPLE_SPEED_INPUT + 1 && BLEND_INPUTS.size() == BLEND_WEIGHTS_INPUT + 1 && ADDITIVE_INPUTS.size() == ADDITIVE_WEIGHTS_INPUT + 1 && BLEND_1D_INPUTS.size() == BLEND_1D_SPEED_INPUT + 1, "Socket tables must match the socket index constants" );
+/** Triangles of a Blend2D layout with a smaller area, in scaled units, come from positions on a line and are dropped. */
+constexpr float MIN_TRIANGLE_AREA = 1e-6f;
+/** Scaled positions closer than this are the same position. */
+constexpr float SAME_POSITION_DISTANCE = 1e-6f;
+/** Size of the triangle enclosing all positions while triangulating, relative to the size of the positions. */
+constexpr float SUPER_TRIANGLE_SCALE = 20.f;
+constexpr double HALF = 0.5;
+
+static_assert( SAMPLE_INPUTS.size() == SAMPLE_SPEED_INPUT + 1 && BLEND_INPUTS.size() == BLEND_WEIGHTS_INPUT + 1 && ADDITIVE_INPUTS.size() == ADDITIVE_WEIGHTS_INPUT + 1 && BLEND_1D_INPUTS.size() == BLEND_1D_SPEED_INPUT + 1 && BLEND_2D_INPUTS.size() == BLEND_2D_SPEED_INPUT + 1, "Socket tables must match the socket index constants" );
 
 template <size_t Count>
 NodeTypeInfo MakeInfo( const char* name, SocketLayout layout, const std::array<SocketInfo, Count>& inputs, can::SocketType outputType, const char* outputName, bool hasData )
@@ -388,6 +404,28 @@ std::string ValidateBlend1D( const can::NetworkData& data, const can::Blend1DNod
 	return {};
 }
 
+std::string ValidateBlend2D( const can::NetworkData& data, const can::Blend2DNode& blend )
+{
+	if( !can::IsDefinedBlend1DSmoothing( blend.smoothing ) )
+	{
+		return "invalid smoothing mode";
+	}
+	if( !can::IsDefinedBlend2DMode( blend.mode ) )
+	{
+		return "invalid blend mode";
+	}
+	for( uint32_t i = 0; i < blend.entries.size(); ++i )
+	{
+		const auto& entry = blend.entries[i];
+		auto error = ValidateAnimationReference( data, entry.assetIndex, entry.embeddedAnimation );
+		if( !error.empty() )
+		{
+			return "animation " + std::to_string( i ) + ": " + error;
+		}
+	}
+	return {};
+}
+
 std::string ValidateNode( const can::NetworkData& data, size_t networkCount, const can::Graph& graph, const can::Node& node )
 {
 	if( node.type == can::NodeType::Parameter && GetNodeData<can::ParameterNode>( graph, node ).parameterIndex >= data.parameters.size() )
@@ -426,6 +464,14 @@ std::string ValidateNode( const can::NetworkData& data, size_t networkCount, con
 	if( node.type == can::NodeType::Blend1D )
 	{
 		auto error = ValidateBlend1D( data, GetNodeData<can::Blend1DNode>( graph, node ) );
+		if( !error.empty() )
+		{
+			return error;
+		}
+	}
+	if( node.type == can::NodeType::Blend2D )
+	{
+		auto error = ValidateBlend2D( data, GetNodeData<can::Blend2DNode>( graph, node ) );
 		if( !error.empty() )
 		{
 			return error;
@@ -529,6 +575,16 @@ std::string ValidateAssetKinds( const can::NetworkData& data )
 			}
 		}
 		for( const auto& blend : graph.blend1DNodes )
+		{
+			for( const auto& entry : blend.entries )
+			{
+				if( entry.assetIndex != can::NO_INDEX )
+				{
+					cmf[entry.assetIndex] = true;
+				}
+			}
+		}
+		for( const auto& blend : graph.blend2DNodes )
 		{
 			for( const auto& entry : blend.entries )
 			{
@@ -750,6 +806,8 @@ NodeTypeInfo GetNodeTypeInfo( can::NodeType type )
 		return MakeInfo( "NetworkReference", SocketLayout::NetworkReference, can::SocketType::Pose, "pose", true );
 	case can::NodeType::Blend1D:
 		return MakeInfo( "Blend1D", SocketLayout::Fixed, BLEND_1D_INPUTS, can::SocketType::Pose, "pose", true );
+	case can::NodeType::Blend2D:
+		return MakeInfo( "Blend2D", SocketLayout::Fixed, BLEND_2D_INPUTS, can::SocketType::Pose, "pose", true );
 	}
 	return MakeInfo( "Unknown", SocketLayout::Fixed, can::SocketType::Pose, "", false );
 }
@@ -922,6 +980,8 @@ size_t GetNodeTableSize( const can::Graph& graph, can::NodeType type )
 		return graph.networkReferenceNodes.size();
 	case can::NodeType::Blend1D:
 		return graph.blend1DNodes.size();
+	case can::NodeType::Blend2D:
+		return graph.blend2DNodes.size();
 	case can::NodeType::RestPose:
 	case can::NodeType::Blend:
 	case can::NodeType::AdditiveBlend:
@@ -1024,6 +1084,16 @@ std::string GetInputName( const can::NetworkData& data, const can::Graph& graph,
 		{
 			const auto& name = GetNodeData<can::Blend1DNode>( graph, node ).inputName;
 			return name.empty() ? BLEND_1D_DEFAULT_INPUT_NAME : ToStdString( name );
+		}
+		if( node.type == can::NodeType::Blend2D && ( socket == BLEND_2D_X_INPUT || socket == BLEND_2D_Y_INPUT ) )
+		{
+			const auto& data = GetNodeData<can::Blend2DNode>( graph, node );
+			const auto& name = socket == BLEND_2D_X_INPUT ? data.inputNameX : data.inputNameY;
+			if( name.empty() )
+			{
+				return socket == BLEND_2D_X_INPUT ? BLEND_1D_DEFAULT_INPUT_NAME : BLEND_2D_DEFAULT_Y_INPUT_NAME;
+			}
+			return ToStdString( name );
 		}
 		return GetInputName( GetShape( graph, node ), socket );
 	case SocketLayout::Switch:
@@ -1146,6 +1216,370 @@ void ValidateBlend1DSettings( const Blend1DValues& values, const std::string& pr
 	if( values.extrapolateSpeed && ( sorted.front() < values.minX || sorted.back() > values.maxX ) )
 	{
 		warnings.push_back( prefix + "animations outside the x range play at an extrapolated speed" );
+	}
+}
+
+namespace
+{
+
+float Dot( Blend2DPoint a, Blend2DPoint b )
+{
+	return a.x * b.x + a.y * b.y;
+}
+
+Blend2DPoint Subtract( Blend2DPoint a, Blend2DPoint b )
+{
+	return { a.x - b.x, a.y - b.y };
+}
+
+// Twice the signed area of the triangle o, a, b: positive when it is counterclockwise
+float Cross( Blend2DPoint o, Blend2DPoint a, Blend2DPoint b )
+{
+	return ( a.x - o.x ) * ( b.y - o.y ) - ( a.y - o.y ) * ( b.x - o.x );
+}
+
+/** A triangle of the Bowyer-Watson triangulation with its circumcircle. */
+struct DelaunayTriangle
+{
+	std::array<uint32_t, 3> corners = {};
+	double centerX = 0.0;
+	double centerY = 0.0;
+	/** Squared radius; infinite for degenerate triangles, which any new point replaces. */
+	double radius2 = 0.0;
+};
+
+DelaunayTriangle MakeTriangle( const std::vector<Blend2DPoint>& points, uint32_t a, uint32_t b, uint32_t c )
+{
+	if( Cross( points[a], points[b], points[c] ) < 0.f )
+	{
+		std::swap( b, c );
+	}
+	DelaunayTriangle triangle;
+	triangle.corners = { a, b, c };
+	const double ax = points[a].x;
+	const double ay = points[a].y;
+	const double bx = points[b].x;
+	const double by = points[b].y;
+	const double cx = points[c].x;
+	const double cy = points[c].y;
+	const double d = 2.0 * ( ax * ( by - cy ) + bx * ( cy - ay ) + cx * ( ay - by ) );
+	if( d == 0.0 )
+	{
+		triangle.radius2 = std::numeric_limits<double>::infinity();
+		return triangle;
+	}
+	const double a2 = ax * ax + ay * ay;
+	const double b2 = bx * bx + by * by;
+	const double c2 = cx * cx + cy * cy;
+	triangle.centerX = ( a2 * ( by - cy ) + b2 * ( cy - ay ) + c2 * ( ay - by ) ) / d;
+	triangle.centerY = ( a2 * ( cx - bx ) + b2 * ( ax - cx ) + c2 * ( bx - ax ) ) / d;
+	triangle.radius2 = ( ax - triangle.centerX ) * ( ax - triangle.centerX ) + ( ay - triangle.centerY ) * ( ay - triangle.centerY );
+	return triangle;
+}
+
+// Bowyer-Watson: inserts the points one by one into a triangulation of a triangle enclosing all of them, replacing the
+// triangles whose circumcircle contains the new point
+void Triangulate( Blend2DLayout& layout, const std::vector<uint32_t>& unique )
+{
+	auto points = layout.points;
+	const auto count = static_cast<uint32_t>( points.size() );
+	float minX = std::numeric_limits<float>::max();
+	float minY = minX;
+	float maxX = -minX;
+	float maxY = -minX;
+	for( const auto index : unique )
+	{
+		minX = std::min( minX, points[index].x );
+		maxX = std::max( maxX, points[index].x );
+		minY = std::min( minY, points[index].y );
+		maxY = std::max( maxY, points[index].y );
+	}
+	const float size = std::max( { maxX - minX, maxY - minY, 1.f } ) * SUPER_TRIANGLE_SCALE;
+	const float centerX = ( minX + maxX ) * static_cast<float>( HALF );
+	const float centerY = ( minY + maxY ) * static_cast<float>( HALF );
+	points.push_back( { centerX - size, centerY - size } );
+	points.push_back( { centerX + size, centerY - size } );
+	points.push_back( { centerX, centerY + size } );
+
+	std::vector<DelaunayTriangle> triangles = { MakeTriangle( points, count, count + 1, count + 2 ) };
+	std::vector<std::pair<uint32_t, uint32_t>> edges;
+	for( const auto index : unique )
+	{
+		const double px = points[index].x;
+		const double py = points[index].y;
+		edges.clear();
+		const auto contains = [px, py]( const DelaunayTriangle& triangle ) {
+			const double dx = px - triangle.centerX;
+			const double dy = py - triangle.centerY;
+			return dx * dx + dy * dy <= triangle.radius2;
+		};
+		for( const auto& triangle : triangles )
+		{
+			if( contains( triangle ) )
+			{
+				const auto& [a, b, c] = triangle.corners;
+				edges.emplace_back( a, b );
+				edges.emplace_back( b, c );
+				edges.emplace_back( c, a );
+			}
+		}
+		triangles.erase( std::remove_if( triangles.begin(), triangles.end(), contains ), triangles.end() );
+		// The edges of the hole are the edges of exactly one removed triangle
+		for( const auto& [from, to] : edges )
+		{
+			const auto shared = std::count_if( edges.begin(), edges.end(), [from = from, to = to]( const std::pair<uint32_t, uint32_t>& edge ) { return ( edge.first == from && edge.second == to ) || ( edge.first == to && edge.second == from ); } );
+			if( shared == 1 )
+			{
+				triangles.push_back( MakeTriangle( points, from, to, index ) );
+			}
+		}
+	}
+	for( const auto& triangle : triangles )
+	{
+		const auto& [a, b, c] = triangle.corners;
+		if( a < count && b < count && c < count && Cross( points[a], points[b], points[c] ) * static_cast<float>( HALF ) >= MIN_TRIANGLE_AREA )
+		{
+			layout.triangles.push_back( triangle.corners );
+		}
+	}
+	std::sort( layout.triangles.begin(), layout.triangles.end() );
+}
+
+// Orders the points along the line through the two that are farthest apart
+void BuildLine( Blend2DLayout& layout, const std::vector<uint32_t>& unique )
+{
+	const auto& points = layout.points;
+	uint32_t first = unique[0];
+	uint32_t second = unique[1];
+	float longest = 0.f;
+	for( size_t i = 0; i < unique.size(); ++i )
+	{
+		for( size_t j = i + 1; j < unique.size(); ++j )
+		{
+			const auto difference = Subtract( points[unique[j]], points[unique[i]] );
+			const float length = Dot( difference, difference );
+			if( length > longest )
+			{
+				longest = length;
+				first = unique[i];
+				second = unique[j];
+			}
+		}
+	}
+	const auto difference = Subtract( points[second], points[first] );
+	const float length = std::sqrt( Dot( difference, difference ) );
+	layout.lineOrigin = points[first];
+	layout.lineDirection = { difference.x / length, difference.y / length };
+	std::vector<float> positions;
+	positions.reserve( points.size() );
+	for( const auto& point : points )
+	{
+		positions.push_back( Dot( Subtract( point, layout.lineOrigin ), layout.lineDirection ) );
+	}
+	layout.lineOrder.resize( points.size() );
+	std::iota( layout.lineOrder.begin(), layout.lineOrder.end(), 0u );
+	std::stable_sort( layout.lineOrder.begin(), layout.lineOrder.end(), [&positions]( uint32_t a, uint32_t b ) { return positions[a] < positions[b]; } );
+	for( const auto index : layout.lineOrder )
+	{
+		layout.linePositions.push_back( positions[index] );
+	}
+}
+
+/** Weights of the corners of a triangle at a point. */
+using Barycentric = std::array<float, 3>;
+
+// Returns the barycentric coordinates of the point of a triangle closest to p (Ericson, Real-Time Collision Detection,
+// 5.1.5)
+Barycentric ClosestPointOnTriangle( Blend2DPoint p, Blend2DPoint a, Blend2DPoint b, Blend2DPoint c )
+{
+	const auto ab = Subtract( b, a );
+	const auto ac = Subtract( c, a );
+	const auto ap = Subtract( p, a );
+	const float d1 = Dot( ab, ap );
+	const float d2 = Dot( ac, ap );
+	if( d1 <= 0.f && d2 <= 0.f )
+	{
+		return { 1.f, 0.f, 0.f };
+	}
+	const auto bp = Subtract( p, b );
+	const float d3 = Dot( ab, bp );
+	const float d4 = Dot( ac, bp );
+	if( d3 >= 0.f && d4 <= d3 )
+	{
+		return { 0.f, 1.f, 0.f };
+	}
+	const float vc = d1 * d4 - d3 * d2;
+	if( vc <= 0.f && d1 >= 0.f && d3 <= 0.f )
+	{
+		const float v = d1 / ( d1 - d3 );
+		return { 1.f - v, v, 0.f };
+	}
+	const auto cp = Subtract( p, c );
+	const float d5 = Dot( ab, cp );
+	const float d6 = Dot( ac, cp );
+	if( d6 >= 0.f && d5 <= d6 )
+	{
+		return { 0.f, 0.f, 1.f };
+	}
+	const float vb = d5 * d2 - d1 * d6;
+	if( vb <= 0.f && d2 >= 0.f && d6 <= 0.f )
+	{
+		const float w = d2 / ( d2 - d6 );
+		return { 1.f - w, 0.f, w };
+	}
+	const float va = d3 * d6 - d5 * d4;
+	if( va <= 0.f && d4 - d3 >= 0.f && d5 - d6 >= 0.f )
+	{
+		const float w = ( d4 - d3 ) / ( ( d4 - d3 ) + ( d5 - d6 ) );
+		return { 0.f, 1.f - w, w };
+	}
+	const float denominator = 1.f / ( va + vb + vc );
+	const float v = vb * denominator;
+	const float w = vc * denominator;
+	return { 1.f - v - w, v, w };
+}
+
+}
+
+Blend2DPoint ScaleBlend2DPoint( float x, float y, float minX, float maxX, float minY, float maxY )
+{
+	return { ( x - minX ) / ( maxX - minX ), ( y - minY ) / ( maxY - minY ) };
+}
+
+Blend2DLayout BuildBlend2DLayout( std::vector<Blend2DPoint> points )
+{
+	Blend2DLayout layout;
+	layout.points = std::move( points );
+	std::vector<uint32_t> unique;
+	for( uint32_t i = 0; i < layout.points.size(); ++i )
+	{
+		const auto& point = layout.points[i];
+		const bool repeated = std::any_of( unique.begin(), unique.end(), [&layout, point]( uint32_t other ) {
+			const auto difference = Subtract( layout.points[other], point );
+			return Dot( difference, difference ) <= SAME_POSITION_DISTANCE * SAME_POSITION_DISTANCE;
+		} );
+		if( !repeated )
+		{
+			unique.push_back( i );
+		}
+	}
+	if( unique.size() >= 3 )
+	{
+		Triangulate( layout, unique );
+	}
+	if( layout.triangles.empty() && unique.size() >= 2 )
+	{
+		BuildLine( layout, unique );
+	}
+	return layout;
+}
+
+BlendContributors FindBlend2DContributors( const Blend2DLayout& layout, Blend2DPoint point )
+{
+	BlendContributors contributors;
+	if( layout.points.empty() )
+	{
+		return contributors;
+	}
+	if( !std::isfinite( point.x ) || !std::isfinite( point.y ) )
+	{
+		point = layout.points[0];
+	}
+	if( !layout.triangles.empty() )
+	{
+		// The closest point of all triangles: inside a triangle that is the point itself, outside the closest point of
+		// the boundary
+		Barycentric best = { 1.f, 0.f, 0.f };
+		const auto* bestTriangle = &layout.triangles.front();
+		float bestDistance = std::numeric_limits<float>::max();
+		for( const auto& triangle : layout.triangles )
+		{
+			const auto& a = layout.points[triangle[0]];
+			const auto& b = layout.points[triangle[1]];
+			const auto& c = layout.points[triangle[2]];
+			const auto weights = ClosestPointOnTriangle( point, a, b, c );
+			const Blend2DPoint closest = { weights[0] * a.x + weights[1] * b.x + weights[2] * c.x, weights[0] * a.y + weights[1] * b.y + weights[2] * c.y };
+			const auto difference = Subtract( closest, point );
+			const float distance = Dot( difference, difference );
+			if( distance < bestDistance )
+			{
+				bestDistance = distance;
+				best = weights;
+				bestTriangle = &triangle;
+			}
+		}
+		const auto& [a, b, c] = *bestTriangle;
+		contributors.Add( a, best[0] );
+		contributors.Add( b, best[1] );
+		contributors.Add( c, best[2] );
+		return contributors;
+	}
+	if( layout.lineOrder.size() >= 2 )
+	{
+		const float position = Dot( Subtract( point, layout.lineOrigin ), layout.lineDirection );
+		const auto segment = FindBlend1DSegment( layout.linePositions.data(), static_cast<uint32_t>( layout.linePositions.size() ), position );
+		contributors.Add( layout.lineOrder[segment.lower], 1.f - segment.alpha );
+		if( segment.alpha > 0.f )
+		{
+			contributors.Add( layout.lineOrder[segment.lower + 1], segment.alpha );
+		}
+		return contributors;
+	}
+	contributors.Add( 0, 1.f );
+	return contributors;
+}
+
+void ValidateBlend2DSettings( const Blend2DValues& values, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings )
+{
+	const bool validX = std::isfinite( values.minX ) && std::isfinite( values.maxX ) && values.minX < values.maxX;
+	const bool validY = std::isfinite( values.minY ) && std::isfinite( values.maxY ) && values.minY < values.maxY;
+	if( !validX )
+	{
+		errors.push_back( prefix + "the minimum x must be less than the maximum x" );
+	}
+	if( !validY )
+	{
+		errors.push_back( prefix + "the minimum y must be less than the maximum y" );
+	}
+	if( !std::isfinite( values.smoothingSpeed ) || values.smoothingSpeed < 0.f )
+	{
+		errors.push_back( prefix + "the smoothing speed must not be negative" );
+	}
+	if( values.positions.empty() )
+	{
+		warnings.push_back( prefix + "no animations are set" );
+		return;
+	}
+	auto sorted = values.positions;
+	if( std::any_of( sorted.begin(), sorted.end(), []( const std::array<float, 2>& position ) { return !std::isfinite( position[0] ) || !std::isfinite( position[1] ); } ) )
+	{
+		errors.push_back( prefix + "animation positions must be finite" );
+		return;
+	}
+	std::sort( sorted.begin(), sorted.end() );
+	const auto duplicate = std::adjacent_find( sorted.begin(), sorted.end() );
+	if( duplicate != sorted.end() )
+	{
+		errors.push_back( prefix + "several animations are at x = " + std::to_string( ( *duplicate )[0] ) + ", y = " + std::to_string( ( *duplicate )[1] ) );
+		return;
+	}
+	if( validX && validY && values.positions.size() >= 2 )
+	{
+		std::vector<Blend2DPoint> points;
+		points.reserve( values.positions.size() );
+		for( const auto& position : values.positions )
+		{
+			points.push_back( ScaleBlend2DPoint( position[0], position[1], values.minX, values.maxX, values.minY, values.maxY ) );
+		}
+		if( BuildBlend2DLayout( std::move( points ) ).triangles.empty() )
+		{
+			warnings.push_back( prefix + "the animations lie on a line, so the blend only changes along it" );
+		}
+	}
+	const auto outside = []( float value, float lower, float upper ) { return value < lower || value > upper; };
+	if( values.extrapolateSpeed && std::any_of( sorted.begin(), sorted.end(), [&values, &outside]( const std::array<float, 2>& position ) { return outside( position[0], values.minX, values.maxX ) || outside( position[1], values.minY, values.maxY ); } ) )
+	{
+		warnings.push_back( prefix + "animations outside the ranges play at an extrapolated speed" );
 	}
 }
 

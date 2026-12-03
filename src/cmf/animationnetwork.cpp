@@ -101,6 +101,16 @@ std::vector<AssetUse> GetAssetUses( const can::NetworkData& data, bool root )
 				}
 			}
 		}
+		for( const auto& blend : graph.blend2DNodes )
+		{
+			for( const auto& entry : blend.entries )
+			{
+				if( entry.assetIndex != can::NO_INDEX )
+				{
+					uses[entry.assetIndex] = AssetUse::Cmf;
+				}
+			}
+		}
 		for( const auto& reference : graph.networkReferenceNodes )
 		{
 			if( reference.assetIndex != can::NO_INDEX )
@@ -576,6 +586,9 @@ void AnimationNetwork::ValidateNode( uint32_t networkIndex, const can::Graph& gr
 	case can::NodeType::Blend1D:
 		ValidateBlend1D( networkIndex, detail::GetNodeData<can::Blend1DNode>( graph, node ), prefix, problems );
 		break;
+	case can::NodeType::Blend2D:
+		ValidateBlend2D( networkIndex, detail::GetNodeData<can::Blend2DNode>( graph, node ), prefix, problems );
+		break;
 	case can::NodeType::Output:
 	case can::NodeType::SubgraphInput:
 	case can::NodeType::Parameter:
@@ -627,6 +640,24 @@ void AnimationNetwork::ValidateBlend1D( uint32_t networkIndex, const can::Blend1
 		ValidateAnimationReference( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ), prefix + "animation #" + std::to_string( i ) + ": ", problems.warnings );
 	}
 	detail::ValidateBlend1DSettings( values, prefix, problems.errors, problems.warnings );
+}
+
+void AnimationNetwork::ValidateBlend2D( uint32_t networkIndex, const can::Blend2DNode& node, const std::string& prefix, Problems& problems ) const
+{
+	detail::Blend2DValues values;
+	values.minX = node.minX;
+	values.maxX = node.maxX;
+	values.minY = node.minY;
+	values.maxY = node.maxY;
+	values.smoothingSpeed = node.smoothingSpeed;
+	values.extrapolateSpeed = ( node.flags & can::BLEND_2D_EXTRAPOLATE_SPEED ) != 0;
+	for( uint32_t i = 0; i < node.entries.size(); ++i )
+	{
+		const auto& entry = node.entries[i];
+		values.positions.push_back( { entry.x, entry.y } );
+		ValidateAnimationReference( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ), prefix + "animation #" + std::to_string( i ) + ": ", problems.warnings );
+	}
+	detail::ValidateBlend2DSettings( values, prefix, problems.errors, problems.warnings );
 }
 
 void AnimationNetwork::ValidateNetworkReference( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const // NOLINT(misc-no-recursion): see CollectNetworkProblems
@@ -761,6 +792,40 @@ float GetBlend1DSpeedScale( float x, float minX, float maxX )
 	return detail::GetBlend1DSpeedScale( x, minX, maxX );
 }
 
+namespace
+{
+detail::Blend2DLayout BuildLayout( const std::vector<Vector2>& positions, const AnimationBlend2DRange& range )
+{
+	std::vector<detail::Blend2DPoint> points;
+	points.reserve( positions.size() );
+	for( const auto& position : positions )
+	{
+		points.push_back( detail::ScaleBlend2DPoint( position.x, position.y, range.minX, range.maxX, range.minY, range.maxY ) );
+	}
+	return detail::BuildBlend2DLayout( std::move( points ) );
+}
+}
+
+std::vector<float> GetBlend2DWeights( const std::vector<Vector2>& positions, float x, float y, const AnimationBlend2DRange& range )
+{
+	std::vector<float> weights( positions.size(), 0.f );
+	if( positions.empty() )
+	{
+		return weights;
+	}
+	const auto contributors = detail::FindBlend2DContributors( BuildLayout( positions, range ), detail::ScaleBlend2DPoint( x, y, range.minX, range.maxX, range.minY, range.maxY ) );
+	for( const auto& contributor : contributors )
+	{
+		weights[contributor.entry] += contributor.weight;
+	}
+	return weights;
+}
+
+std::vector<std::array<uint32_t, 3>> GetBlend2DTriangles( const std::vector<Vector2>& positions, const AnimationBlend2DRange& range )
+{
+	return BuildLayout( positions, range ).triangles;
+}
+
 namespace can
 {
 ValidationResult ValidateFile( const void* data, size_t size )
@@ -787,6 +852,11 @@ const Animation* NetworkAccess::GetAnimation( const AnimationNetwork& network, u
 }
 
 const Animation* NetworkAccess::GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::Blend1DEntry& entry )
+{
+	return network.GetAnimation( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ) );
+}
+
+const Animation* NetworkAccess::GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::Blend2DEntry& entry )
 {
 	return network.GetAnimation( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ) );
 }

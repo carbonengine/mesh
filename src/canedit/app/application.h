@@ -4,6 +4,7 @@
 
 #include "appContext.h"
 #include "blend1DCanvas.h"
+#include "blend2DCanvas.h"
 #include "graphCanvas.h"
 #include "panels.h"
 #include "preview.h"
@@ -97,8 +98,9 @@ private:
 	std::unique_ptr<GraphCanvas> m_canvas;
 	std::unique_ptr<StateMachineCanvas> m_stateCanvas;
 	std::unique_ptr<Blend1DCanvas> m_blend1DCanvas;
+	std::unique_ptr<Blend2DCanvas> m_blend2DCanvas;
 	PalettePanel m_palette;
-	Blend1DEntriesPanel m_blend1DEntries;
+	BlendSpaceEntriesPanel m_blendSpaceEntries;
 	PropertiesPanel m_properties;
 	ParametersPanel m_parameters;
 	SyncHighlight m_syncHighlight;

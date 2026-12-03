@@ -216,6 +216,8 @@ AnimationNodeSettings CreateSettings( AnimationNodeType type )
 		return AnimationNetworkReferenceSettings{};
 	case AnimationNodeType::Blend1D:
 		return AnimationBlend1DSettings{};
+	case AnimationNodeType::Blend2D:
+		return AnimationBlend2DSettings{};
 	case AnimationNodeType::RestPose:
 	case AnimationNodeType::Blend:
 	case AnimationNodeType::AdditiveBlend:
@@ -226,7 +228,7 @@ AnimationNodeSettings CreateSettings( AnimationNodeType type )
 }
 
 // Calls visitor with each animation asset path of a node: the asset of an AnimationSample node or the assets of the
-// animations of a Blend1D node, once per reference. Empty paths are skipped.
+// animations of a Blend1D or Blend2D node, once per reference. Empty paths are skipped.
 template <typename Visitor>
 void ForEachAnimationAsset( const AnimationNode& node, const Visitor& visitor )
 {
@@ -240,6 +242,16 @@ void ForEachAnimationAsset( const AnimationNode& node, const Visitor& visitor )
 	else if( const auto* blend = std::get_if<AnimationBlend1DSettings>( &node.settings ) )
 	{
 		for( const auto& entry : blend->entries )
+		{
+			if( !entry.assetPath.empty() )
+			{
+				visitor( entry.assetPath );
+			}
+		}
+	}
+	else if( const auto* blend2D = std::get_if<AnimationBlend2DSettings>( &node.settings ) )
+	{
+		for( const auto& entry : blend2D->entries )
 		{
 			if( !entry.assetPath.empty() )
 			{
@@ -675,6 +687,16 @@ std::string AnimationGraphBuilder::GetInputName( AnimationSocketRef input ) cons
 		{
 			return blend->inputName.empty() ? detail::BLEND_1D_DEFAULT_INPUT_NAME : blend->inputName;
 		}
+		if( const auto* blend2D = std::get_if<AnimationBlend2DSettings>( &node.settings ); blend2D && ( input.socket == detail::BLEND_2D_X_INPUT || input.socket == detail::BLEND_2D_Y_INPUT ) )
+		{
+			const bool isX = input.socket == detail::BLEND_2D_X_INPUT;
+			const auto& name = isX ? blend2D->inputNameX : blend2D->inputNameY;
+			if( name.empty() )
+			{
+				return isX ? detail::BLEND_1D_DEFAULT_INPUT_NAME : detail::BLEND_2D_DEFAULT_Y_INPUT_NAME;
+			}
+			return name;
+		}
 		return detail::GetInputName( GetShape( node ), input.socket );
 	case detail::SocketLayout::Switch:
 		return detail::GetInputName( GetShape( node ), input.socket );
@@ -1039,6 +1061,30 @@ ValidationResult AnimationGraphBuilder::SetBlend1D( AnimationNodeId node, Animat
 	}
 	// Acquire first so that assets shared with the old entries aren't released and requested again
 	ForEachAnimationAsset( AnimationNode{ AnimationNodeType::Blend1D, {}, {}, settings }, [this]( const std::string& assetPath ) { m_network->AcquireAsset( assetPath ); } );
+	ForEachAnimationAsset( slot->node, [this]( const std::string& assetPath ) { m_network->ReleaseAsset( assetPath ); } );
+	slot->node.settings = std::move( settings );
+	MarkModified();
+	return Ok();
+}
+
+ValidationResult AnimationGraphBuilder::SetBlend2D( AnimationNodeId node, AnimationBlend2DSettings settings )
+{
+	ValidationResult result;
+	auto* slot = FindSlot( node, AnimationNodeType::Blend2D, result );
+	if( !slot )
+	{
+		return result;
+	}
+	if( !can::IsDefinedBlend1DSmoothing( settings.smoothing ) )
+	{
+		return Error( "Invalid smoothing mode" );
+	}
+	if( !can::IsDefinedBlend2DMode( settings.mode ) )
+	{
+		return Error( "Invalid blend mode" );
+	}
+	// Acquire first so that assets shared with the old entries aren't released and requested again
+	ForEachAnimationAsset( AnimationNode{ AnimationNodeType::Blend2D, {}, {}, settings }, [this]( const std::string& assetPath ) { m_network->AcquireAsset( assetPath ); } );
 	ForEachAnimationAsset( slot->node, [this]( const std::string& assetPath ) { m_network->ReleaseAsset( assetPath ); } );
 	slot->node.settings = std::move( settings );
 	MarkModified();
@@ -2228,6 +2274,10 @@ void AnimationNetworkBuilder::ValidateNode( const AnimationGraphBuilder& graph, 
 	{
 		ValidateBlend1D( *blend, prefix, errors, warnings );
 	}
+	else if( const auto* blend2D = std::get_if<AnimationBlend2DSettings>( &node.settings ) )
+	{
+		ValidateBlend2D( *blend2D, prefix, errors, warnings );
+	}
 	else if( const auto* mask = std::get_if<AnimationNamedBoneWeightsSettings>( &node.settings ) )
 	{
 		ValidateBoneMask( skeleton, *mask, prefix, warnings );
@@ -2400,6 +2450,24 @@ void AnimationNetworkBuilder::ValidateBlend1D( const AnimationBlend1DSettings& s
 		ValidateAnimationAsset( entry.assetPath, entry.animationName, prefix + "animation #" + std::to_string( i ) + ": ", warnings );
 	}
 	detail::ValidateBlend1DSettings( values, prefix, errors, warnings );
+}
+
+void AnimationNetworkBuilder::ValidateBlend2D( const AnimationBlend2DSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
+{
+	detail::Blend2DValues values;
+	values.minX = settings.minX;
+	values.maxX = settings.maxX;
+	values.minY = settings.minY;
+	values.maxY = settings.maxY;
+	values.smoothingSpeed = settings.smoothingSpeed;
+	values.extrapolateSpeed = settings.extrapolateSpeed;
+	for( size_t i = 0; i < settings.entries.size(); ++i )
+	{
+		const auto& entry = settings.entries[i];
+		values.positions.push_back( { entry.x, entry.y } );
+		ValidateAnimationAsset( entry.assetPath, entry.animationName, prefix + "animation #" + std::to_string( i ) + ": ", warnings );
+	}
+	detail::ValidateBlend2DSettings( values, prefix, errors, warnings );
 }
 
 bool AnimationNetworkBuilder::IsParameterReferenced( uint32_t index ) const
@@ -2804,6 +2872,42 @@ private:
 			}
 		}
 		return AddNodeData( graph.blend1DNodes, data );
+	}
+
+	uint32_t WriteSettings( const AnimationBlend2DSettings& settings, can::Graph& graph )
+	{
+		can::Blend2DNode data;
+		data.minX = settings.minX;
+		data.maxX = settings.maxX;
+		data.minY = settings.minY;
+		data.maxY = settings.maxY;
+		data.smoothing = settings.smoothing;
+		data.smoothingSpeed = settings.smoothingSpeed;
+		data.mode = settings.mode;
+		data.flags = ( settings.synchronized ? can::BLEND_2D_SYNCHRONIZED : 0 ) | ( settings.extrapolateSpeed ? can::BLEND_2D_EXTRAPOLATE_SPEED : 0 );
+		data.inputNameX = m_allocator.AllocateString( settings.inputNameX );
+		data.inputNameY = m_allocator.AllocateString( settings.inputNameY );
+		data.entries = m_allocator.AllocateSpan<can::Blend2DEntry>( settings.entries.size() );
+		for( size_t i = 0; i < settings.entries.size(); ++i )
+		{
+			const auto& entry = settings.entries[i];
+			// The allocated memory is zeroed, which is not the default of the indices
+			auto& target = data.entries[i];
+			target = {};
+			target.x = entry.x;
+			target.y = entry.y;
+			target.animationName = m_allocator.AllocateString( entry.animationName );
+			const auto embedded = m_builder->m_embeddedAssets.find( entry.assetPath );
+			if( embedded == m_builder->m_embeddedAssets.end() )
+			{
+				target.assetIndex = GetAssetIndex( entry.assetPath );
+			}
+			else
+			{
+				target.embeddedAnimation = GetEmbeddedAnimationIndex( embedded->first, embedded->second, entry.animationName );
+			}
+		}
+		return AddNodeData( graph.blend2DNodes, data );
 	}
 
 	uint32_t WriteSettings( const AnimationSwitchSettings& settings, can::Graph& graph )

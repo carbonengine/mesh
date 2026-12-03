@@ -75,9 +75,9 @@ State machines
    Double-click a StateMachine node, or select it and press Enter, to open the state machine view: states are drawn as
    boxes and transitions as arrows. See `Editing State Machines`_.
 
-1D blends
-   Double-click a Blend1D node, or select it and press Enter, to open its view with the x axis, the weights of its
-   animations and a table of them. See `Editing 1D Blends`_.
+1D and 2D blends
+   Double-click a Blend1D or Blend2D node, or select it and press Enter, to open its view with the axis or plane of its
+   animations and a table of them. See `Editing 1D Blends`_ and `Editing 2D Blends`_.
 
 Parameters
    The **Parameters** panel lists the control parameters of the network. Add a parameter by typing its name and
@@ -145,6 +145,30 @@ The **Properties** panel edits the node: the name of the x input, the x range, w
 synchronized, whether the speed is extrapolated outside the x range, and the smoothing mode and speed. Animations at
 the same position and an x range whose minimum isn't below its maximum are errors, shown in the panel.
 
+Editing 2D Blends
+^^^^^^^^^^^^^^^^^
+
+A Blend2D node, also in the **Blending** category, blends animations placed in a plane by its x and y inputs (see
+:doc:`../cmf/animationNetwork`). Its view shows the plane, with both ranges stretched to fill it:
+
+* A point for every animation, in the color of the animation and with its name, and the triangles the node blends in.
+  Click a point to select the animation; its triangles are shaded by its weight, which falls from its point to the
+  opposite edges. Drag a point to move the animation; hold Ctrl to snap to whole numbers and Shift to move along one
+  axis only.
+* The ranges of the node as the lighter rectangle. Animations can lie outside it; there the speed is marked if the node
+  extrapolates it.
+* While the preview plays, the point the node uses, after smoothing, as a white dot, with a line and the weight to each
+  animation that contributes. While the point still moves, a dashed line leads to a ring at the target, the values of
+  the inputs.
+* Below the plane, the table of animations, with x and y columns. When a node without animations gets several
+  animations at once, the first one goes to the center and the others on a circle around it, starting at the top and
+  going clockwise, which suits an idle animation and a set of directions; the ranges are set to [-1, 1]. Later
+  animations go to a free place near the center of the ranges.
+
+The **Properties** panel edits the names of the inputs, the ranges, synchronization, speed extrapolation and smoothing.
+The smoothing speed is in ranges per second. Animations on a line are reported as a warning, because the blend only
+changes along the line.
+
 Referencing Networks
 ^^^^^^^^^^^^^^^^^^^^
 
@@ -204,7 +228,7 @@ Keyboard and Mouse
       - Pan the graph
     * - Delete
       - Delete the selected nodes or edge, the selected states or transition, or the selected animation of a Blend1D
-        node
+        or Blend2D node
     * - Ctrl+C, Ctrl+X, Ctrl+V
       - Copy, cut and paste nodes (pasted at the mouse position)
     * - Ctrl+D
@@ -214,7 +238,7 @@ Keyboard and Mouse
     * - F, Home
       - Frame the selected nodes, frame all nodes
     * - Enter, Backspace
-      - Open the selected subgraph, state machine, Blend1D node or state, go back
+      - Open the selected subgraph, state machine, Blend1D or Blend2D node or state, go back
     * - Ctrl+Z, Ctrl+Y (Ctrl+Shift+Z)
       - Undo, redo
     * - Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S

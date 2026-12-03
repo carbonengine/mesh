@@ -30,7 +30,7 @@ constexpr float UI_SCALE_STEP = 0.1f;
 constexpr float SPLITTER_THICKNESS = 6.f;
 constexpr float MIN_PANEL_SIZE = 120.f;
 constexpr float MIN_CANVAS_WIDTH = 200.f;
-/** Part of the center panel taken by the weight graph of the Blend1D view; the table of animations gets the rest. */
+/** Part of the center panel taken by the graph of the Blend1D and Blend2D views; the table of animations gets the rest. */
 constexpr float BLEND_1D_GRAPH_HEIGHT = 0.55f;
 /** Seconds a status message stays visible. */
 constexpr double STATUS_DURATION = 8.0;
@@ -179,6 +179,7 @@ bool Application::Initialize()
 	m_canvas = std::make_unique<GraphCanvas>( m_context );
 	m_stateCanvas = std::make_unique<StateMachineCanvas>( m_context );
 	m_blend1DCanvas = std::make_unique<Blend1DCanvas>( m_context );
+	m_blend2DCanvas = std::make_unique<Blend2DCanvas>( m_context );
 
 	m_document->New();
 	UpdateTitle();
@@ -210,6 +211,7 @@ void Application::Shutdown()
 	m_canvas.reset();
 	m_stateCanvas.reset();
 	m_blend1DCanvas.reset();
+	m_blend2DCanvas.reset();
 	m_preview.reset();
 	m_imgui.reset();
 	if( m_shadersInitialized )
@@ -719,9 +721,9 @@ void Application::DrawViewMenu()
 	{
 		leaveLabel = "Leave State Machine";
 	}
-	else if( m_session->GetBlend1D().IsSet() )
+	else if( m_session->GetBlendSpace().IsSet() )
 	{
-		leaveLabel = "Leave Blend1D";
+		leaveLabel = "Leave Blend Node";
 	}
 	else if( !path.empty() && path.back().state != NO_STATE )
 	{
@@ -783,9 +785,9 @@ void Application::FrameView( bool selectionOnly )
 	{
 		m_stateCanvas->FrameStates( selectionOnly );
 	}
-	else if( !m_session->GetBlend1D().IsSet() )
+	else if( !m_session->GetBlendSpace().IsSet() )
 	{
-		// The Blend1D view always shows all animations
+		// The Blend1D and Blend2D views always show all animations
 		m_canvas->FrameNodes( selectionOnly );
 	}
 }
@@ -909,7 +911,7 @@ void Application::DrawLayout()
 		settings.paletteHeight = std::clamp( settings.paletteHeight, MIN_PANEL_SIZE, std::max( MIN_PANEL_SIZE, ( height - splitter ) / scale - MIN_PANEL_SIZE ) );
 		ImGui::BeginChild( "Palette", { 0.f, settings.paletteHeight * scale }, panelFlags );
 		ImGui::SeparatorText( "Nodes" );
-		ImGui::BeginDisabled( m_session->GetStateMachine().IsSet() || m_session->GetBlend1D().IsSet() );
+		ImGui::BeginDisabled( m_session->GetStateMachine().IsSet() || m_session->GetBlendSpace().IsSet() );
 		m_palette.Draw( m_context, *m_canvas );
 		ImGui::EndDisabled();
 		ImGui::EndChild();
@@ -933,13 +935,21 @@ void Application::DrawLayout()
 	{
 		m_stateCanvas->Draw();
 	}
-	else if( m_session->GetBlend1D().IsSet() )
+	else if( m_session->GetBlendSpace().IsSet() )
 	{
-		// The weight graph above the table of animations
-		m_blend1DCanvas->Draw( ImGui::GetContentRegionAvail().y * BLEND_1D_GRAPH_HEIGHT );
+		// The weight graph or plane above the table of animations
+		const float graphHeight = ImGui::GetContentRegionAvail().y * BLEND_1D_GRAPH_HEIGHT;
+		if( m_session->GetGraph().GetSettings<cmf::AnimationBlend2DSettings>( m_session->GetBlendSpace() ) != nullptr )
+		{
+			m_blend2DCanvas->Draw( graphHeight );
+		}
+		else
+		{
+			m_blend1DCanvas->Draw( graphHeight );
+		}
 		ImGui::Spacing();
 		ImGui::BeginChild( "##blend1DAnimations" );
-		m_blend1DEntries.Draw( m_context );
+		m_blendSpaceEntries.Draw( m_context );
 		ImGui::EndChild();
 	}
 	else

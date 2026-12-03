@@ -66,6 +66,7 @@ enum class SocketType : uint8_t
 * | StateMachine     | -                                                                 | pose (Pose)                          |
 * | NetworkReference | one Float input per referenced parameter (ReferenceInput)         | pose (Pose)                          |
 * | Blend1D          | x (Float; named by Blend1DNode::inputName), loop (Float), speed (Float) | pose (Pose)                |
+* | Blend2D          | x, y (Float; named by the Blend2DNode), loop (Float), speed (Float) | pose (Pose)                    |
 *
 * When adding a node type, the compiler reports every switch statement that needs a new case: switch statements
 * over node types have no default case, and the library is built with missing enum cases reported as errors
@@ -74,8 +75,8 @@ enum class SocketType : uint8_t
 *
 * Pose inputs must be connected. Float inputs that are not connected use a per-input constant value. BoneWeights
 * inputs are optional: when not connected, the blend applies to all bones uniformly. The time input of
-* AnimationSample uses the node's playhead (advanced by speed) unless an edge is connected to it. Blend1D nodes have no
-* time input: their animations always use their playheads.
+* AnimationSample uses the node's playhead (advanced by speed) unless an edge is connected to it. Blend1D and Blend2D
+* nodes have no time input: their animations always use their playheads.
 */
 enum class NodeType : uint8_t
 {
@@ -95,6 +96,7 @@ enum class NodeType : uint8_t
 	StateMachine,
 	NetworkReference,
 	Blend1D,
+	Blend2D,
 };
 
 /** @brief Returns true if the value is one of the NodeType enumerators.
@@ -122,13 +124,14 @@ constexpr bool IsDefinedNodeType( NodeType type )
 	case NodeType::StateMachine:
 	case NodeType::NetworkReference:
 	case NodeType::Blend1D:
+	case NodeType::Blend2D:
 		return true;
 	}
 	return false;
 }
 
 /** @brief All node types in enum order. The value of each node type is its index in the array. */
-constexpr std::array<NodeType, 16> NODE_TYPES = {
+constexpr std::array<NodeType, 17> NODE_TYPES = {
 	NodeType::Output,
 	NodeType::SubgraphInput,
 	NodeType::Parameter,
@@ -145,6 +148,7 @@ constexpr std::array<NodeType, 16> NODE_TYPES = {
 	NodeType::StateMachine,
 	NodeType::NetworkReference,
 	NodeType::Blend1D,
+	NodeType::Blend2D,
 };
 
 namespace detail
@@ -697,6 +701,115 @@ struct Blend1DNode
 	}
 };
 
+/** @brief How a Blend2D node blends its animations. */
+enum class Blend2DMode : uint8_t
+{
+	/** The positions of the animations, scaled by the ranges of the node to [0, 1] on both axes, are split into
+	* triangles (a Delaunay triangulation). Inside a triangle, its corners blend by the barycentric coordinates of the
+	* input; outside all triangles, the closest point of the triangles is used. When the positions lie on a line, the
+	* input is projected on it and blended like a Blend1D node. */
+	Triangulation,
+};
+
+/** @brief Returns true if the value is one of the Blend2DMode enumerators.
+*
+* Use it to check blend modes read from untrusted data.
+*/
+constexpr bool IsDefinedBlend2DMode( Blend2DMode mode )
+{
+	// No default case: the compiler reports a mode that is missing here
+	switch( mode )
+	{
+	case Blend2DMode::Triangulation:
+		return true;
+	}
+	return false;
+}
+
+/** Blend2DNode flag: the animations play in the same phase, with a cycle length blended from their durations. */
+constexpr uint32_t BLEND_2D_SYNCHRONIZED = 1;
+/** Blend2DNode flag: x and y values outside their ranges change the playback speed (see Blend2DNode). */
+constexpr uint32_t BLEND_2D_EXTRAPOLATE_SPEED = 2;
+
+/** @brief An animation of a Blend2D node and its position in the plane of the x and y inputs. */
+struct Blend2DEntry
+{
+	/** Index in NetworkData::assets of the external CMF file containing the animation, or NO_INDEX. */
+	uint32_t assetIndex = NO_INDEX;
+	/** Index in NetworkData::animations of the embedded animation, or NO_INDEX. At most one of assetIndex and
+	* embeddedAnimation is set; if neither is, the entry plays the rest pose. */
+	uint32_t embeddedAnimation = NO_INDEX;
+	/** Animation name in the external file; empty selects the first animation. For embedded animations, the name the
+	* animation was referenced by, kept for diagnostics. */
+	String animationName;
+	/** Position of the animation. */
+	float x = 0.f;
+	float y = 0.f;
+
+	static constexpr std::string_view TypeName = "Blend2DEntry";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, assetIndex, "assetIndex" );
+		visitor( *this, embeddedAnimation, "embeddedAnimation" );
+		visitor( *this, animationName, "animationName" );
+		visitor( *this, x, "x" );
+		visitor( *this, y, "y" );
+	}
+};
+
+/** @brief Data of Blend2D nodes: blends animations placed in a plane by the values of the x and y inputs (see
+* Blend2DMode).
+*
+* Smoothing works in the plane scaled by the ranges, where both ranges are [0, 1]: the point moves towards the input
+* along a straight line, at most at smoothingSpeed ranges per second.
+*
+* With BLEND_2D_EXTRAPOLATE_SPEED, each axis scales the playback speed like the x input of a Blend1D node (see
+* Blend1DNode), and the two factors are multiplied.
+*/
+struct Blend2DNode
+{
+	/** Range of the x axis. minX must be less than maxX. */
+	float minX = 0.f;
+	float maxX = 1.f;
+	/** Range of the y axis. minY must be less than maxY. */
+	float minY = 0.f;
+	float maxY = 1.f;
+	/** Smoothing speed in ranges per second; 0 disables smoothing. */
+	float smoothingSpeed = 0.f;
+	/** Combination of BLEND_2D_* flags. */
+	uint32_t flags = 0;
+	/** How changes of the inputs are smoothed. */
+	Blend1DSmoothing smoothing = Blend1DSmoothing::None;
+	Blend2DMode mode = Blend2DMode::Triangulation;
+	/** Reserved, always 0. Keeps the structure free of implicit padding. */
+	uint8_t reserved0 = 0;
+	uint8_t reserved1 = 0;
+	uint32_t reserved2 = 0;
+	/** Names of the x and y input sockets; empty means "x" and "y". */
+	String inputNameX;
+	String inputNameY;
+	/** Animations. Positions are unique. */
+	Span<Blend2DEntry> entries;
+
+	static constexpr std::string_view TypeName = "Blend2DNode";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, minX, "minX" );
+		visitor( *this, maxX, "maxX" );
+		visitor( *this, minY, "minY" );
+		visitor( *this, maxY, "maxY" );
+		visitor( *this, smoothingSpeed, "smoothingSpeed" );
+		visitor( *this, flags, "flags" );
+		visitor( *this, smoothing, "smoothing" );
+		visitor( *this, mode, "mode" );
+		visitor( *this, inputNameX, "inputNameX" );
+		visitor( *this, inputNameY, "inputNameY" );
+		visitor( *this, entries, "entries" );
+	}
+};
+
 /** @brief A graph of nodes: the root graph, the contents of a Subgraph node or a state of a StateMachine node. */
 struct Graph
 {
@@ -720,6 +833,7 @@ struct Graph
 	Span<StateMachineNode> stateMachineNodes;
 	Span<NetworkReferenceNode> networkReferenceNodes;
 	Span<Blend1DNode> blend1DNodes;
+	Span<Blend2DNode> blend2DNodes;
 
 	static constexpr std::string_view TypeName = "Graph";
 	template <typename T>
@@ -741,6 +855,7 @@ struct Graph
 		visitor( *this, stateMachineNodes, "stateMachineNodes" );
 		visitor( *this, networkReferenceNodes, "networkReferenceNodes" );
 		visitor( *this, blend1DNodes, "blend1DNodes" );
+		visitor( *this, blend2DNodes, "blend2DNodes" );
 	}
 };
 
@@ -839,6 +954,8 @@ static_assert( sizeof( StateMachineTransition ) == offsetof( StateMachineTransit
 static_assert( sizeof( ReferenceInput ) == offsetof( ReferenceInput, reserved ) + sizeof( uint32_t ), "ReferenceInput must not have implicit padding" );
 static_assert( sizeof( Blend1DEntry ) == offsetof( Blend1DEntry, reserved ) + sizeof( uint32_t ), "Blend1DEntry must not have implicit padding" );
 static_assert( sizeof( Blend1DNode ) == offsetof( Blend1DNode, entries ) + sizeof( Span<Blend1DEntry> ) && offsetof( Blend1DNode, inputName ) == offsetof( Blend1DNode, reserved3 ) + sizeof( uint32_t ), "Blend1DNode must not have implicit padding" );
+static_assert( sizeof( Blend2DEntry ) == offsetof( Blend2DEntry, y ) + sizeof( float ) && offsetof( Blend2DEntry, x ) == offsetof( Blend2DEntry, animationName ) + sizeof( String ), "Blend2DEntry must not have implicit padding" );
+static_assert( sizeof( Blend2DNode ) == offsetof( Blend2DNode, entries ) + sizeof( Span<Blend2DEntry> ) && offsetof( Blend2DNode, inputNameX ) == offsetof( Blend2DNode, reserved2 ) + sizeof( uint32_t ), "Blend2DNode must not have implicit padding" );
 
 enum class SectionType : uint8_t
 {

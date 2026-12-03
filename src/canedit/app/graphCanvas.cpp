@@ -1210,7 +1210,7 @@ void GraphCanvas::DrawNodeMenu( const cmf::AnimationGraphBuilder& graph )
 	{
 		openLabel = "Open Subgraph";
 	}
-	else if( m_contextNode && graph.GetSettings<cmf::AnimationBlend1DSettings>( *m_contextNode ) != nullptr )
+	else if( m_contextNode && IsBlendSpace( graph, *m_contextNode ) )
 	{
 		openLabel = "Edit Animations";
 	}

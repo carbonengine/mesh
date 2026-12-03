@@ -42,11 +42,13 @@ std::string GetNodeTitle( const cmf::AnimationGraphBuilder& graph, cmf::Animatio
 /** Returns a one line summary of the node settings, for example the animation of an AnimationSample node. */
 std::string GetNodeSummary( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
 
-/** Returns the name shown for an animation of a Blend1D node: the animation name, or the file name. */
-std::string GetBlend1DEntryTitle( const cmf::AnimationBlend1DEntry& entry );
+/** Returns the name shown for an animation of a Blend1D or Blend2D node: the animation name, or the file name. */
+std::string GetBlendEntryTitle( const std::string& assetPath, const std::string& animationName );
+std::string GetBlendEntryTitle( const cmf::AnimationBlend1DEntry& entry );
+std::string GetBlendEntryTitle( const cmf::AnimationBlend2DEntry& entry );
 
-/** Returns the color identifying an animation of a Blend1D node, by its index in the node settings. */
-ImU32 GetBlend1DEntryColor( size_t index );
+/** Returns the color identifying an animation of a Blend1D or Blend2D node, by its index in the node settings. */
+ImU32 GetBlendEntryColor( size_t index );
 
 /** Problems of a single node, shown as badges in the graph. */
 struct NodeIssues

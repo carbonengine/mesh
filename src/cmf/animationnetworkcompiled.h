@@ -6,6 +6,8 @@
 #include "cmf/animationnetwork.h"
 #include "cmf/bufferstreams.h"
 
+#include "animationnetworkformat.h"
+
 #include <ccpparser.h>
 
 #include <array>
@@ -72,7 +74,7 @@ enum class PoseOpType : uint8_t
 	Switch,
 	RandomSwitch,
 	StateMachine,
-	Blend1D,
+	BlendSpace,
 	/** Number of operation types; not a valid operation type. */
 	Count,
 };
@@ -99,7 +101,7 @@ inline PoseOpTraits GetPoseOpTraits( PoseOpType type )
 	case PoseOpType::Blend:
 	case PoseOpType::AdditiveBlend:
 	case PoseOpType::StateMachine:
-	case PoseOpType::Blend1D:
+	case PoseOpType::BlendSpace:
 		return { true, true };
 	case PoseOpType::Switch:
 	case PoseOpType::RandomSwitch:
@@ -122,13 +124,13 @@ struct PoseOp
 	uint32_t floatSlot = can::NO_INDEX;
 	/** Blend, AdditiveBlend: index of the bone weight array, or NO_INDEX. */
 	uint32_t boneWeights = can::NO_INDEX;
-	/** Sample: sample index; RandomSwitch: random switch index; StateMachine: state machine index; Blend1D: Blend1D
-	* index. */
+	/** Sample: sample index; RandomSwitch: random switch index; StateMachine: state machine index; BlendSpace: blend
+	* space index. */
 	uint32_t data = can::NO_INDEX;
-	/** Switch, RandomSwitch, StateMachine, Blend1D: number of pose inputs (one per state for StateMachine, one per
-	* animation for Blend1D); their operation indices are in CompiledNetwork::switchInputs. */
+	/** Switch, RandomSwitch, StateMachine, BlendSpace: number of pose inputs (one per state for StateMachine, one per
+	* animation for BlendSpace); their operation indices are in CompiledNetwork::switchInputs. */
 	uint32_t inputCount = 0;
-	/** Switch, RandomSwitch, StateMachine, Blend1D: first entry in CompiledNetwork::switchInputs. */
+	/** Switch, RandomSwitch, StateMachine, BlendSpace: first entry in CompiledNetwork::switchInputs. */
 	uint32_t firstInput = 0;
 };
 
@@ -166,9 +168,9 @@ struct SampleInfo
 	can::SyncRole syncRole = can::SyncRole::WeightedLeader;
 	/** Index of the sync group, or NO_INDEX if the sample isn't synchronized. */
 	uint32_t syncGroup = can::NO_INDEX;
-	/** Index of the Blend1D the sample plays an animation of, or NO_INDEX for AnimationSample nodes. The playheads of
-	* Blend1D animations are advanced by their Blend1D. */
-	uint32_t blend1D = can::NO_INDEX;
+	/** Index of the blend space the sample plays an animation of, or NO_INDEX for AnimationSample nodes. The playheads
+	* of blend space animations are advanced by their blend space. */
+	uint32_t blendSpace = can::NO_INDEX;
 	/** Index of the Sample operation of the sample. */
 	uint32_t poseOp = can::NO_INDEX;
 	/** Graph and node index of the AnimationSample node in the CAN file, or NO_INDEX if the node is in a referenced
@@ -228,29 +230,37 @@ struct RandomSwitchState
 	bool active = false;
 };
 
-/** A Blend1D node. Its animations are sorted by position. */
-struct Blend1DInfo
+/** A blend space: a Blend1D or a Blend2D node. The animations of Blend1D nodes are sorted by position. */
+struct BlendSpaceInfo
 {
-	/** Graph and node index of the Blend1D node in the CAN file, or NO_INDEX if the node is in a referenced network. */
+	/** Graph and node index of the node in the CAN file, or NO_INDEX if the node is in a referenced network. */
 	uint32_t graph = can::NO_INDEX;
 	uint32_t node = can::NO_INDEX;
-	/** Range in CompiledNetwork::blend1DEntries and blend1DPositions of the animations. */
+	/** 1 for Blend1D nodes, 2 for Blend2D nodes. */
+	uint32_t dimensions = 1;
+	/** Range in CompiledNetwork::blendSpaceEntries and blendSpacePositions of the animations. */
 	uint32_t firstEntry = 0;
 	uint32_t entryCount = 0;
-	/** Float slots of the x, loop and speed inputs. */
+	/** Float slots of the x, y, loop and speed inputs; Blend1D nodes have no y input. */
 	uint32_t xSlot = 0;
+	uint32_t ySlot = can::NO_INDEX;
 	uint32_t loopSlot = 0;
 	uint32_t speedSlot = 0;
 	float minX = 0.f;
 	float maxX = 1.f;
+	float minY = 0.f;
+	float maxY = 1.f;
+	/** In x units per second for Blend1D nodes, in ranges per second for Blend2D nodes. */
 	float smoothingSpeed = 0.f;
 	can::Blend1DSmoothing smoothing = can::Blend1DSmoothing::None;
 	bool synchronized = false;
 	bool extrapolateSpeed = false;
+	/** Blend2D nodes: index in CompiledNetwork::blend2DLayouts. */
+	uint32_t layout = can::NO_INDEX;
 };
 
-/** An animation of a Blend1D node. */
-struct Blend1DEntryInfo
+/** An animation of a blend space. */
+struct BlendSpaceEntryInfo
 {
 	/** Index of the Sample operation's sample, or NO_INDEX if the animation is missing and the entry plays the rest
 	* pose. */
@@ -259,21 +269,22 @@ struct Blend1DEntryInfo
 	float duration = 0.f;
 };
 
-/** State of a Blend1D node. */
-struct Blend1DState
+/** State of a blend space. */
+struct BlendSpaceState
 {
-	/** Value of the x input after smoothing. */
+	/** Values of the inputs after smoothing; y is unused by Blend1D nodes. */
 	float x = 0.f;
-	/** Value of the x input before smoothing, used by the last update. */
-	float target = 0.f;
-	/** Rate of change of x, for EaseInOut smoothing. */
-	float velocity = 0.f;
+	float y = 0.f;
+	/** Values of the inputs before smoothing, used by the last update. */
+	float targetX = 0.f;
+	float targetY = 0.f;
+	/** Rate of change of the smoothed values in the smoothing space, for EaseInOut smoothing. */
+	float velocityX = 0.f;
+	float velocityY = 0.f;
 	/** Synchronized nodes: playback position of all animations, from 0 at the start to 1 at the end. */
 	float phase = 0.f;
-	/** Weight of the animation after lower; see Blend1DSegment. */
-	float alpha = 0.f;
-	/** Index of the first contributing animation within the node. */
-	uint32_t lower = 0;
+	/** The animations that contribute to the pose, by index within the node. */
+	BlendContributors contributors;
 	/** The node contributed to the pose in the last update. */
 	bool active = false;
 	/** Synchronized nodes: the animations finished a cycle in the last update. */
@@ -308,15 +319,15 @@ struct StateInfo
 	* entered. */
 	uint32_t firstSample = 0;
 	uint32_t sampleCount = 0;
-	/** Range in CompiledNetwork::blend1Ds of the Blend1D nodes inside the state; they restart when the state is
+	/** Range in CompiledNetwork::blendSpaces of the blend spaces inside the state; they restart when the state is
 	* entered. */
-	uint32_t firstBlend1D = 0;
-	uint32_t blend1DCount = 0;
+	uint32_t firstBlendSpace = 0;
+	uint32_t blendSpaceCount = 0;
 	/** Sample whose end finishes the state, or NO_INDEX. */
 	uint32_t finishSample = can::NO_INDEX;
-	/** Blend1D whose end finishes the state, or NO_INDEX. If neither this nor finishSample is set, the state never
+	/** Blend space whose end finishes the state, or NO_INDEX. If neither this nor finishSample is set, the state never
 	* finishes. */
-	uint32_t finishBlend1D = can::NO_INDEX;
+	uint32_t finishBlendSpace = can::NO_INDEX;
 	/** Range in CompiledNetwork::transitions of the transitions leaving the state. */
 	uint32_t firstTransition = 0;
 	uint32_t transitionCount = 0;
@@ -369,7 +380,7 @@ struct InstanceLayout
 	size_t randomStates = 0;
 	size_t stateMachineStates = 0;
 	size_t stateMachineLayers = 0;
-	size_t blend1DStates = 0;
+	size_t blendSpaceStates = 0;
 	size_t opOutputs = 0;
 	size_t opFlags = 0;
 	size_t opSelections = 0;
@@ -425,11 +436,13 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	const StateInfo* states = nullptr;
 	const TransitionInfo* transitions = nullptr;
 
-	const Blend1DInfo* blend1Ds = nullptr;
-	uint32_t blend1DCount = 0;
-	const Blend1DEntryInfo* blend1DEntries = nullptr;
-	/** Positions of the Blend1D animations, sorted within each node. */
-	const float* blend1DPositions = nullptr;
+	const BlendSpaceInfo* blendSpaces = nullptr;
+	uint32_t blendSpaceCount = 0;
+	const BlendSpaceEntryInfo* blendSpaceEntries = nullptr;
+	/** Positions of the animations of Blend1D nodes, sorted within each node; 0 for Blend2D nodes. */
+	const float* blendSpacePositions = nullptr;
+	/** Triangulations of the Blend2D nodes. */
+	std::vector<Blend2DLayout> blend2DLayouts;
 
 	/** Bone weight arrays, boneCount values each. */
 	const float* boneWeights = nullptr;
@@ -481,6 +494,8 @@ struct NetworkAccess
 	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AnimationSampleNode& node );
 	/** Returns the animation of a Blend1D entry of a network, or nullptr. */
 	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::Blend1DEntry& entry );
+	/** Returns the animation of a Blend2D entry of a network, or nullptr. */
+	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::Blend2DEntry& entry );
 	/** Returns the network played by a NetworkReference node, or can::NO_INDEX if it is not set, not loaded or can't be
 	* played because it has errors. */
 	static uint32_t GetPlayedNetwork( const AnimationNetwork& network, uint32_t networkIndex, const can::NetworkReferenceNode& node );

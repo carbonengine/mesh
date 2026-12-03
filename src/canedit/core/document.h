@@ -58,6 +58,9 @@ struct NodeLocation
 	}
 };
 
+/** Returns true for Blend1D and Blend2D nodes, which blend animations placed along axes. */
+[[nodiscard]] bool IsBlendSpace( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
+
 /** Value of GraphPathStep::state for steps that don't enter a state. */
 constexpr uint32_t NO_STATE = 0xffffffff;
 
@@ -81,7 +84,7 @@ struct GraphPathStep
 
 /** Path from the root graph to what the editor shows, outermost first. Each step enters the graph of a Subgraph node
 * or a state of a StateMachine node. A final step with NO_STATE on a StateMachine node shows its states and
-* transitions instead of a graph, and on a Blend1D node its animations. */
+* transitions instead of a graph, and on a Blend1D or Blend2D node its animations. */
 using GraphPath = std::vector<GraphPathStep>;
 
 /** Location of a GraphPathStep that stays valid when the document is read again (see NodeLocation). */
@@ -126,8 +129,8 @@ public:
 	[[nodiscard]] const cmf::AnimationGraphBuilder* FindGraph( const GraphPath& path ) const;
 	/** Returns the StateMachine node whose view a valid path ends in, or an unset handle. */
 	[[nodiscard]] cmf::AnimationNodeId FindStateMachine( const GraphPath& path ) const;
-	/** Returns the Blend1D node whose view a valid path ends in, or an unset handle. */
-	[[nodiscard]] cmf::AnimationNodeId FindBlend1D( const GraphPath& path ) const;
+	/** Returns the Blend1D or Blend2D node whose view a valid path ends in, or an unset handle. */
+	[[nodiscard]] cmf::AnimationNodeId FindBlendSpace( const GraphPath& path ) const;
 
 	/** Returns the position of a node, if it has one. */
 	[[nodiscard]] std::optional<Vec2> GetNodePosition( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;

@@ -128,6 +128,11 @@ const cmf::AnimationNetworkBuilder& Document::GetNetwork() const
 	return m_network;
 }
 
+bool IsBlendSpace( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node )
+{
+	return graph.GetSettings<cmf::AnimationBlend1DSettings>( node ) != nullptr || graph.GetSettings<cmf::AnimationBlend2DSettings>( node ) != nullptr;
+}
+
 cmf::AnimationGraphBuilder* Document::FindGraph( const GraphPath& path )
 {
 	auto* graph = &m_network.GetRootGraph();
@@ -138,9 +143,9 @@ cmf::AnimationGraphBuilder* Document::FindGraph( const GraphPath& path )
 		{
 			graph = graph->GetStateGraph( step.node, step.state );
 		}
-		else if( graph->GetSettings<cmf::AnimationStateMachineSettings>( step.node ) != nullptr || graph->GetSettings<cmf::AnimationBlend1DSettings>( step.node ) != nullptr )
+		else if( graph->GetSettings<cmf::AnimationStateMachineSettings>( step.node ) != nullptr || IsBlendSpace( *graph, step.node ) )
 		{
-			// State machine and Blend1D views show the node in its graph; they can only be the last step
+			// State machine and blend space views show the node in its graph; they can only be the last step
 			if( i + 1 != path.size() )
 			{
 				return nullptr;
@@ -172,14 +177,14 @@ cmf::AnimationNodeId Document::FindStateMachine( const GraphPath& path ) const
 	return path.back().node;
 }
 
-cmf::AnimationNodeId Document::FindBlend1D( const GraphPath& path ) const
+cmf::AnimationNodeId Document::FindBlendSpace( const GraphPath& path ) const
 {
 	if( path.empty() || path.back().state != NO_STATE )
 	{
 		return {};
 	}
 	const auto* graph = FindGraph( path );
-	if( graph == nullptr || graph->GetSettings<cmf::AnimationBlend1DSettings>( path.back().node ) == nullptr )
+	if( graph == nullptr || !IsBlendSpace( *graph, path.back().node ) )
 	{
 		return {};
 	}
@@ -811,8 +816,8 @@ GraphPath Document::FindPath( const std::vector<PathLocation>& locations )
 			break;
 		}
 		path.push_back( { id, location.state } );
-		// Only Subgraph, StateMachine and Blend1D nodes can be entered
-		if( FindGraph( path ) == nullptr || ( location.state == NO_STATE && graph->GetSubgraph( id ) == nullptr && !FindStateMachine( path ).IsSet() && !FindBlend1D( path ).IsSet() ) )
+		// Only Subgraph, StateMachine, Blend1D and Blend2D nodes can be entered
+		if( FindGraph( path ) == nullptr || ( location.state == NO_STATE && graph->GetSubgraph( id ) == nullptr && !FindStateMachine( path ).IsSet() && !FindBlendSpace( path ).IsSet() ) )
 		{
 			path.pop_back();
 			break;

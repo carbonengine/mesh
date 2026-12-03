@@ -21,7 +21,7 @@ struct RandomSwitchState;
 struct StateMachineState;
 struct StateMachineLayer;
 struct SyncGroupState;
-struct Blend1DState;
+struct BlendSpaceState;
 enum class PoseOpType : uint8_t;
 }
 
@@ -29,7 +29,7 @@ enum class PoseOpType : uint8_t;
 *
 * Create one instance per animated object. Each frame, set the control parameters, call Update with the elapsed
 * time and Evaluate to compute the pose. The instance keeps the playback state of the network: the playhead of every
-* AnimationSample node and of every animation of the Blend1D nodes, the smoothed input of every Blend1D node, the
+* AnimationSample node and of every animation of the Blend1D and Blend2D nodes, the smoothed inputs of these nodes, the
 * selection of every RandomSwitch node and the states of every StateMachine node.
 *
 * Update advances the time and makes all decisions: it applies the parameter values, takes StateMachine transitions,
@@ -78,12 +78,12 @@ public:
 
 	/** @brief Advances the network by deltaTime and decides the pose that Evaluate computes.
 	*
-	* Applies the parameter values, smooths the x inputs of the Blend1D nodes, advances the playheads of all
-	* AnimationSample nodes and Blend1D animations by deltaTime multiplied by their speed input, advances the
+	* Applies the parameter values, smooths the inputs of the Blend1D and Blend2D nodes, advances the playheads of all
+	* AnimationSample nodes and Blend1D and Blend2D animations by deltaTime multiplied by their speed input, advances the
 	* StateMachine nodes that contributed to the pose, takes StateMachine transitions, rerolls RandomSwitch nodes and
 	* decides which nodes contribute to the pose. Playheads advance whether or not their node contributes to the pose,
 	* so that a node that becomes active again continues in sync. Update( 0 ) applies changed parameters without
-	* advancing time; smoothed Blend1D inputs don't move then.
+	* advancing time; smoothed Blend1D and Blend2D inputs don't move then.
 	*/
 	CARBON_MESH_EXPORT void Update( float deltaTime );
 
@@ -143,6 +143,25 @@ public:
 	*/
 	[[nodiscard]] CARBON_MESH_EXPORT bool GetBlend1DInput( uint32_t graphIndex, uint32_t nodeIndex, float& value, float& target ) const;
 
+	/** @brief Values of the inputs of a Blend2D node, see GetBlend2DInput. */
+	struct Blend2DInput
+	{
+		/** Values of the x and y inputs after smoothing. */
+		float x = 0.f;
+		float y = 0.f;
+		/** Values of the x and y inputs before smoothing, which the smoothed values move towards. */
+		float targetX = 0.f;
+		float targetY = 0.f;
+	};
+
+	/** @brief Returns the values of the x and y inputs of a Blend2D node used by the last Update, after and before
+	* smoothing, for example to show them in an editor. Use GetBlend2DWeights to get the weights of the animations at
+	* the smoothed values. Nodes are identified like in GetBlend1DInput, and nodes of referenced networks can't be
+	* queried.
+	* @return false if the node is not a Blend2D node with animations or Update hasn't been called yet.
+	*/
+	[[nodiscard]] CARBON_MESH_EXPORT bool GetBlend2DInput( uint32_t graphIndex, uint32_t nodeIndex, Blend2DInput& input ) const;
+
 private:
 	void EvaluateFloats();
 	/** Functions implementing one pose operation type. */
@@ -162,13 +181,14 @@ private:
 
 	void AdvancePlayheads( float deltaTime );
 	void AdvancePlayhead( uint32_t sampleIndex, float timeDelta, bool loop );
-	void UpdateBlend1Ds( float deltaTime );
-	void SmoothBlend1DInput( uint32_t blendIndex, float deltaTime );
-	void UpdateBlend1DSegment( uint32_t blendIndex );
-	void AdvanceSynchronizedBlend1D( uint32_t blendIndex, float timeDelta, bool loop );
-	void ResetBlend1D( uint32_t blendIndex );
-	[[nodiscard]] uint32_t GetBlend1DDominantInput( uint32_t opIndex ) const;
-	[[nodiscard]] bool IsBlend1DFinished( uint32_t blendIndex ) const;
+	void UpdateBlendSpaces( float deltaTime );
+	void SmoothBlendSpaceInput( uint32_t blendIndex, float deltaTime );
+	void UpdateBlendSpaceWeights( uint32_t blendIndex );
+	void AdvanceSynchronizedBlendSpace( uint32_t blendIndex, float timeDelta, bool loop );
+	void ResetBlendSpace( uint32_t blendIndex );
+	[[nodiscard]] uint32_t GetBlendSpaceDominantEntry( uint32_t blendIndex ) const;
+	[[nodiscard]] uint32_t FindBlendSpace( uint32_t graphIndex, uint32_t nodeIndex, uint32_t dimensions ) const;
+	[[nodiscard]] bool IsBlendSpaceFinished( uint32_t blendIndex ) const;
 	void MarkNeededOperations();
 	void PropagateCycles();
 	void ExecuteOperations();
@@ -188,7 +208,7 @@ private:
 	void MarkSwitchInputs( uint32_t opIndex, bool needed );
 	void MarkRandomSwitchInputs( uint32_t opIndex, bool needed );
 	void MarkStateMachineInputs( uint32_t opIndex, bool needed );
-	void MarkBlend1DInputs( uint32_t opIndex, bool needed );
+	void MarkBlendSpaceInputs( uint32_t opIndex, bool needed );
 
 	bool SampleCycles( uint32_t opIndex );
 	bool NeverCycles( uint32_t opIndex );
@@ -197,7 +217,7 @@ private:
 	bool SelectionCycles( uint32_t opIndex );
 	bool RandomSwitchCycles( uint32_t opIndex );
 	bool StateMachineCycles( uint32_t opIndex );
-	bool Blend1DCycles( uint32_t opIndex );
+	bool BlendSpaceCycles( uint32_t opIndex );
 
 	void ExecuteSample( uint32_t opIndex );
 	void ExecuteRestPose( uint32_t opIndex );
@@ -205,7 +225,7 @@ private:
 	void ExecuteAdditiveBlend( uint32_t opIndex );
 	void ExecuteSelection( uint32_t opIndex );
 	void ExecuteStateMachine( uint32_t opIndex );
-	void ExecuteBlend1D( uint32_t opIndex );
+	void ExecuteBlendSpace( uint32_t opIndex );
 	void UpdateStateMachines( float deltaTime );
 	[[nodiscard]] bool IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex );
 	void EnterState( uint32_t machineIndex, uint32_t state, float duration );
@@ -228,7 +248,7 @@ private:
 	detail::RandomSwitchState* m_randomStates = nullptr;
 	detail::StateMachineState* m_stateMachineStates = nullptr;
 	detail::StateMachineLayer* m_stateMachineLayers = nullptr;
-	detail::Blend1DState* m_blend1DStates = nullptr;
+	detail::BlendSpaceState* m_blendSpaceStates = nullptr;
 	const Transform** m_opOutputs = nullptr;
 	uint8_t* m_opFlags = nullptr;
 	/** Switch, RandomSwitch: the input selected by the last Update. */

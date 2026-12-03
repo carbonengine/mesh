@@ -6,6 +6,7 @@
 #include "cmf/cmf.h"
 #include "cmf/utils.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -48,8 +49,14 @@ constexpr uint32_t ADDITIVE_WEIGHTS_INPUT = 4;
 constexpr uint32_t BLEND_1D_X_INPUT = 0;
 constexpr uint32_t BLEND_1D_LOOP_INPUT = 1;
 constexpr uint32_t BLEND_1D_SPEED_INPUT = 2;
-/** Name of the x input of Blend1D nodes that don't name it. */
+/** Name of the x input of Blend1D and Blend2D nodes that don't name it. */
 constexpr const char* BLEND_1D_DEFAULT_INPUT_NAME = "x";
+constexpr uint32_t BLEND_2D_X_INPUT = 0;
+constexpr uint32_t BLEND_2D_Y_INPUT = 1;
+constexpr uint32_t BLEND_2D_LOOP_INPUT = 2;
+constexpr uint32_t BLEND_2D_SPEED_INPUT = 3;
+/** Name of the y input of Blend2D nodes that don't name it. */
+constexpr const char* BLEND_2D_DEFAULT_Y_INPUT_NAME = "y";
 
 /** How the sockets of a node type are defined. */
 enum class SocketLayout : uint8_t
@@ -209,10 +216,14 @@ const Span<T>& GetNodeTable( const can::Graph& graph )
 	{
 		return graph.networkReferenceNodes;
 	}
+	else if constexpr( std::is_same_v<T, can::Blend1DNode> )
+	{
+		return graph.blend1DNodes;
+	}
 	else
 	{
-		static_assert( std::is_same_v<T, can::Blend1DNode>, "Unknown node data type" );
-		return graph.blend1DNodes;
+		static_assert( std::is_same_v<T, can::Blend2DNode>, "Unknown node data type" );
+		return graph.blend2DNodes;
 	}
 }
 
@@ -284,6 +295,99 @@ struct Blend1DSegment
 /** Returns the animations of a Blend1D node that contribute to the pose at an x value. positions must be sorted in
 * increasing order and not empty. */
 Blend1DSegment FindBlend1DSegment( const float* positions, uint32_t count, float x );
+
+/** Largest number of animations of a Blend1D or Blend2D node that contribute to the pose at the same time. */
+constexpr uint32_t MAX_BLEND_CONTRIBUTORS = 3;
+
+/** An animation of a Blend1D or Blend2D node that contributes to the pose, by index within the node, and its weight. */
+struct BlendContributor
+{
+	uint32_t entry = 0;
+	float weight = 0.f;
+};
+
+/** The animations of a Blend1D or Blend2D node that contribute to the pose. The weights add up to 1. */
+struct BlendContributors
+{
+	std::array<BlendContributor, MAX_BLEND_CONTRIBUTORS> items = {};
+	uint32_t count = 0;
+
+	/** Adds a contributor; animations without weight and animations beyond the maximum count are left out. */
+	void Add( uint32_t entry, float weight )
+	{
+		if( weight > 0.f && count < MAX_BLEND_CONTRIBUTORS )
+		{
+			*( items.data() + count ) = { entry, weight };
+			++count;
+		}
+	}
+
+	[[nodiscard]] const BlendContributor* begin() const
+	{
+		return items.data();
+	}
+
+	[[nodiscard]] const BlendContributor* end() const
+	{
+		return items.data() + count;
+	}
+};
+
+/** A position of a Blend2D node scaled by the ranges of the node, so that the ranges become [0, 1] on both axes. Weights
+* and smoothing are computed in this space, so that they don't depend on the units of the axes. */
+struct Blend2DPoint
+{
+	float x = 0.f;
+	float y = 0.f;
+};
+
+/** Scales a position of a Blend2D node by its ranges (see Blend2DPoint). The ranges must not be empty. */
+Blend2DPoint ScaleBlend2DPoint( float x, float y, float minX, float maxX, float minY, float maxY );
+
+/** How the animations of a Blend2D node are blended: a Delaunay triangulation of their scaled positions or, when the
+* positions lie on a line, their order along it. */
+struct Blend2DLayout
+{
+	/** Scaled positions of the animations. */
+	std::vector<Blend2DPoint> points;
+	/** Corners of the triangles, counterclockwise. Empty if fewer than three positions don't lie on a line. */
+	std::vector<std::array<uint32_t, 3>> triangles;
+	/** Without triangles: the animations sorted by their position along the line through them, and those positions.
+	* Empty if there are no triangles and fewer than two distinct positions. */
+	std::vector<uint32_t> lineOrder;
+	std::vector<float> linePositions;
+	/** Point and unit direction of the line. */
+	Blend2DPoint lineOrigin;
+	Blend2DPoint lineDirection;
+};
+
+/** Triangulates the scaled positions of the animations of a Blend2D node. Positions equal to an earlier one get no
+* triangles. */
+Blend2DLayout BuildBlend2DLayout( std::vector<Blend2DPoint> points );
+
+/** Returns the animations that contribute to the pose at a scaled position: the corners of the triangle containing it,
+* weighted by its barycentric coordinates. Positions outside the triangles use the closest point of the triangles.
+* Without triangles, the position is projected on the line of the animations and blended like a Blend1D node; with a
+* single animation, it has full weight. */
+BlendContributors FindBlend2DContributors( const Blend2DLayout& layout, Blend2DPoint point );
+
+/** Settings of a Blend2D node checked by ValidateBlend2DSettings. */
+struct Blend2DValues
+{
+	/** Positions of the animations, in any order. */
+	std::vector<std::array<float, 2>> positions;
+	float minX = 0.f;
+	float maxX = 1.f;
+	float minY = 0.f;
+	float maxY = 1.f;
+	float smoothingSpeed = 0.f;
+	bool extrapolateSpeed = false;
+};
+
+/** Adds the problems of the settings of a Blend2D node: errors for empty or invalid ranges, positions that are not
+* finite or not unique and an invalid smoothing speed; warnings for a node without animations, positions on a line and,
+* with speed extrapolation, positions outside the ranges. */
+void ValidateBlend2DSettings( const Blend2DValues& values, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings );
 
 /** Settings of a Blend1D node checked by ValidateBlend1DSettings. */
 struct Blend1DValues

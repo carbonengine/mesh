@@ -149,6 +149,26 @@ std::optional<cmf::AnimationBlend1DSmoothing> SmoothingFromName( const std::stri
 	return std::nullopt;
 }
 
+const char* Blend2DModeName( cmf::AnimationBlend2DMode mode )
+{
+	// Every blend mode needs a case; there is deliberately no default case
+	switch( mode )
+	{
+	case cmf::AnimationBlend2DMode::Triangulation:
+		return "Triangulation";
+	}
+	return "Triangulation";
+}
+
+std::optional<cmf::AnimationBlend2DMode> Blend2DModeFromName( const std::string& name )
+{
+	if( name == Blend2DModeName( cmf::AnimationBlend2DMode::Triangulation ) )
+	{
+		return cmf::AnimationBlend2DMode::Triangulation;
+	}
+	return std::nullopt;
+}
+
 Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationNodeSettings& settings, GraphJsonMode mode )
 {
 	Json json = Json::object();
@@ -239,6 +259,26 @@ Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::Anim
 		json["extrapolateSpeed"] = blend->extrapolateSpeed;
 		json["smoothing"] = SmoothingName( blend->smoothing );
 		json["smoothingSpeed"] = blend->smoothingSpeed;
+	}
+	else if( const auto* blend2D = std::get_if<cmf::AnimationBlend2DSettings>( &settings ) )
+	{
+		auto& entries = json["animations"];
+		entries = Json::array();
+		for( const auto& entry : blend2D->entries )
+		{
+			entries.push_back( { { "asset", entry.assetPath }, { "animation", entry.animationName }, { "x", entry.x }, { "y", entry.y } } );
+		}
+		json["inputNameX"] = blend2D->inputNameX;
+		json["inputNameY"] = blend2D->inputNameY;
+		json["minX"] = blend2D->minX;
+		json["maxX"] = blend2D->maxX;
+		json["minY"] = blend2D->minY;
+		json["maxY"] = blend2D->maxY;
+		json["synchronized"] = blend2D->synchronized;
+		json["extrapolateSpeed"] = blend2D->extrapolateSpeed;
+		json["smoothing"] = SmoothingName( blend2D->smoothing );
+		json["smoothingSpeed"] = blend2D->smoothingSpeed;
+		json["mode"] = Blend2DModeName( blend2D->mode );
 	}
 	return json;
 }
@@ -541,6 +581,17 @@ void GraphJsonReader::Check( const cmf::ValidationResult& result )
 	}
 }
 
+cmf::AnimationBlend1DSmoothing GraphJsonReader::ReadSmoothing( const Json& json, cmf::AnimationBlend1DSmoothing fallback )
+{
+	const auto name = json.value( "smoothing", std::string( SmoothingName( fallback ) ) );
+	if( const auto smoothing = SmoothingFromName( name ) )
+	{
+		return *smoothing;
+	}
+	m_warnings->push_back( "Unknown smoothing mode '" + name + "'" );
+	return fallback;
+}
+
 uint32_t GraphJsonReader::FindParameter( const Json& json )
 {
 	const auto name = json.get<std::string>();
@@ -660,16 +711,36 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 		settings.synchronized = json.value( "synchronized", settings.synchronized );
 		settings.extrapolateSpeed = json.value( "extrapolateSpeed", settings.extrapolateSpeed );
 		settings.smoothingSpeed = json.value( "smoothingSpeed", settings.smoothingSpeed );
-		const auto smoothingName = json.value( "smoothing", std::string( SmoothingName( settings.smoothing ) ) );
-		if( const auto smoothing = SmoothingFromName( smoothingName ) )
+		settings.smoothing = ReadSmoothing( json, settings.smoothing );
+		Check( graph.SetBlend1D( id, std::move( settings ) ) );
+		break;
+	}
+	case cmf::AnimationNodeType::Blend2D: {
+		cmf::AnimationBlend2DSettings settings;
+		for( const auto& entry : json.value( "animations", Json::array() ) )
 		{
-			settings.smoothing = *smoothing;
+			settings.entries.push_back( { entry.value( "asset", "" ), entry.value( "animation", "" ), entry.value( "x", 0.f ), entry.value( "y", 0.f ) } );
+		}
+		settings.inputNameX = json.value( "inputNameX", settings.inputNameX );
+		settings.inputNameY = json.value( "inputNameY", settings.inputNameY );
+		settings.minX = json.value( "minX", settings.minX );
+		settings.maxX = json.value( "maxX", settings.maxX );
+		settings.minY = json.value( "minY", settings.minY );
+		settings.maxY = json.value( "maxY", settings.maxY );
+		settings.synchronized = json.value( "synchronized", settings.synchronized );
+		settings.extrapolateSpeed = json.value( "extrapolateSpeed", settings.extrapolateSpeed );
+		settings.smoothingSpeed = json.value( "smoothingSpeed", settings.smoothingSpeed );
+		settings.smoothing = ReadSmoothing( json, settings.smoothing );
+		const auto modeName = json.value( "mode", std::string( Blend2DModeName( settings.mode ) ) );
+		if( const auto blendMode = Blend2DModeFromName( modeName ) )
+		{
+			settings.mode = *blendMode;
 		}
 		else
 		{
-			m_warnings->push_back( "Unknown smoothing mode '" + smoothingName + "'" );
+			m_warnings->push_back( "Unknown blend mode '" + modeName + "'" );
 		}
-		Check( graph.SetBlend1D( id, std::move( settings ) ) );
+		Check( graph.SetBlend2D( id, std::move( settings ) ) );
 		break;
 	}
 	}

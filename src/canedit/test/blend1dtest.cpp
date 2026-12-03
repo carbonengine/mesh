@@ -76,7 +76,7 @@ TEST_F( Blend1DFixture, Blend1DNodesOpenTheirOwnView )
 	EXPECT_TRUE( session.CanEnter( blend ) );
 	EXPECT_FALSE( session.CanEnter( Output() ) );
 	ASSERT_TRUE( session.EnterSubgraph( blend ) );
-	EXPECT_EQ( session.GetBlend1D(), blend );
+	EXPECT_EQ( session.GetBlendSpace(), blend );
 	EXPECT_FALSE( session.GetStateMachine().IsSet() );
 	// The view shows the node in the graph that contains it, and nothing inside it can be entered
 	EXPECT_EQ( &session.GetGraph(), &Root() );
@@ -86,7 +86,7 @@ TEST_F( Blend1DFixture, Blend1DNodesOpenTheirOwnView )
 	EXPECT_EQ( document.FindPath( document.LocatePath( session.GetGraphPath() ) ), session.GetGraphPath() );
 
 	ASSERT_TRUE( session.LeaveSubgraph() );
-	EXPECT_FALSE( session.GetBlend1D().IsSet() );
+	EXPECT_FALSE( session.GetBlendSpace().IsSet() );
 	EXPECT_TRUE( session.IsSelected( blend ) );
 }
 
@@ -106,16 +106,16 @@ TEST_F( Blend1DFixture, AddedAnimationsAreSpacedAfterTheExistingOnes )
 {
 	ASSERT_TRUE( session.EnterSubgraph( blend ) );
 	// Animations added to a node without animations start at its minimum, and the range is set around them
-	session.AddBlend1DEntries( { MOVE_REFERENCE, LIFT_REFERENCE } );
+	session.AddBlendSpaceEntries( { MOVE_REFERENCE, LIFT_REFERENCE } );
 	EXPECT_EQ( Positions(), ( std::vector<float>{ 0.f, 1.f } ) );
 	EXPECT_EQ( Settings().minX, -1.f );
 	EXPECT_EQ( Settings().maxX, 2.f );
 	EXPECT_EQ( Settings().entries[1].assetPath, LIFT_REFERENCE );
-	EXPECT_EQ( session.GetSelectedBlend1DEntry(), 1u );
+	EXPECT_EQ( session.GetSelectedBlendSpaceEntry(), 1u );
 
 	// Later animations follow the spacing of the existing ones, and the range is left to the user
-	ASSERT_TRUE( session.SetBlend1DEntryPosition( 1, WIDE_POSITION ) );
-	session.AddBlend1DEntries( { SLOW_REFERENCE } );
+	ASSERT_TRUE( session.SetBlendSpaceEntryPosition( 1, WIDE_POSITION ) );
+	session.AddBlendSpaceEntries( { SLOW_REFERENCE } );
 	EXPECT_EQ( Positions(), ( std::vector<float>{ 0.f, WIDE_POSITION, WIDE_POSITION * 2.f } ) );
 	EXPECT_EQ( Settings().maxX, 2.f );
 
@@ -125,7 +125,7 @@ TEST_F( Blend1DFixture, AddedAnimationsAreSpacedAfterTheExistingOnes )
 	ASSERT_TRUE( session.Undo() );
 	EXPECT_EQ( Positions(), ( std::vector<float>{ 0.f, 1.f } ) );
 	// Undo keeps the Blend1D view open
-	EXPECT_EQ( session.GetBlend1D(), blend );
+	EXPECT_EQ( session.GetBlendSpace(), blend );
 	ASSERT_TRUE( session.Undo() );
 	EXPECT_TRUE( Settings().entries.empty() );
 }
@@ -133,33 +133,33 @@ TEST_F( Blend1DFixture, AddedAnimationsAreSpacedAfterTheExistingOnes )
 TEST_F( Blend1DFixture, DraggingIsASingleUndoStep )
 {
 	ASSERT_TRUE( session.EnterSubgraph( blend ) );
-	session.AddBlend1DEntries( { MOVE_REFERENCE, LIFT_REFERENCE } );
+	session.AddBlendSpaceEntries( { MOVE_REFERENCE, LIFT_REFERENCE } );
 	session.BeginEdit();
-	ASSERT_TRUE( session.SetBlend1DEntryPosition( 1, WIDE_POSITION ) );
-	ASSERT_TRUE( session.SetBlend1DEntryPosition( 1, DRAGGED_POSITION ) );
+	ASSERT_TRUE( session.SetBlendSpaceEntryPosition( 1, WIDE_POSITION ) );
+	ASSERT_TRUE( session.SetBlendSpaceEntryPosition( 1, DRAGGED_POSITION ) );
 	session.EndEdit();
 	EXPECT_EQ( Positions(), ( std::vector<float>{ 0.f, DRAGGED_POSITION } ) );
 	ASSERT_TRUE( session.Undo() );
 	EXPECT_EQ( Positions(), ( std::vector<float>{ 0.f, 1.f } ) );
-	EXPECT_FALSE( session.SetBlend1DEntryPosition( 2, 0.f ) );
+	EXPECT_FALSE( session.SetBlendSpaceEntryPosition( 2, 0.f ) );
 }
 
 TEST_F( Blend1DFixture, DeletingRemovesTheSelectedAnimation )
 {
 	ASSERT_TRUE( session.EnterSubgraph( blend ) );
-	session.AddBlend1DEntries( { MOVE_REFERENCE, LIFT_REFERENCE, SLOW_REFERENCE } );
-	session.SelectBlend1DEntry( 2 );
-	ASSERT_TRUE( session.RemoveBlend1DEntry( 0 ) );
+	session.AddBlendSpaceEntries( { MOVE_REFERENCE, LIFT_REFERENCE, SLOW_REFERENCE } );
+	session.SelectBlendSpaceEntry( 2 );
+	ASSERT_TRUE( session.RemoveBlendSpaceEntry( 0 ) );
 	// The selection follows the animation that shifted down
-	EXPECT_EQ( session.GetSelectedBlend1DEntry(), 1u );
+	EXPECT_EQ( session.GetSelectedBlendSpaceEntry(), 1u );
 	session.DeleteSelection();
 	ASSERT_EQ( Settings().entries.size(), 1u );
 	EXPECT_EQ( Settings().entries[0].assetPath, LIFT_REFERENCE );
-	EXPECT_FALSE( session.GetSelectedBlend1DEntry().has_value() );
+	EXPECT_FALSE( session.GetSelectedBlendSpaceEntry().has_value() );
 	// The node itself stays
 	EXPECT_TRUE( Root().IsValid( blend ) );
-	session.SelectBlend1DEntry( 1 );
-	EXPECT_FALSE( session.GetSelectedBlend1DEntry().has_value() );
+	session.SelectBlendSpaceEntry( 1 );
+	EXPECT_FALSE( session.GetSelectedBlendSpaceEntry().has_value() );
 }
 
 TEST_F( Blend1DFixture, SettingsSurviveSaving )

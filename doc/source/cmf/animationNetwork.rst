@@ -103,12 +103,12 @@ The conditions are:
 * **Animation finished**: true when the animation of the current state reaches its end. Only states whose Output node
   is connected directly to an AnimationSample node (possibly through subgraphs) with an unconnected ``loop`` input of
   0 and an unconnected ``time`` input finish; other nodes may drive its ``speed``. States connected directly to a
-  Blend1D node with an unconnected ``loop`` input of 0 finish too, see `1D Blends`_. All other states, for example
+  Blend1D or Blend2D node with an unconnected ``loop`` input of 0 finish too, see `1D Blends`_. All other states, for example
   looping or blended animations, never finish.
 * **Timeout**: true when the machine has spent the timeout in the current state.
 
-Entering a state restarts the playheads of all AnimationSample and Blend1D nodes in its graph, including nested
-subgraphs and state machines, so that the state plays its animations from the start.
+Entering a state restarts the playheads of all AnimationSample, Blend1D and Blend2D nodes in its graph, including
+nested subgraphs and state machines, so that the state plays its animations from the start.
 
 A transition with a duration blends from the previous pose to the new state over that time: the new state fades in
 on top of the pose so far. If another transition is taken while a state is still fading in, the new state fades in
@@ -239,11 +239,41 @@ The node has these settings:
 editor. ``GetErrors`` reports positions that are not unique and an x range whose minimum is not below its maximum;
 ``GetWarnings`` reports nodes without animations and, with speed extrapolation, animations outside the x range.
 
+2D Blends
+^^^^^^^^^
+
+A Blend2D node blends animations placed in a plane by two values, its ``x`` and ``y`` inputs, for example locomotion
+animations by forward and sideways speed, or by speed and turn rate. It works like a Blend1D node with a second axis:
+the inputs are named by the node, ``loop`` and ``speed`` apply to all animations, and it has the same
+**synchronized**, **extrapolate speed** and **smoothing** settings.
+
+The node scales the positions of its animations by its ranges (**min x**, **max x**, **min y** and **max y**), so that
+both ranges become [0, 1], and splits them into triangles (a Delaunay triangulation). Scaling makes the blend
+independent of the units of the axes: a speed in meters per second and an angle in degrees weigh the same, and the
+triangles look the same as in an editor that stretches both ranges to fill the view. Because the ranges change the
+triangles, they change the weights.
+
+* Inside a triangle, its three corners blend by the barycentric coordinates of the input, so at most three animations
+  play at a time and each one has full weight at its position.
+* Outside all triangles, the closest point of the triangles is used, so the animations at the boundary keep their
+  weight, like the animations at the ends of a Blend1D node.
+* When all animations lie on a line, or there are only two, the input is projected on the line and blended like a
+  Blend1D node; ``GetWarnings`` reports it. A single animation always has full weight.
+
+With **extrapolate speed**, each axis scales the playback speed like the ``x`` of a Blend1D node, and the two factors
+are multiplied. Smoothing moves the point towards the input along a straight line in the scaled plane, so the
+**smoothing speed** is in ranges per second: 1 crosses a range in one second, and **EaseInOut** reaches about that
+speed on a move across the diagonal.
+
+``cmf::GetBlend2DWeights`` returns the weights of the animations at a point, and ``cmf::GetBlend2DTriangles`` the
+triangles, for example to draw them in an editor. ``GetErrors`` reports positions that are not unique and ranges
+whose minimum is not below their maximum.
+
 Assets
 ^^^^^^
 
-The network references a CMF file with the skeleton it animates, and AnimationSample and Blend1D nodes reference CMF
-files with animations. NetworkReference nodes reference CAN files. Files are referenced by asset path. Paths are resolved by an
+The network references a CMF file with the skeleton it animates, and AnimationSample, Blend1D and Blend2D nodes
+reference CMF files with animations. NetworkReference nodes reference CAN files. Files are referenced by asset path. Paths are resolved by an
 asset loader that the application provides (see `The Asset Loader`_), unless a file with the same path is embedded in
 the network (see `Embedding Assets`_).
 
@@ -325,6 +355,10 @@ Node Reference
       - x (named by the node), loop (Boolean, default 1), speed (default 1) (Float)
       - Pose
       - Animations with their positions, input name, x range, synchronized, extrapolate speed, smoothing
+    * - Blend2D
+      - x, y (named by the node), loop (Boolean, default 1), speed (default 1) (Float)
+      - Pose
+      - Animations with their positions, input names, x and y ranges, synchronized, extrapolate speed, smoothing
 
 The nodes behave as follows:
 
@@ -347,6 +381,8 @@ The nodes behave as follows:
   not set, failed to load or has errors plays the rest pose.
 * **Blend1D** blends the two animations around the value of its x input, see `1D Blends`_. A node without animations
   plays the rest pose.
+* **Blend2D** blends the corners of the triangle around the point of its x and y inputs, see `2D Blends`_. A node
+  without animations plays the rest pose.
 
 Building Networks
 -----------------
@@ -507,6 +543,33 @@ through the asset loader, like the files of AnimationSample nodes. ``Save`` stor
 
 ``SetBlend1D`` accepts settings that can't be evaluated yet, such as two animations at the same position while the
 user drags one of them, so that editors can pass through them; ``GetErrors`` reports them.
+
+``SetBlend2D`` sets the settings of a Blend2D node the same way (see `2D Blends`_). Its animations keep the order they
+are given in:
+
+.. code-block:: cpp
+
+    const auto strafe = graph.AddNode( cmf::AnimationNodeType::Blend2D );
+    cmf::AnimationBlend2DSettings settings;
+    settings.entries = {
+        { "characters/soldier_anims.cmf", "idle", 0.f, 0.f },
+        { "characters/soldier_anims.cmf", "forward", 0.f, 3.f },
+        { "characters/soldier_anims.cmf", "backward", 0.f, -3.f },
+        { "characters/soldier_anims.cmf", "left", -3.f, 0.f },
+        { "characters/soldier_anims.cmf", "right", 3.f, 0.f },
+    };
+    settings.inputNameX = "sideways";
+    settings.inputNameY = "forward";
+    settings.minX = -3.f;
+    settings.maxX = 3.f;
+    settings.minY = -3.f;
+    settings.maxY = 3.f;
+    settings.synchronized = true;
+    settings.smoothing = cmf::AnimationBlend1DSmoothing::EaseInOut;
+    settings.smoothingSpeed = 2.f; // ranges per second
+    graph.SetBlend2D( strafe, settings );
+    graph.Connect( { sidewaysNode, 0 }, { strafe, 0 } );
+    graph.Connect( { forwardNode, 0 }, { strafe, 1 } );
 
 Referencing Networks
 ^^^^^^^^^^^^^^^^^^^^
@@ -739,7 +802,8 @@ reproducible results.
 file (the indices of ``GetSaveLayout``), for example to show it in an editor. ``IsSyncLeader`` tells, the same way,
 whether an AnimationSample node leads its sync group in the last update. ``GetBlend1DInput`` returns the x value a
 Blend1D node used in the last update, after smoothing, and the input value it moves towards; pass the first to
-``cmf::GetBlend1DWeights`` to get the weights of its animations.
+``cmf::GetBlend1DWeights`` to get the weights of its animations. ``GetBlend2DInput`` does the same for the x and y
+values of a Blend2D node, for ``cmf::GetBlend2DWeights``.
 
 The Asset Loader
 ----------------

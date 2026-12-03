@@ -463,6 +463,16 @@ bool PreviewController::GetBlend1DInput( const cmf::AnimationNetworkBuilder& bui
 	return m_instance->GetBlend1DInput( location.graph, location.node, value, target );
 }
 
+bool PreviewController::GetBlend2DInput( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkInstance::Blend2DInput& input ) const
+{
+	// Locations of a network that changed since the preview was built may refer to other nodes
+	if( !m_instance || builder.GetGeneration() != m_builtGeneration )
+	{
+		return false;
+	}
+	return m_instance->GetBlend2DInput( location.graph, location.node, input );
+}
+
 const std::vector<std::string>& PreviewController::GetModelErrors() const
 {
 	return m_modelErrors;

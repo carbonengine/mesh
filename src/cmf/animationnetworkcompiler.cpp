@@ -132,9 +132,10 @@ private:
 	std::vector<CcpParser::Program> m_programs;
 	std::vector<FloatOp> m_floatOps;
 	std::vector<StateMachineInfo> m_stateMachines;
-	std::vector<Blend1DInfo> m_blend1Ds;
-	std::vector<Blend1DEntryInfo> m_blend1DEntries;
-	std::vector<float> m_blend1DPositions;
+	std::vector<BlendSpaceInfo> m_blendSpaces;
+	std::vector<BlendSpaceEntryInfo> m_blendSpaceEntries;
+	std::vector<float> m_blendSpacePositions;
+	std::vector<Blend2DLayout> m_blend2DLayouts;
 	std::vector<StateInfo> m_states;
 	std::vector<TransitionInfo> m_transitions;
 	/** Expression text of each Expression transition in m_transitions, with the index of its state machine. */
@@ -410,6 +411,8 @@ private:
 			return &Compiler::AddStateMachineOp;
 		case can::NodeType::Blend1D:
 			return &Compiler::AddBlend1DOp;
+		case can::NodeType::Blend2D:
+			return &Compiler::AddBlend2DOp;
 		case can::NodeType::Output:
 		case can::NodeType::SubgraphInput:
 		case can::NodeType::Subgraph:
@@ -541,7 +544,7 @@ private:
 		return opIndex;
 	}
 
-	// Adds a Sample operation for each animation of the node, followed by the Blend1D operation blending them
+	// Adds a Blend1D node: its animations are sorted by position
 	uint32_t AddBlend1DOp( const NodeRef& ref )
 	{
 		const auto& data = GetNodeData<can::Blend1DNode>( GetGraph( ref ), GetNode( ref ) );
@@ -549,10 +552,8 @@ private:
 		{
 			return AddRestPoseOp( ref );
 		}
-		Blend1DInfo info;
-		// Blend1D nodes of referenced networks can't be identified by the graph and node index of the root network
-		info.graph = ref.scope == 0 ? ref.graph : can::NO_INDEX;
-		info.node = ref.scope == 0 ? ref.node : can::NO_INDEX;
+		BlendSpaceInfo info;
+		info.dimensions = 1;
 		info.xSlot = GetFloatSlot( ref, BLEND_1D_X_INPUT );
 		info.loopSlot = GetFloatSlot( ref, BLEND_1D_LOOP_INPUT );
 		info.speedSlot = GetFloatSlot( ref, BLEND_1D_SPEED_INPUT );
@@ -562,23 +563,72 @@ private:
 		info.smoothingSpeed = data.smoothingSpeed;
 		info.synchronized = ( data.flags & can::BLEND_1D_SYNCHRONIZED ) != 0;
 		info.extrapolateSpeed = ( data.flags & can::BLEND_1D_EXTRAPOLATE_SPEED ) != 0;
-		const auto index = static_cast<uint32_t>( m_blend1Ds.size() );
 
 		// Files written by the builder are sorted already; positions are unique in networks without errors
 		std::vector<uint32_t> order( data.entries.size() );
 		std::iota( order.begin(), order.end(), 0u );
 		std::stable_sort( order.begin(), order.end(), [&data]( uint32_t a, uint32_t b ) { return data.entries[a].x < data.entries[b].x; } );
-		info.firstEntry = static_cast<uint32_t>( m_blend1DEntries.size() );
-		info.entryCount = static_cast<uint32_t>( order.size() );
-		std::vector<uint32_t> inputs;
+		std::vector<const Animation*> animations;
 		for( const auto e : order )
 		{
-			const auto& entry = data.entries[e];
-			Blend1DEntryInfo entryInfo;
-			const auto* animation = NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry );
+			animations.push_back( NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, data.entries[e] ) );
+			m_blendSpacePositions.push_back( data.entries[e].x );
+		}
+		return AddBlendSpaceOp( ref, info, animations );
+	}
+
+	// Adds a Blend2D node: its animations keep their order, and their scaled positions are triangulated
+	uint32_t AddBlend2DOp( const NodeRef& ref )
+	{
+		const auto& data = GetNodeData<can::Blend2DNode>( GetGraph( ref ), GetNode( ref ) );
+		if( data.entries.empty() )
+		{
+			return AddRestPoseOp( ref );
+		}
+		BlendSpaceInfo info;
+		info.dimensions = 2;
+		info.xSlot = GetFloatSlot( ref, BLEND_2D_X_INPUT );
+		info.ySlot = GetFloatSlot( ref, BLEND_2D_Y_INPUT );
+		info.loopSlot = GetFloatSlot( ref, BLEND_2D_LOOP_INPUT );
+		info.speedSlot = GetFloatSlot( ref, BLEND_2D_SPEED_INPUT );
+		info.minX = data.minX;
+		info.maxX = data.maxX;
+		info.minY = data.minY;
+		info.maxY = data.maxY;
+		info.smoothing = data.smoothing;
+		info.smoothingSpeed = data.smoothingSpeed;
+		info.synchronized = ( data.flags & can::BLEND_2D_SYNCHRONIZED ) != 0;
+		info.extrapolateSpeed = ( data.flags & can::BLEND_2D_EXTRAPOLATE_SPEED ) != 0;
+
+		std::vector<const Animation*> animations;
+		std::vector<Blend2DPoint> points;
+		for( const auto& entry : data.entries )
+		{
+			animations.push_back( NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry ) );
+			points.push_back( ScaleBlend2DPoint( entry.x, entry.y, data.minX, data.maxX, data.minY, data.maxY ) );
+			m_blendSpacePositions.push_back( 0.f );
+		}
+		info.layout = static_cast<uint32_t>( m_blend2DLayouts.size() );
+		m_blend2DLayouts.push_back( BuildBlend2DLayout( std::move( points ) ) );
+		return AddBlendSpaceOp( ref, info, animations );
+	}
+
+	// Adds a Sample operation for each animation of a blend space, followed by the BlendSpace operation blending them.
+	// Missing animations play the rest pose.
+	uint32_t AddBlendSpaceOp( const NodeRef& ref, BlendSpaceInfo info, const std::vector<const Animation*>& animations )
+	{
+		// Nodes of referenced networks can't be identified by the graph and node index of the root network
+		info.graph = ref.scope == 0 ? ref.graph : can::NO_INDEX;
+		info.node = ref.scope == 0 ? ref.node : can::NO_INDEX;
+		const auto index = static_cast<uint32_t>( m_blendSpaces.size() );
+		info.firstEntry = static_cast<uint32_t>( m_blendSpaceEntries.size() );
+		info.entryCount = static_cast<uint32_t>( animations.size() );
+		std::vector<uint32_t> inputs;
+		for( const auto* animation : animations )
+		{
+			BlendSpaceEntryInfo entryInfo;
 			if( animation == nullptr )
 			{
-				// Animations that are not set, failed to load or are missing play the rest pose
 				inputs.push_back( AddRestPoseOp( ref ) );
 			}
 			else
@@ -588,7 +638,7 @@ private:
 				sample.speedSlot = info.speedSlot;
 				// The time slot is never read, because the sample uses its playhead
 				sample.timeSlot = info.speedSlot;
-				sample.blend1D = index;
+				sample.blendSpace = index;
 				entryInfo.sample = AddSample( *animation, sample );
 				entryInfo.duration = animation->duration;
 				PoseOp op;
@@ -597,13 +647,12 @@ private:
 				inputs.push_back( PushPoseOp( op ) );
 				m_samples[op.data].poseOp = inputs.back();
 			}
-			m_blend1DEntries.push_back( entryInfo );
-			m_blend1DPositions.push_back( entry.x );
+			m_blendSpaceEntries.push_back( entryInfo );
 		}
-		m_blend1Ds.push_back( info );
+		m_blendSpaces.push_back( info );
 
 		PoseOp op;
-		op.type = PoseOpType::Blend1D;
+		op.type = PoseOpType::BlendSpace;
 		op.data = index;
 		op.firstInput = static_cast<uint32_t>( m_switchInputs.size() );
 		op.inputCount = static_cast<uint32_t>( inputs.size() );
@@ -776,7 +825,7 @@ private:
 		const auto& stateGraph = m_scopes[scope].data->graphs[graphIndex];
 		StateInfo state;
 		state.firstSample = static_cast<uint32_t>( m_samples.size() );
-		state.firstBlend1D = static_cast<uint32_t>( m_blend1Ds.size() );
+		state.firstBlendSpace = static_cast<uint32_t>( m_blendSpaces.size() );
 		const auto output = ResolveInput( { scope, graphIndex, stateGraph.interfaceOutputs[0] }, 0 );
 		if( Result( output.node ) == can::NO_INDEX )
 		{
@@ -784,10 +833,10 @@ private:
 		}
 		state.poseOp = Result( output.node );
 		state.sampleCount = static_cast<uint32_t>( m_samples.size() ) - state.firstSample;
-		state.blend1DCount = static_cast<uint32_t>( m_blend1Ds.size() ) - state.firstBlend1D;
+		state.blendSpaceCount = static_cast<uint32_t>( m_blendSpaces.size() ) - state.firstBlendSpace;
 
 		// The state finishes with its animation if its output comes directly from a non-looping sample that uses its
-		// playhead, or from a non-looping Blend1D node
+		// playhead, or from a non-looping Blend1D or Blend2D node
 		const auto& op = m_poseOps[state.poseOp];
 		const auto outputType = GetNode( output.node ).type;
 		if( outputType == can::NodeType::AnimationSample && op.type == PoseOpType::Sample )
@@ -798,12 +847,12 @@ private:
 				state.finishSample = op.data;
 			}
 		}
-		else if( outputType == can::NodeType::Blend1D && op.type == PoseOpType::Blend1D )
+		else if( ( outputType == can::NodeType::Blend1D || outputType == can::NodeType::Blend2D ) && op.type == PoseOpType::BlendSpace )
 		{
-			const auto loop = ResolveInput( output.node, BLEND_1D_LOOP_INPUT );
+			const auto loop = ResolveInput( output.node, outputType == can::NodeType::Blend1D ? BLEND_1D_LOOP_INPUT : BLEND_2D_LOOP_INPUT );
 			if( loop.kind == Source::Kind::Constant && loop.constant == 0.f )
 			{
-				state.finishBlend1D = op.data;
+				state.finishBlendSpace = op.data;
 			}
 		}
 		return state;
@@ -1004,9 +1053,9 @@ private:
 		const auto stateMachines = layout.Add<StateMachineInfo>( m_stateMachines.size() );
 		const auto states = layout.Add<StateInfo>( m_states.size() );
 		const auto transitions = layout.Add<TransitionInfo>( m_transitions.size() );
-		const auto blend1Ds = layout.Add<Blend1DInfo>( m_blend1Ds.size() );
-		const auto blend1DEntries = layout.Add<Blend1DEntryInfo>( m_blend1DEntries.size() );
-		const auto blend1DPositions = layout.Add<float>( m_blend1DPositions.size() );
+		const auto blendSpaces = layout.Add<BlendSpaceInfo>( m_blendSpaces.size() );
+		const auto blendSpaceEntries = layout.Add<BlendSpaceEntryInfo>( m_blendSpaceEntries.size() );
+		const auto blendSpacePositions = layout.Add<float>( m_blendSpacePositions.size() );
 		compiled.block.reset( new std::byte[layout.GetSize()] ); // NOLINT(cppcoreguidelines-owning-memory): raw memory block owned by the unique_ptr
 
 		compiled.constants = Copy( compiled, constants, m_constants );
@@ -1031,10 +1080,11 @@ private:
 		compiled.stateMachineCount = static_cast<uint32_t>( m_stateMachines.size() );
 		compiled.states = Copy( compiled, states, m_states );
 		compiled.transitions = Copy( compiled, transitions, m_transitions );
-		compiled.blend1Ds = Copy( compiled, blend1Ds, m_blend1Ds );
-		compiled.blend1DCount = static_cast<uint32_t>( m_blend1Ds.size() );
-		compiled.blend1DEntries = Copy( compiled, blend1DEntries, m_blend1DEntries );
-		compiled.blend1DPositions = Copy( compiled, blend1DPositions, m_blend1DPositions );
+		compiled.blendSpaces = Copy( compiled, blendSpaces, m_blendSpaces );
+		compiled.blendSpaceCount = static_cast<uint32_t>( m_blendSpaces.size() );
+		compiled.blendSpaceEntries = Copy( compiled, blendSpaceEntries, m_blendSpaceEntries );
+		compiled.blendSpacePositions = Copy( compiled, blendSpacePositions, m_blendSpacePositions );
+		compiled.blend2DLayouts = std::move( m_blend2DLayouts );
 		compiled.instanceLayout = ComputeInstanceLayout( compiled );
 		return result;
 	}
@@ -1074,9 +1124,10 @@ private:
 			resolve( sample.loopSlot );
 			resolve( sample.speedSlot );
 		}
-		for( auto& blend : m_blend1Ds )
+		for( auto& blend : m_blendSpaces )
 		{
 			resolve( blend.xSlot );
+			resolve( blend.ySlot );
 			resolve( blend.loopSlot );
 			resolve( blend.speedSlot );
 		}
@@ -1168,7 +1219,7 @@ InstanceLayout ComputeInstanceLayout( const CompiledNetwork& compiled )
 	result.randomStates = layout.Add<RandomSwitchState>( compiled.randomSwitchCount );
 	result.stateMachineStates = layout.Add<StateMachineState>( compiled.stateMachineCount );
 	result.stateMachineLayers = layout.Add<StateMachineLayer>( static_cast<size_t>( compiled.stateMachineCount ) * MAX_STATE_MACHINE_LAYERS );
-	result.blend1DStates = layout.Add<Blend1DState>( compiled.blend1DCount );
+	result.blendSpaceStates = layout.Add<BlendSpaceState>( compiled.blendSpaceCount );
 	result.opOutputs = layout.Add<const Transform*>( compiled.poseOpCount );
 	result.opFlags = layout.Add<uint8_t>( compiled.poseOpCount );
 	result.opSelections = layout.Add<uint32_t>( compiled.poseOpCount );

@@ -13,6 +13,8 @@ set(CANEDIT_SOURCES
     application.h
     blend1DCanvas.cpp
     blend1DCanvas.h
+    blend2DCanvas.cpp
+    blend2DCanvas.h
     fileDialogs.cpp
     fileDialogs.h
     graphCanvas.cpp
@@ -22,6 +24,8 @@ set(CANEDIT_SOURCES
     nodeInfo.h
     panels.cpp
     panels.h
+    plotUtils.cpp
+    plotUtils.h
     preview.cpp
     preview.h
     stateMachineCanvas.cpp

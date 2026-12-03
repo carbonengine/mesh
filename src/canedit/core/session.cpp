@@ -3,12 +3,141 @@
 #include "session.h"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <numeric>
 #include <tuple>
 
 namespace canedit
 {
+namespace
+{
+
+/** Spiral that animations added to a Blend2D node with animations are placed along: the distance between turns and
+* the angle between steps (the golden angle), in scaled units. */
+constexpr float SPIRAL_STEP = 0.1f;
+constexpr float GOLDEN_ANGLE = 2.39996323f;
+/** Smallest scaled distance between an added animation of a Blend2D node and the existing ones. */
+constexpr float MIN_SPACING = 0.05f;
+constexpr int MAX_SPIRAL_STEPS = 1000;
+constexpr float HALF_PI = 1.57079633f;
+constexpr float TWO_PI = 6.28318531f;
+/** Positions on the circle are rounded to this precision, so that sines and cosines of right angles are exact. */
+constexpr float CIRCLE_PRECISION = 1e5f;
+constexpr float HALF = 0.5f;
+
+float GetY( const cmf::AnimationBlend1DEntry& /*entry*/ )
+{
+	return 0.f;
+}
+
+float GetY( const cmf::AnimationBlend2DEntry& entry )
+{
+	return entry.y;
+}
+
+void SetY( cmf::AnimationBlend1DEntry& /*entry*/, float /*y*/ )
+{
+}
+
+void SetY( cmf::AnimationBlend2DEntry& entry, float y )
+{
+	entry.y = y;
+}
+
+// Calls modify with a copy of the settings of a Blend1D or Blend2D node, and sets them if it returns true
+template <typename Modify>
+bool ModifyBlendSpace( cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const Modify& modify )
+{
+	if( const auto* settings = graph.GetSettings<cmf::AnimationBlend1DSettings>( node ) )
+	{
+		auto copy = *settings;
+		return modify( copy ) && static_cast<bool>( graph.SetBlend1D( node, std::move( copy ) ) );
+	}
+	if( const auto* settings = graph.GetSettings<cmf::AnimationBlend2DSettings>( node ) )
+	{
+		auto copy = *settings;
+		return modify( copy ) && static_cast<bool>( graph.SetBlend2D( node, std::move( copy ) ) );
+	}
+	return false;
+}
+
+void AddEntries( cmf::AnimationBlend1DSettings& settings, const std::vector<std::string>& assetPaths )
+{
+	const bool wasEmpty = settings.entries.empty();
+	for( const auto& path : assetPaths )
+	{
+		float x = settings.minX;
+		if( !settings.entries.empty() )
+		{
+			const auto [lowest, highest] = std::minmax_element( settings.entries.begin(), settings.entries.end(), []( const cmf::AnimationBlend1DEntry& a, const cmf::AnimationBlend1DEntry& b ) { return a.x < b.x; } );
+			const auto count = static_cast<float>( settings.entries.size() );
+			const float spacing = count > 1.f ? ( highest->x - lowest->x ) / ( count - 1.f ) : 1.f;
+			x = highest->x + ( spacing > 0.f ? spacing : 1.f );
+		}
+		settings.entries.push_back( { path, {}, x } );
+	}
+	if( wasEmpty )
+	{
+		settings.minX = settings.entries.front().x - 1.f;
+		settings.maxX = settings.entries.back().x + 1.f;
+	}
+}
+
+// Returns the first point of a spiral around the center of the ranges that is not close to an animation
+std::pair<float, float> FindFreePosition( const cmf::AnimationBlend2DSettings& settings )
+{
+	const float width = settings.maxX > settings.minX ? settings.maxX - settings.minX : 1.f;
+	const float height = settings.maxY > settings.minY ? settings.maxY - settings.minY : 1.f;
+	const float centerX = ( settings.minX + settings.maxX ) * HALF;
+	const float centerY = ( settings.minY + settings.maxY ) * HALF;
+	std::pair<float, float> position = { centerX, centerY };
+	for( int step = 0; step < MAX_SPIRAL_STEPS; ++step )
+	{
+		const float radius = SPIRAL_STEP * std::sqrt( static_cast<float>( step ) );
+		const float angle = GOLDEN_ANGLE * static_cast<float>( step );
+		position = { centerX + radius * std::cos( angle ) * width, centerY + radius * std::sin( angle ) * height };
+		const bool free = std::none_of( settings.entries.begin(), settings.entries.end(), [&position, width, height]( const cmf::AnimationBlend2DEntry& entry ) {
+			return std::hypot( ( entry.x - position.first ) / width, ( entry.y - position.second ) / height ) < MIN_SPACING;
+		} );
+		if( free )
+		{
+			break;
+		}
+	}
+	return position;
+}
+
+void AddEntries( cmf::AnimationBlend2DSettings& settings, const std::vector<std::string>& assetPaths )
+{
+	if( !settings.entries.empty() )
+	{
+		for( const auto& path : assetPaths )
+		{
+			const auto [x, y] = FindFreePosition( settings );
+			settings.entries.push_back( { path, {}, x, y } );
+		}
+		return;
+	}
+	settings.minX = -1.f;
+	settings.maxX = 1.f;
+	settings.minY = -1.f;
+	settings.maxY = 1.f;
+	const auto round = []( float value ) { return std::round( value * CIRCLE_PRECISION ) / CIRCLE_PRECISION; };
+	const auto onCircle = static_cast<float>( assetPaths.size() - 1 );
+	for( size_t i = 0; i < assetPaths.size(); ++i )
+	{
+		if( i == 0 )
+		{
+			settings.entries.push_back( { assetPaths[i], {}, 0.f, 0.f } );
+			continue;
+		}
+		const float angle = HALF_PI - TWO_PI * static_cast<float>( i - 1 ) / onCircle;
+		settings.entries.push_back( { assetPaths[i], {}, round( std::cos( angle ) ), round( std::sin( angle ) ) } );
+	}
+}
+
+}
 
 EditorSession::EditorSession( Document& document ) :
 	m_document( &document )
@@ -73,9 +202,9 @@ cmf::AnimationNodeId EditorSession::GetStateMachine() const
 	return m_document->FindStateMachine( m_graphPath );
 }
 
-cmf::AnimationNodeId EditorSession::GetBlend1D() const
+cmf::AnimationNodeId EditorSession::GetBlendSpace() const
 {
-	return m_document->FindBlend1D( m_graphPath );
+	return m_document->FindBlendSpace( m_graphPath );
 }
 
 void EditorSession::OpenGraph( GraphPath path )
@@ -93,12 +222,12 @@ void EditorSession::OpenGraph( GraphPath path )
 
 bool EditorSession::CanEnter( cmf::AnimationNodeId node ) const
 {
-	if( GetStateMachine().IsSet() || GetBlend1D().IsSet() )
+	if( GetStateMachine().IsSet() || GetBlendSpace().IsSet() )
 	{
 		return false;
 	}
 	const auto& graph = GetGraph();
-	return graph.GetSubgraph( node ) != nullptr || graph.GetSettings<cmf::AnimationStateMachineSettings>( node ) != nullptr || graph.GetSettings<cmf::AnimationBlend1DSettings>( node ) != nullptr;
+	return graph.GetSubgraph( node ) != nullptr || graph.GetSettings<cmf::AnimationStateMachineSettings>( node ) != nullptr || IsBlendSpace( graph, node );
 }
 
 bool EditorSession::EnterSubgraph( cmf::AnimationNodeId node )
@@ -192,7 +321,7 @@ void EditorSession::SelectAll()
 		SetSelectedStates( std::move( states ) );
 		return;
 	}
-	if( GetBlend1D().IsSet() )
+	if( GetBlendSpace().IsSet() )
 	{
 		return;
 	}
@@ -272,19 +401,19 @@ void EditorSession::SelectTransition( uint32_t transition )
 	m_selectedTransition = transition;
 }
 
-const std::optional<uint32_t>& EditorSession::GetSelectedBlend1DEntry() const
+const std::optional<uint32_t>& EditorSession::GetSelectedBlendSpaceEntry() const
 {
-	return m_selectedBlend1DEntry;
+	return m_selectedBlendSpaceEntry;
 }
 
-void EditorSession::SelectBlend1DEntry( std::optional<uint32_t> entry )
+void EditorSession::SelectBlendSpaceEntry( std::optional<uint32_t> entry )
 {
-	const auto blend = GetBlend1D();
-	if( entry && ( !blend.IsSet() || *entry >= GetGraph().GetSettings<cmf::AnimationBlend1DSettings>( blend )->entries.size() ) )
+	const auto blend = GetBlendSpace();
+	if( entry && ( !blend.IsSet() || *entry >= GetBlendSpaceEntryCount() ) )
 	{
 		entry.reset();
 	}
-	m_selectedBlend1DEntry = entry;
+	m_selectedBlendSpaceEntry = entry;
 }
 
 void EditorSession::ClearAllSelections()
@@ -293,7 +422,7 @@ void EditorSession::ClearAllSelections()
 	m_selectedEdge.reset();
 	m_selectedStates.clear();
 	m_selectedTransition.reset();
-	m_selectedBlend1DEntry.reset();
+	m_selectedBlendSpaceEntry.reset();
 }
 
 Snapshot EditorSession::Capture()
@@ -450,7 +579,7 @@ bool EditorSession::CanEdit() const
 
 cmf::AnimationNodeId EditorSession::AddNode( cmf::AnimationNodeType type, Vec2 position )
 {
-	if( !CanEdit() || GetBlend1D().IsSet() )
+	if( !CanEdit() || GetBlendSpace().IsSet() )
 	{
 		return {};
 	}
@@ -477,11 +606,11 @@ void EditorSession::DeleteSelection()
 		DeleteStateSelection();
 		return;
 	}
-	if( GetBlend1D().IsSet() )
+	if( GetBlendSpace().IsSet() )
 	{
-		if( m_selectedBlend1DEntry )
+		if( m_selectedBlendSpaceEntry )
 		{
-			RemoveBlend1DEntry( *m_selectedBlend1DEntry );
+			RemoveBlendSpaceEntry( *m_selectedBlendSpaceEntry );
 		}
 		return;
 	}
@@ -549,7 +678,7 @@ bool EditorSession::Disconnect( cmf::AnimationSocketRef to )
 
 std::string EditorSession::CopySelection() const
 {
-	if( m_selection.empty() || GetStateMachine().IsSet() || GetBlend1D().IsSet() )
+	if( m_selection.empty() || GetStateMachine().IsSet() || GetBlendSpace().IsSet() )
 	{
 		return {};
 	}
@@ -580,7 +709,7 @@ PasteResult EditorSession::Paste( std::string_view text, Vec2 origin )
 		result.error = "Nodes can't be pasted into a state machine; open a state to paste them into its graph";
 		return result;
 	}
-	if( GetBlend1D().IsSet() )
+	if( GetBlendSpace().IsSet() )
 	{
 		PasteResult result;
 		result.error = "Nodes can't be pasted into a Blend1D node; leave it to paste them into its graph";
@@ -600,7 +729,7 @@ PasteResult EditorSession::Paste( std::string_view text, Vec2 origin )
 
 void EditorSession::AutoLayout()
 {
-	if( !CanEdit() || GetBlend1D().IsSet() )
+	if( !CanEdit() || GetBlendSpace().IsSet() )
 	{
 		return;
 	}
@@ -715,83 +844,77 @@ bool EditorSession::SetStartState( uint32_t state )
 	return static_cast<bool>( GetGraph().SetStartState( stateMachine, state ) );
 }
 
-void EditorSession::AddBlend1DEntries( const std::vector<std::string>& assetPaths )
+void EditorSession::AddBlendSpaceEntries( const std::vector<std::string>& assetPaths )
 {
-	const auto blend = GetBlend1D();
+	const auto blend = GetBlendSpace();
 	if( !CanEdit() || !blend.IsSet() || assetPaths.empty() )
 	{
 		return;
 	}
 	const ScopedEdit edit( *this );
-	auto& graph = GetGraph();
-	auto settings = *graph.GetSettings<cmf::AnimationBlend1DSettings>( blend );
-	const bool wasEmpty = settings.entries.empty();
-	for( const auto& path : assetPaths )
+	uint32_t count = 0;
+	const bool added = ModifyBlendSpace( GetGraph(), blend, [&assetPaths, &count]( auto& settings ) {
+		AddEntries( settings, assetPaths );
+		count = static_cast<uint32_t>( settings.entries.size() );
+		return true;
+	} );
+	if( added )
 	{
-		float x = settings.minX;
-		if( !settings.entries.empty() )
-		{
-			const auto [lowest, highest] = std::minmax_element( settings.entries.begin(), settings.entries.end(), []( const cmf::AnimationBlend1DEntry& a, const cmf::AnimationBlend1DEntry& b ) { return a.x < b.x; } );
-			const auto count = static_cast<float>( settings.entries.size() );
-			const float spacing = count > 1.f ? ( highest->x - lowest->x ) / ( count - 1.f ) : 1.f;
-			x = highest->x + ( spacing > 0.f ? spacing : 1.f );
-		}
-		settings.entries.push_back( { path, {}, x } );
-	}
-	if( wasEmpty )
-	{
-		settings.minX = settings.entries.front().x - 1.f;
-		settings.maxX = settings.entries.back().x + 1.f;
-	}
-	const auto last = static_cast<uint32_t>( settings.entries.size() - 1 );
-	if( graph.SetBlend1D( blend, std::move( settings ) ) )
-	{
-		SelectBlend1DEntry( last );
+		SelectBlendSpaceEntry( count - 1 );
 	}
 }
 
-bool EditorSession::RemoveBlend1DEntry( uint32_t entry )
+bool EditorSession::RemoveBlendSpaceEntry( uint32_t entry )
 {
-	const auto blend = GetBlend1D();
-	if( !CanEdit() || !blend.IsSet() )
-	{
-		return false;
-	}
-	auto& graph = GetGraph();
-	auto settings = *graph.GetSettings<cmf::AnimationBlend1DSettings>( blend );
-	if( entry >= settings.entries.size() )
+	const auto blend = GetBlendSpace();
+	if( !CanEdit() || !blend.IsSet() || entry >= GetBlendSpaceEntryCount() )
 	{
 		return false;
 	}
 	const ScopedEdit edit( *this );
-	settings.entries.erase( settings.entries.begin() + entry );
-	if( m_selectedBlend1DEntry && *m_selectedBlend1DEntry >= entry )
+	if( m_selectedBlendSpaceEntry && *m_selectedBlendSpaceEntry >= entry )
 	{
 		// The selection follows the animations that shift down; the removed one is deselected
-		m_selectedBlend1DEntry = *m_selectedBlend1DEntry == entry ? std::nullopt : std::optional<uint32_t>( *m_selectedBlend1DEntry - 1 );
+		m_selectedBlendSpaceEntry = *m_selectedBlendSpaceEntry == entry ? std::nullopt : std::optional<uint32_t>( *m_selectedBlendSpaceEntry - 1 );
 	}
-	return static_cast<bool>( graph.SetBlend1D( blend, std::move( settings ) ) );
+	return ModifyBlendSpace( GetGraph(), blend, [entry]( auto& settings ) {
+		settings.entries.erase( settings.entries.begin() + entry );
+		return true;
+	} );
 }
 
-bool EditorSession::SetBlend1DEntryPosition( uint32_t entry, float x )
+bool EditorSession::SetBlendSpaceEntryPosition( uint32_t entry, float x, float y )
 {
-	const auto blend = GetBlend1D();
-	if( !CanEdit() || !blend.IsSet() )
+	const auto blend = GetBlendSpace();
+	if( !CanEdit() || !blend.IsSet() || entry >= GetBlendSpaceEntryCount() )
 	{
 		return false;
 	}
-	auto& graph = GetGraph();
-	auto settings = *graph.GetSettings<cmf::AnimationBlend1DSettings>( blend );
-	if( entry >= settings.entries.size() )
-	{
-		return false;
-	}
-	if( settings.entries[entry].x == x )
-	{
-		return true;
-	}
+	// Positions that don't change are not set, so they don't count as an edit
+	const auto setPosition = [entry, x, y]( auto& settings ) {
+		auto& target = settings.entries[entry];
+		const bool changed = target.x != x || GetY( target ) != y;
+		target.x = x;
+		SetY( target, y );
+		return changed;
+	};
 	const ScopedEdit edit( *this );
-	settings.entries[entry].x = x;
-	return static_cast<bool>( graph.SetBlend1D( blend, std::move( settings ) ) );
+	ModifyBlendSpace( GetGraph(), blend, setPosition );
+	return true;
+}
+
+uint32_t EditorSession::GetBlendSpaceEntryCount() const
+{
+	const auto blend = GetBlendSpace();
+	if( !blend.IsSet() )
+	{
+		return 0;
+	}
+	const auto& graph = GetGraph();
+	if( const auto* settings = graph.GetSettings<cmf::AnimationBlend1DSettings>( blend ) )
+	{
+		return static_cast<uint32_t>( settings->entries.size() );
+	}
+	return static_cast<uint32_t>( graph.GetSettings<cmf::AnimationBlend2DSettings>( blend )->entries.size() );
 }
 }

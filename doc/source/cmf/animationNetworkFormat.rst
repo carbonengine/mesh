@@ -61,8 +61,8 @@ embedded in the file for NetworkReference nodes (see `Embedded Networks`_).
   selects the first skeleton. ``skeletonAsset`` is ``NO_INDEX`` (``0xffffffff``) if the skeleton is embedded.
 * ``skeleton``: the embedded skeleton, a ``cmf::Skeleton``, or empty if the skeleton is external. For an embedded
   skeleton, ``skeletonName`` keeps the name it was referenced by.
-* ``animations``: the embedded animations, ``cmf::Animation`` structures referenced by AnimationSample and Blend1D
-  nodes.
+* ``animations``: the embedded animations, ``cmf::Animation`` structures referenced by AnimationSample, Blend1D and
+  Blend2D nodes.
 * ``parameters``: the control parameters, with name, default value and range.
 * ``graphs``: the graphs of the network. ``graphs[0]`` is the root graph; the others are subgraphs and state graphs,
   each referenced by exactly one Subgraph node or one state of a StateMachine node.
@@ -75,7 +75,7 @@ Embedded Skeletons and Animations
 
 Embedded skeletons and animations use the CMF structures (see :doc:`fileFormat`), stored in the Network section like
 the rest of the network. Only what the network uses is stored: the skeleton of the network and the animations that
-AnimationSample and Blend1D nodes sample, each animation once. Meshes and other skeletons and animations of the embedded CMF
+AnimationSample, Blend1D and Blend2D nodes sample, each animation once. Meshes and other skeletons and animations of the embedded CMF
 files are left out. References to embedded data are resolved when the network is saved, so embedded data is
 referenced by index rather than by name.
 
@@ -164,6 +164,9 @@ A ``Graph`` contains:
     * - Blend1D
       - ``blend1DNodes``
       - x range, flags, smoothing mode and speed, input name, animations with their positions
+    * - Blend2D
+      - ``blend2DNodes``
+      - x and y ranges, flags, smoothing mode and speed, blend mode, input names, animations with their positions
 
 A ``StateMachineNode`` stores:
 
@@ -190,6 +193,12 @@ A ``Blend1DNode`` stores:
 * ``inputName``: the name of the x input socket; empty means ``x``.
 * ``entries``: one ``Blend1DEntry`` per animation, sorted by position: the external asset index or embedded animation
   index and the animation name, like in ``AnimationSampleNode``, and the position ``x``.
+
+A ``Blend2DNode`` stores the same, with a second axis: ``minY`` and ``maxY``, the name of the y input socket in
+``inputNameY`` (``inputNameX`` names the x input), ``BLEND_2D_*`` flags, a ``Blend2DEntry`` with ``x`` and ``y`` per
+animation, in no particular order, and ``mode``, which is ``Triangulation`` (see ``can::Blend2DMode``). The
+triangulation is not stored: networks compute it when they load the file, from the positions scaled by the ranges.
+Its ``smoothingSpeed`` is in ranges per second.
 
 Expressions, including the ones of transitions, are stored as text and compiled when the network is loaded, so files
 don't depend on the bytecode of the expression parser.
@@ -218,15 +227,16 @@ Validation
 * That the file has a root network, that all spans are aligned and lie within the Network section, and that the
   embedded skeleton and animations are valid. Only the root network may embed a skeleton.
 * That all indices are in range: assets, embedded animations, embedded networks, parameters, graphs and node data.
-  Each node data entry belongs to one node. The skeleton, each AnimationSample node, each animation of a Blend1D node
-  and each NetworkReference node are either external or embedded, not both. No asset is used both as a CMF file and as a CAN file.
+  Each node data entry belongs to one node. The skeleton, each AnimationSample node, each animation of a Blend1D or
+  Blend2D node and each NetworkReference node are either external or embedded, not both. No asset is used both as a CMF file and as a CAN file.
 * That the input names of NetworkReference nodes are unique and not empty, and that the references between the
   networks of the file form no cycle.
 * That node and socket types are valid, that every node has one constant per input socket and that Switch nodes
   have pose inputs.
 * That the start state and the transitions of StateMachine nodes reference existing states, that transition
   conditions are valid and that blend durations are not negative.
-* That the sync roles of AnimationSample nodes and the smoothing modes of Blend1D nodes are valid.
+* That the sync roles of AnimationSample nodes, the smoothing modes of Blend1D and Blend2D nodes and the blend modes of
+  Blend2D nodes are valid.
 * That subgraphs and state graphs form a tree below the root graph.
 * That edges connect existing sockets of the same type, that every input has at most one incoming edge and that
   the edges of each graph form no cycle.
@@ -237,9 +247,9 @@ A file the loader can't load is reported as a warning of the node, which plays t
 
 Well-formed files may still describe incomplete networks, for example with unconnected pose inputs. Such networks
 load, but are not ready for evaluation; ``GetErrors`` describes the problems. Problems the network works around,
-such as missing animations, are described by ``GetWarnings``. For example, Blend1D nodes with animations at the same
-position or with an empty x range load, but ``GetErrors`` reports them, and the network compiler sorts the animations
-of files that don't store them sorted.
+such as missing animations, are described by ``GetWarnings``. For example, Blend1D and Blend2D nodes with animations
+at the same position or with an empty range load, but ``GetErrors`` reports them, and the network compiler sorts the
+animations of Blend1D nodes in files that don't store them sorted.
 
 Versioning
 ----------

@@ -237,6 +237,52 @@ struct AnimationBlend1DSettings
 	float smoothingSpeed = 1.f;
 };
 
+/** @brief An animation of a Blend2D node and its position in the plane of the x and y inputs. */
+struct AnimationBlend2DEntry
+{
+	/** Asset path of the CMF file containing the animation, resolved by the network's asset loader or the embedded
+	* assets; empty plays the rest pose. */
+	std::string assetPath;
+	/** Animation name; empty selects the first animation. */
+	std::string animationName;
+	/** Position of the animation. Positions must be unique within a node. */
+	float x = 0.f;
+	float y = 0.f;
+
+	bool operator==( const AnimationBlend2DEntry& other ) const
+	{
+		return assetPath == other.assetPath && animationName == other.animationName && x == other.x && y == other.y;
+	}
+};
+
+/** @brief Settings of Blend2D nodes. See can::v1::Blend2DNode and can::v1::Blend2DMode for how the animations are
+* blended. */
+struct AnimationBlend2DSettings
+{
+	/** Animations, in any order. */
+	std::vector<AnimationBlend2DEntry> entries;
+	/** Names of the x and y input sockets; empty means "x" and "y". */
+	std::string inputNameX = "x";
+	std::string inputNameY = "y";
+	/** Ranges of the axes. The positions are scaled by them before they are triangulated, so they change the weights,
+	* and editors show the plane within them. Each minimum must be less than its maximum. */
+	float minX = 0.f;
+	float maxX = 1.f;
+	float minY = 0.f;
+	float maxY = 1.f;
+	/** Play all animations in the same phase, with a cycle length blended from their durations by their weights. */
+	bool synchronized = false;
+	/** Change the playback speed when x or y is outside its range, see GetBlend1DSpeedScale; the factors of the two
+	* axes are multiplied. */
+	bool extrapolateSpeed = false;
+	/** How changes of the inputs are smoothed. */
+	AnimationBlend1DSmoothing smoothing = AnimationBlend1DSmoothing::None;
+	/** Smoothing speed in ranges per second: the scaled point moves at most this far per second; 0 disables smoothing. */
+	float smoothingSpeed = 1.f;
+	/** How the animations are blended. */
+	AnimationBlend2DMode mode = AnimationBlend2DMode::Triangulation;
+};
+
 /** @brief Kind of condition that activates a state machine transition. */
 using AnimationTransitionCondition = can::TransitionCondition;
 
@@ -276,7 +322,7 @@ struct AnimationStateMachineSettings
 /** @brief Type specific node settings. Node types without settings (RestPose, Blend, AdditiveBlend, Subgraph) hold
 * std::monostate; the graph of a Subgraph node is accessed with AnimationGraphBuilder::GetSubgraph and the state graphs
 * of a StateMachine node with AnimationGraphBuilder::GetStateGraph. */
-using AnimationNodeSettings = std::variant<std::monostate, AnimationInterfaceSettings, AnimationParameterSettings, AnimationSampleSettings, AnimationSwitchSettings, AnimationRandomSwitchSettings, AnimationNamedBoneWeightsSettings, AnimationBoneWeightsSettings, AnimationExpressionSettings, AnimationStateMachineSettings, AnimationNetworkReferenceSettings, AnimationBlend1DSettings>;
+using AnimationNodeSettings = std::variant<std::monostate, AnimationInterfaceSettings, AnimationParameterSettings, AnimationSampleSettings, AnimationSwitchSettings, AnimationRandomSwitchSettings, AnimationNamedBoneWeightsSettings, AnimationBoneWeightsSettings, AnimationExpressionSettings, AnimationStateMachineSettings, AnimationNetworkReferenceSettings, AnimationBlend1DSettings, AnimationBlend2DSettings>;
 
 /** @brief An animation network node. */
 struct AnimationNode
@@ -445,6 +491,13 @@ public:
 	* that editors can pass through them while the user edits; GetErrors reports them.
 	*/
 	CARBON_MESH_EXPORT ValidationResult SetBlend1D( AnimationNodeId node, AnimationBlend1DSettings settings );
+
+	/** @brief Sets all settings of a Blend2D node. Fails if the smoothing or blend mode is not an enumerator.
+	*
+	* Like SetBlend1D, it accepts settings that can't be evaluated, such as empty ranges or animations at the same
+	* position; GetErrors reports them.
+	*/
+	CARBON_MESH_EXPORT ValidationResult SetBlend2D( AnimationNodeId node, AnimationBlend2DSettings settings );
 
 	/** @brief Sets the number of pose inputs of a Switch or RandomSwitch node. Edges to removed inputs are removed. */
 	CARBON_MESH_EXPORT ValidationResult SetPoseInputCount( AnimationNodeId node, uint32_t count );
@@ -802,6 +855,7 @@ private:
 	[[nodiscard]] ValidationResult ParseTransitionExpression( const std::string& expression ) const;
 	void ValidateAnimationAsset( const std::string& assetPath, const std::string& animationName, const std::string& prefix, std::vector<std::string>& warnings ) const;
 	void ValidateBlend1D( const AnimationBlend1DSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
+	void ValidateBlend2D( const AnimationBlend2DSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
 	/** Adds the sync group members of a node: an AnimationSample node with a sync group, or the members in the loaded
 	* network played by a NetworkReference node. */
 	void CollectSyncGroupMembers( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<detail::SyncGroupMember>& members ) const;

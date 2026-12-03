@@ -40,8 +40,20 @@ using AnimationSocketType = can::SocketType;
 /** @brief Role of an AnimationSample node in its sync group. See can::v1::SyncRole. */
 using AnimationSyncRole = can::SyncRole;
 
-/** @brief How a Blend1D node smooths changes of its x input. See can::v1::Blend1DSmoothing. */
+/** @brief How a Blend1D or Blend2D node smooths changes of its inputs. See can::v1::Blend1DSmoothing. */
 using AnimationBlend1DSmoothing = can::Blend1DSmoothing;
+
+/** @brief How a Blend2D node blends its animations. See can::v1::Blend2DMode. */
+using AnimationBlend2DMode = can::Blend2DMode;
+
+/** @brief Ranges of the x and y axes of a Blend2D node. */
+struct AnimationBlend2DRange
+{
+	float minX = 0.f;
+	float maxX = 1.f;
+	float minY = 0.f;
+	float maxY = 1.f;
+};
 
 /** @brief How the sockets of an animation network node type are defined. */
 enum class AnimationSocketLayout : uint8_t
@@ -128,6 +140,23 @@ struct AnimationNodeTypeInfo
 * disables the extrapolation on its side.
 */
 [[nodiscard]] CARBON_MESH_EXPORT float GetBlend1DSpeedScale( float x, float minX, float maxX );
+
+/** @brief Returns the weights a Blend2D node gives its animations at a point, for example to show them in an editor.
+*
+* The positions are scaled by the ranges to [0, 1] on both axes and triangulated (see can::v1::Blend2DMode). Inside a
+* triangle its corners have the barycentric coordinates of the point as weights; outside all triangles the closest
+* point of the triangles is used. Positions on a line are blended along the line.
+* @param positions Positions of the animations, in any order. Positions must be unique.
+* @param x Value of the x input.
+* @param y Value of the y input.
+* @param range Ranges of the node; they must not be empty.
+* @return One weight per position, in the order of positions; the weights add up to 1, unless positions is empty.
+*/
+[[nodiscard]] CARBON_MESH_EXPORT std::vector<float> GetBlend2DWeights( const std::vector<Vector2>& positions, float x, float y, const AnimationBlend2DRange& range );
+
+/** @brief Returns the triangles a Blend2D node blends its animations in, as indices of positions, for example to draw
+* them in an editor. Empty if the positions lie on a line or there are fewer than three. See GetBlend2DWeights. */
+[[nodiscard]] CARBON_MESH_EXPORT std::vector<std::array<uint32_t, 3>> GetBlend2DTriangles( const std::vector<Vector2>& positions, const AnimationBlend2DRange& range );
 
 /** @brief Resolves asset paths referenced by an animation network to loaded data: CMF files with skeletons and
 * animations, and CAN files with the networks referenced by NetworkReference nodes.
@@ -297,6 +326,7 @@ private:
 	void ValidateNode( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
 	void ValidateAnimationReference( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName, const std::string& prefix, std::vector<std::string>& warnings ) const;
 	void ValidateBlend1D( uint32_t networkIndex, const can::Blend1DNode& node, const std::string& prefix, Problems& problems ) const;
+	void ValidateBlend2D( uint32_t networkIndex, const can::Blend2DNode& node, const std::string& prefix, Problems& problems ) const;
 	void ValidateNetworkReference( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
 
 	AnimationAssetLoader* m_loader = nullptr;

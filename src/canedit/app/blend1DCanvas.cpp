@@ -3,6 +3,7 @@
 #include "blend1DCanvas.h"
 
 #include "nodeInfo.h"
+#include "plotUtils.h"
 #include "preview.h"
 
 #include <cmf/animationnetwork.h>
@@ -44,8 +45,6 @@ constexpr float RANGE_PADDING = 0.05f;
 constexpr int MAX_GRID_LINES = 200;
 constexpr float HALF = 0.5f;
 constexpr float TWO = 2.f;
-constexpr float FIVE = 5.f;
-constexpr float TEN = 10.f;
 constexpr float PERCENT = 100.f;
 constexpr float CURVE_THICKNESS = 2.f;
 constexpr float SELECTED_CURVE_THICKNESS = 3.5f;
@@ -74,28 +73,10 @@ constexpr ImU32 LABEL_BACKGROUND_COLOR = IM_COL32( 20, 20, 24, 220 );
 constexpr ImU32 TARGET_COLOR = IM_COL32( 255, 220, 120, 200 );
 constexpr ImU32 SELECTED_OUTLINE_COLOR = IM_COL32( 255, 255, 255, 255 );
 
-ImU32 WithAlpha( ImU32 color, int alpha )
-{
-	return ( color & ~IM_COL32_A_MASK ) | ( static_cast<ImU32>( alpha ) << IM_COL32_A_SHIFT );
-}
-
-/** Returns a distance between grid lines of 1, 2 or 5 times a power of ten that is at least minimum. */
-float GetGridStep( float minimum )
-{
-	if( !( minimum > 0.f ) || !std::isfinite( minimum ) )
-	{
-		return 1.f;
-	}
-	const float power = std::pow( TEN, std::floor( std::log10( minimum ) ) );
-	for( const float factor : { 1.f, TWO, FIVE } )
-	{
-		if( power * factor >= minimum )
-		{
-			return power * factor;
-		}
-	}
-	return power * TEN;
-}
+using plot::AddCenteredText;
+using plot::FormatValue;
+using plot::GetGridStep;
+using plot::WithAlpha;
 
 /** Returns the indices of the animations sorted by position. */
 std::vector<size_t> SortByPosition( const cmf::AnimationBlend1DSettings& settings )
@@ -115,20 +96,6 @@ std::vector<float> GetPositions( const cmf::AnimationBlend1DSettings& settings )
 		positions.push_back( entry.x );
 	}
 	return positions;
-}
-
-/** Draws text centered horizontally at a position. */
-void AddCenteredText( ImDrawList& drawList, ImVec2 position, ImU32 color, const std::string& text )
-{
-	const auto size = ImGui::CalcTextSize( text.c_str() );
-	drawList.AddText( { position.x - size.x * HALF, position.y }, color, text.c_str() );
-}
-
-std::string FormatValue( const char* format, float value )
-{
-	std::array<char, 64> buffer{}; // NOLINT(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): enough for any formatted float
-	std::snprintf( buffer.data(), buffer.size(), format, static_cast<double>( value ) );
-	return buffer.data();
 }
 
 }
@@ -151,7 +118,7 @@ Blend1DCanvas::Blend1DCanvas( AppContext& context ) :
 void Blend1DCanvas::Draw( float height )
 {
 	auto& session = *m_context->session;
-	const auto node = session.GetBlend1D();
+	const auto node = session.GetBlendSpace();
 	if( !node.IsSet() )
 	{
 		return;
@@ -178,7 +145,7 @@ void Blend1DCanvas::Draw( float height )
 	const bool hovered = ImGui::IsItemHovered();
 	HandleInput( hovered, settings );
 	// Edits may have changed the node, or left it
-	const auto currentNode = session.GetBlend1D();
+	const auto currentNode = session.GetBlendSpace();
 	if( !currentNode.IsSet() )
 	{
 		return;
@@ -275,7 +242,7 @@ void Blend1DCanvas::HandleInput( bool hovered, const cmf::AnimationBlend1DSettin
 	m_hoveredMarker = hovered && !m_draggedMarker ? FindMarker( io.MousePos, settings ) : std::nullopt;
 	if( hovered && ImGui::IsMouseClicked( ImGuiMouseButton_Left ) )
 	{
-		session.SelectBlend1DEntry( m_hoveredMarker );
+		session.SelectBlendSpaceEntry( m_hoveredMarker );
 		if( m_hoveredMarker && session.CanEdit() )
 		{
 			m_draggedMarker = m_hoveredMarker;
@@ -300,7 +267,7 @@ void Blend1DCanvas::HandleInput( bool hovered, const cmf::AnimationBlend1DSettin
 		{
 			x = std::round( x );
 		}
-		if( !session.SetBlend1DEntryPosition( *m_draggedMarker, x ) )
+		if( !session.SetBlendSpaceEntryPosition( *m_draggedMarker, x ) )
 		{
 			// The animation is gone, for example after an undo
 			session.EndEdit();
@@ -330,7 +297,7 @@ std::optional<Blend1DCanvas::PreviewInput> Blend1DCanvas::GetPreviewInput() cons
 {
 	const auto& session = *m_context->session;
 	const auto& document = *m_context->document;
-	const auto location = document.LocateExported( session.GetGraph(), session.GetBlend1D() );
+	const auto location = document.LocateExported( session.GetGraph(), session.GetBlendSpace() );
 	PreviewInput input;
 	if( !location || m_context->preview == nullptr || !m_context->preview->GetBlend1DInput( document.GetNetwork(), *location, input.value, input.target ) )
 	{
@@ -405,7 +372,7 @@ void Blend1DCanvas::DrawWeights( ImDrawList& drawList, const cmf::AnimationBlend
 {
 	const auto order = SortByPosition( settings );
 	const auto toY = [this]( float weight ) { return m_plotBottom - ( m_plotBottom - m_plotTop ) * weight; };
-	const auto selected = m_context->session->GetSelectedBlend1DEntry();
+	const auto selected = m_context->session->GetSelectedBlendSpaceEntry();
 	for( size_t k = 0; k < order.size(); ++k )
 	{
 		const auto index = order[k];
@@ -418,7 +385,7 @@ void Blend1DCanvas::DrawWeights( ImDrawList& drawList, const cmf::AnimationBlend
 		const std::array<ImVec2, 3> curve = { { { startX, toY( first ? 1.f : 0.f ) }, { x, toY( 1.f ) }, { endX, toY( last ? 1.f : 0.f ) } } };
 		const std::array<ImVec2, 5> area = { { { startX, m_plotBottom }, curve[0], curve[1], curve[2], { endX, m_plotBottom } } };
 		const bool isSelected = selected && *selected == index;
-		const auto color = GetBlend1DEntryColor( index );
+		const auto color = GetBlendEntryColor( index );
 		drawList.AddConvexPolyFilled( area.data(), static_cast<int>( area.size() ), WithAlpha( color, isSelected ? SELECTED_FILL_ALPHA : FILL_ALPHA ) );
 		drawList.AddPolyline( curve.data(), static_cast<int>( curve.size() ), color, ImDrawFlags_None, isSelected ? SELECTED_CURVE_THICKNESS : CURVE_THICKNESS );
 	}
@@ -428,14 +395,14 @@ void Blend1DCanvas::DrawMarkers( ImDrawList& drawList, const cmf::AnimationBlend
 {
 	const float fontSize = ImGui::GetFontSize();
 	const float size = fontSize * MARKER_SIZE;
-	const auto selected = m_context->session->GetSelectedBlend1DEntry();
+	const auto selected = m_context->session->GetSelectedBlendSpaceEntry();
 	for( size_t i = 0; i < settings.entries.size(); ++i )
 	{
 		const auto& entry = settings.entries[i];
 		const float x = m_axis.ToScreen( entry.x );
 		const bool isSelected = selected && *selected == i;
 		const bool isHovered = ( m_hoveredMarker && *m_hoveredMarker == i ) || ( m_draggedMarker && *m_draggedMarker == i );
-		const auto color = GetBlend1DEntryColor( i );
+		const auto color = GetBlendEntryColor( i );
 		const ImVec2 top = { x, m_axisY };
 		const ImVec2 left = { x - size, m_axisY + size * MARKER_HEIGHT };
 		const ImVec2 right = { x + size, m_axisY + size * MARKER_HEIGHT };
@@ -444,7 +411,7 @@ void Blend1DCanvas::DrawMarkers( ImDrawList& drawList, const cmf::AnimationBlend
 		{
 			drawList.AddTriangle( top, left, right, SELECTED_OUTLINE_COLOR, isSelected ? TWO : 1.f );
 		}
-		AddCenteredText( drawList, { x, m_plotTop - fontSize * LABEL_OFFSET }, isSelected ? SELECTED_OUTLINE_COLOR : TEXT_COLOR, GetBlend1DEntryTitle( entry ) );
+		AddCenteredText( drawList, { x, m_plotTop - fontSize * LABEL_OFFSET }, isSelected ? SELECTED_OUTLINE_COLOR : TEXT_COLOR, GetBlendEntryTitle( entry ) );
 	}
 }
 
@@ -452,13 +419,7 @@ void Blend1DCanvas::DrawMarkers( ImDrawList& drawList, const cmf::AnimationBlend
 void Blend1DCanvas::DrawPreviewTarget( ImDrawList& drawList, float target ) const
 {
 	const float screenX = std::clamp( m_axis.ToScreen( target ), m_axis.left, m_axis.right );
-	const float dash = ImGui::GetFontSize() * DASH_LENGTH;
-	const auto dashCount = static_cast<int>( std::ceil( ( m_plotBottom - m_plotTop ) / ( dash * TWO ) ) );
-	for( int i = 0; i < dashCount; ++i )
-	{
-		const float y = m_plotTop + static_cast<float>( i ) * dash * TWO;
-		drawList.AddLine( { screenX, y }, { screenX, std::min( y + dash, m_plotBottom ) }, TARGET_COLOR, PREVIEW_THICKNESS );
-	}
+	plot::AddDashedLine( drawList, { screenX, m_plotTop }, { screenX, m_plotBottom }, TARGET_COLOR, PREVIEW_THICKNESS, ImGui::GetFontSize() * DASH_LENGTH );
 	const float mark = PREVIEW_DOT_RADIUS * ONE_AND_A_HALF;
 	drawList.AddTriangleFilled( { screenX - mark, m_plotTop - mark }, { screenX + mark, m_plotTop - mark }, { screenX, m_plotTop }, TARGET_COLOR );
 }
@@ -482,7 +443,7 @@ void Blend1DCanvas::DrawPreviewInput( ImDrawList& drawList, const cmf::Animation
 		if( weights[i] > 0.f )
 		{
 			const float y = m_plotBottom - ( m_plotBottom - m_plotTop ) * weights[i];
-			drawList.AddCircleFilled( { screenX, y }, PREVIEW_DOT_RADIUS, GetBlend1DEntryColor( i ) );
+			drawList.AddCircleFilled( { screenX, y }, PREVIEW_DOT_RADIUS, GetBlendEntryColor( i ) );
 			drawList.AddCircle( { screenX, y }, PREVIEW_DOT_RADIUS, PREVIEW_COLOR );
 			drawList.AddText( { screenX + PREVIEW_DOT_RADIUS * TWO, y - fontSize * HALF }, TEXT_COLOR, FormatValue( "%.0f%%", weights[i] * PERCENT ).c_str() );
 		}
@@ -502,19 +463,7 @@ void Blend1DCanvas::DrawPreviewInput( ImDrawList& drawList, const cmf::Animation
 	}
 	// The label goes inside the graph at the top, next to the line, so that it doesn't cover the axis values; it moves to
 	// the left of the line where it doesn't fit on the right
-	const auto& style = ImGui::GetStyle();
-	const auto textSize = ImGui::CalcTextSize( label.c_str() );
-	const ImVec2 boxSize = { textSize.x + style.FramePadding.x * TWO, textSize.y + style.FramePadding.y * TWO };
-	const float gap = PREVIEW_DOT_RADIUS * TWO;
-	float boxLeft = screenX + gap;
-	if( boxLeft + boxSize.x > m_axis.right )
-	{
-		boxLeft = std::max( screenX - gap - boxSize.x, m_axis.left );
-	}
-	const ImVec2 boxMin = { boxLeft, m_plotTop + gap };
-	const ImVec2 boxMax = { boxMin.x + boxSize.x, boxMin.y + boxSize.y };
-	drawList.AddRectFilled( boxMin, boxMax, LABEL_BACKGROUND_COLOR, style.FrameRounding );
-	drawList.AddText( { boxMin.x + style.FramePadding.x, boxMin.y + style.FramePadding.y }, PREVIEW_COLOR, label.c_str() );
+	plot::AddLabelBox( drawList, { screenX, m_plotTop }, PREVIEW_DOT_RADIUS * TWO, m_axis.left, m_axis.right, PREVIEW_COLOR, LABEL_BACKGROUND_COLOR, label );
 }
 
 void Blend1DCanvas::DrawTooltip( const cmf::AnimationBlend1DSettings& settings ) const
@@ -525,7 +474,7 @@ void Blend1DCanvas::DrawTooltip( const cmf::AnimationBlend1DSettings& settings )
 	}
 	const auto& entry = settings.entries[*m_hoveredMarker];
 	ImGui::BeginTooltip();
-	ImGui::TextUnformatted( GetBlend1DEntryTitle( entry ).c_str() );
+	ImGui::TextUnformatted( GetBlendEntryTitle( entry ).c_str() );
 	ImGui::TextDisabled( "%s", entry.assetPath.empty() ? "<no file>" : entry.assetPath.c_str() );
 	ImGui::Text( "x = %g", static_cast<double>( entry.x ) );
 	ImGui::TextDisabled( "Drag to move, hold Ctrl to snap to whole numbers" );
