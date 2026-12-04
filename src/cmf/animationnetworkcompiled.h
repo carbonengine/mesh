@@ -1,0 +1,534 @@
+// Copyright © 2026 CCP ehf.
+
+#pragma once
+
+#include "cmf/animation.h"
+#include "cmf/animationnetwork.h"
+#include "cmf/bufferstreams.h"
+
+#include "animationnetworkformat.h"
+
+#include <ccpparser.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <new>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+// Internal representation of an animation network prepared for evaluation. A CompiledNetwork is built once per
+// AnimationNetwork and shared by all AnimationNetworkInstance objects. Subgraphs are inlined, nodes are sorted in
+// evaluation order and all data used during evaluation is stored in a single memory block.
+
+namespace cmf::detail
+{
+
+/** Computes the layout of several arrays stored in one memory block. */
+class BlockLayout
+{
+public:
+	/** Reserves space for count elements of type T and returns their byte offset in the block. */
+	template <typename T>
+	size_t Add( size_t count )
+	{
+		static_assert( std::is_trivially_destructible_v<T>, "Block arrays are never destroyed" );
+		static_assert( alignof( T ) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__, "Block memory is aligned to the default new alignment" );
+		const size_t offset = ( m_size + alignof( T ) - 1 ) / alignof( T ) * alignof( T );
+		m_size = offset + count * sizeof( T );
+		return offset;
+	}
+
+	[[nodiscard]] size_t GetSize() const
+	{
+		return m_size;
+	}
+
+private:
+	size_t m_size = 0;
+};
+
+/** Value-initializes count elements of type T at a byte offset of a block and returns a pointer to the first one. */
+template <typename T>
+T* ConstructArray( std::byte* block, size_t offset, size_t count )
+{
+	auto* first = reinterpret_cast<T*>( block + offset ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): the layout reserved properly aligned space for the array
+	for( size_t i = 0; i < count; ++i )
+	{
+		new( static_cast<void*>( first + i ) ) T();
+	}
+	return first;
+}
+
+/** Index of the pose slot that refers to the skeleton rest pose instead of instance memory. */
+constexpr uint32_t REST_POSE_SLOT = 0xfffffffe;
+
+enum class PoseOpType : uint8_t
+{
+	Sample,
+	RestPose,
+	Blend,
+	AdditiveBlend,
+	Switch,
+	RandomSwitch,
+	StateMachine,
+	BlendSpace,
+	/** Number of operation types; not a valid operation type. */
+	Count,
+};
+
+/** Properties of a pose operation type used when assigning pose slots. */
+struct PoseOpTraits
+{
+	/** The operation writes its result to its own pose slot. */
+	bool ownsSlot = false;
+	/** The operation may output one of its inputs without copying it, which extends the lifetime of the input. */
+	bool mayPassThrough = false;
+};
+
+/** Returns the properties of a pose operation type. */
+inline PoseOpTraits GetPoseOpTraits( PoseOpType type )
+{
+	// Every operation type needs a case; there is deliberately no default case
+	switch( type )
+	{
+	case PoseOpType::Sample:
+		return { true, false };
+	case PoseOpType::RestPose:
+		return { false, false };
+	case PoseOpType::Blend:
+	case PoseOpType::AdditiveBlend:
+	case PoseOpType::StateMachine:
+	case PoseOpType::BlendSpace:
+		return { true, true };
+	case PoseOpType::Switch:
+	case PoseOpType::RandomSwitch:
+		return { false, true };
+	case PoseOpType::Count:
+		break;
+	}
+	return {};
+}
+
+/** One pose producing operation. Pose inputs reference other operations by index. */
+struct PoseOp
+{
+	PoseOpType type = PoseOpType::RestPose;
+	/** Pose slot receiving the result; REST_POSE_SLOT or can::NO_INDEX for operations that pass an input through. */
+	uint32_t outputSlot = can::NO_INDEX;
+	/** Blend: poseA, poseB; AdditiveBlend: pose, base, additive; additive BlendSpace: pose. */
+	std::array<uint32_t, 3> inputs = { can::NO_INDEX, can::NO_INDEX, can::NO_INDEX };
+	/** Blend, AdditiveBlend, additive BlendSpace: alpha; Switch: selector. Float slot index. */
+	uint32_t floatSlot = can::NO_INDEX;
+	/** Blend, AdditiveBlend, additive BlendSpace: index of the bone weight array, or NO_INDEX. */
+	uint32_t boneWeights = can::NO_INDEX;
+	/** Sample: sample index; RandomSwitch: random switch index; StateMachine: state machine index; BlendSpace: blend
+	* space index. */
+	uint32_t data = can::NO_INDEX;
+	/** Switch, RandomSwitch, StateMachine, BlendSpace: number of pose inputs (one per state for StateMachine, one per
+	* animation for BlendSpace); their operation indices are in CompiledNetwork::switchInputs. */
+	uint32_t inputCount = 0;
+	/** Switch, RandomSwitch, StateMachine, BlendSpace: first entry in CompiledNetwork::switchInputs. */
+	uint32_t firstInput = 0;
+};
+
+/** Expression evaluation writing to a float slot. */
+struct FloatOp
+{
+	/** Index in CompiledNetwork::programs. */
+	uint32_t program = 0;
+	/** Float slot receiving the result. */
+	uint32_t outputSlot = 0;
+};
+
+/** Curve of an animation bound to a bone. */
+template <typename T>
+struct CurveBinding
+{
+	ConstBufferElementStream<float> knots;
+	ConstBufferElementStream<T> values;
+	Interpolation interpolation = Interpolation::Linear;
+	/** Vector3 curves: true for scale, false for position. */
+	bool scale = false;
+	uint32_t bone = 0;
+};
+
+/** Animation sampled by a Sample operation. */
+struct SampleInfo
+{
+	float duration = 0.f;
+	/** Float slots of the time, loop and speed inputs. */
+	uint32_t timeSlot = 0;
+	uint32_t loopSlot = 0;
+	uint32_t speedSlot = 0;
+	/** The time input is connected: the sample uses it instead of its playhead. */
+	bool timeConnected = false;
+	can::SyncRole syncRole = can::SyncRole::WeightedLeader;
+	/** Index of the sync group, or NO_INDEX if the sample isn't synchronized. */
+	uint32_t syncGroup = can::NO_INDEX;
+	/** Index of the blend space the sample plays an animation of, or NO_INDEX for AnimationSample nodes. The playheads
+	* of blend space animations are advanced by their blend space. */
+	uint32_t blendSpace = can::NO_INDEX;
+	/** Index of the Sample operation of the sample. */
+	uint32_t poseOp = can::NO_INDEX;
+	/** Graph and node index of the AnimationSample node in the CAN file, or NO_INDEX if the node is in a referenced
+	* network. */
+	uint32_t graph = can::NO_INDEX;
+	uint32_t node = can::NO_INDEX;
+	/** Ranges in CompiledNetwork::vectorCurves and quaternionCurves. */
+	uint32_t firstVectorCurve = 0;
+	uint32_t vectorCurveCount = 0;
+	uint32_t firstQuaternionCurve = 0;
+	uint32_t quaternionCurveCount = 0;
+};
+
+struct RandomSwitchInfo
+{
+	/** First entry in CompiledNetwork::randomThresholds: cumulative, normalized input probabilities. */
+	uint32_t firstThreshold = 0;
+	/** Number of pose inputs. */
+	uint32_t inputCount = 0;
+	bool rerollOnActivate = false;
+};
+
+/** Playback state of a Sample operation. */
+struct Playhead
+{
+	/** Local time in the animation. */
+	float time = 0.f;
+	/** The animation looped or reached its end during the last update. */
+	bool cycled = false;
+	/** A non-looping animation reached its end. */
+	bool ended = false;
+	/** Value of ended before the last update advanced the playhead. */
+	bool wasEnded = false;
+	/** The sample followed the leader of its sync group in the last update. */
+	bool following = false;
+};
+
+/** State of a sync group. */
+struct SyncGroupState
+{
+	/** Sample leading the group in the last update, or NO_INDEX if no member was active. */
+	uint32_t leader = can::NO_INDEX;
+	/** Phase of the leader in the last update, in [0, 1]. */
+	float phase = 0.f;
+	/** The group had a leader in the last update. */
+	bool active = false;
+	/** The leader finished a cycle in the last update. */
+	bool cycled = false;
+};
+
+/** State of a RandomSwitch operation. */
+struct RandomSwitchState
+{
+	/** Index of the selected input. */
+	uint32_t selected = 0;
+	/** The operation contributed to the pose in the last update. */
+	bool active = false;
+};
+
+/** A blend space: a Blend1D, Blend2D, AdditiveBlend1D or AdditiveBlend2D node. The animations of one-dimensional
+* blend spaces are sorted by position. */
+struct BlendSpaceInfo
+{
+	/** Graph and node index of the node in the CAN file, or NO_INDEX if the node is in a referenced network. */
+	uint32_t graph = can::NO_INDEX;
+	uint32_t node = can::NO_INDEX;
+	/** 1 for Blend1D and AdditiveBlend1D nodes, 2 for Blend2D and AdditiveBlend2D nodes. */
+	uint32_t dimensions = 1;
+	/** Range in CompiledNetwork::blendSpaceEntries and blendSpacePositions of the animations. */
+	uint32_t firstEntry = 0;
+	uint32_t entryCount = 0;
+	/** Float slots of the x, y, loop and speed inputs; Blend1D nodes have no y input. */
+	uint32_t xSlot = 0;
+	uint32_t ySlot = can::NO_INDEX;
+	uint32_t loopSlot = 0;
+	uint32_t speedSlot = 0;
+	float minX = 0.f;
+	float maxX = 1.f;
+	float minY = 0.f;
+	float maxY = 1.f;
+	/** Smoothing of the x and y inputs; Blend1D nodes don't smooth y. */
+	float smoothingTimeX = 0.f;
+	float smoothingTimeY = 0.f;
+	can::BlendSmoothing smoothingX = can::BlendSmoothing::Linear;
+	can::BlendSmoothing smoothingY = can::BlendSmoothing::Linear;
+	bool synchronized = false;
+	bool extrapolateSpeed = false;
+	/** AdditiveBlend1D and AdditiveBlend2D nodes: the blended differences of the animations to their base poses are
+	* added to the pose input of the BlendSpace operation. */
+	bool additive = false;
+	/** Blend2D nodes: index in CompiledNetwork::blend2DLayouts. */
+	uint32_t layout = can::NO_INDEX;
+};
+
+/** An animation of a blend space. */
+struct BlendSpaceEntryInfo
+{
+	/** Index of the Sample operation's sample, or NO_INDEX if the animation is missing and the entry plays the rest
+	* pose. */
+	uint32_t sample = can::NO_INDEX;
+	/** Duration of the animation, 0 if it is missing. */
+	float duration = 0.f;
+	/** Additive blend spaces: index in CompiledNetwork::additiveBases of the inverse of the base pose of the
+	* animation, or NO_INDEX if the animation is missing and the entry adds nothing. */
+	uint32_t inverseBase = can::NO_INDEX;
+};
+
+/** State of a blend space. */
+struct BlendSpaceState
+{
+	/** Values of the inputs after smoothing; y is unused by Blend1D nodes. */
+	float x = 0.f;
+	float y = 0.f;
+	/** Values of the inputs before smoothing, used by the last update. */
+	float targetX = 0.f;
+	float targetY = 0.f;
+	/** Rate of change of the smoothed values in units per second, for EaseInOut smoothing. */
+	float velocityX = 0.f;
+	float velocityY = 0.f;
+	/** Synchronized nodes: playback position of all animations, from 0 at the start to 1 at the end. */
+	float phase = 0.f;
+	/** The animations that contribute to the pose, by index within the node. */
+	BlendContributors contributors;
+	/** The node contributed to the pose in the last update. */
+	bool active = false;
+	/** Synchronized nodes: the animations finished a cycle in the last update. */
+	bool cycled = false;
+	/** Synchronized nodes: non-looping animations reached their end. */
+	bool ended = false;
+};
+
+/** Maximum number of states a state machine blends at the same time; when a transition with a duration is taken while
+* the stack is full, the oldest fading state is dropped. */
+constexpr uint32_t MAX_STATE_MACHINE_LAYERS = 8;
+
+struct StateMachineInfo
+{
+	/** Graph and node index of the StateMachine node in the CAN file. */
+	uint32_t graph = can::NO_INDEX;
+	uint32_t node = can::NO_INDEX;
+	/** First entry in CompiledNetwork::states. */
+	uint32_t firstState = 0;
+	uint32_t stateCount = 0;
+	uint32_t startState = 0;
+	/** Float slot holding the time spent in the current state, read by transition expressions. */
+	uint32_t stateTimeSlot = 0;
+	bool resumeOnActivate = false;
+};
+
+struct StateInfo
+{
+	/** Pose operation producing the pose of the state. */
+	uint32_t poseOp = can::NO_INDEX;
+	/** Range in CompiledNetwork::samples of the samples inside the state; their playheads restart when the state is
+	* entered. */
+	uint32_t firstSample = 0;
+	uint32_t sampleCount = 0;
+	/** Range in CompiledNetwork::blendSpaces of the blend spaces inside the state; they restart when the state is
+	* entered. */
+	uint32_t firstBlendSpace = 0;
+	uint32_t blendSpaceCount = 0;
+	/** Sample whose end finishes the state, or NO_INDEX. */
+	uint32_t finishSample = can::NO_INDEX;
+	/** Blend space whose end finishes the state, or NO_INDEX. If neither this nor finishSample is set, the state never
+	* finishes. */
+	uint32_t finishBlendSpace = can::NO_INDEX;
+	/** Range in CompiledNetwork::transitions of the transitions leaving the state. */
+	uint32_t firstTransition = 0;
+	uint32_t transitionCount = 0;
+};
+
+struct TransitionInfo
+{
+	/** Index of the destination state within the state machine. */
+	uint32_t target = 0;
+	can::TransitionCondition condition = can::TransitionCondition::Expression;
+	float duration = 0.f;
+	float timeout = 0.f;
+	/** Expression condition: index in CompiledNetwork::programs. */
+	uint32_t program = can::NO_INDEX;
+};
+
+/** A state of a state machine being blended. */
+struct StateMachineLayer
+{
+	/** Index of the state within the state machine. */
+	uint32_t state = 0;
+	/** Fade-in progress in [0, 1]; the layer fully covers the layers below it at 1. */
+	float progress = 1.f;
+	/** Fade-in duration in seconds. */
+	float duration = 0.f;
+};
+
+/** State of a StateMachine operation. Its layers are in a separate array, MAX_STATE_MACHINE_LAYERS per machine. */
+struct StateMachineState
+{
+	/** Time spent in the current state. */
+	float stateTime = 0.f;
+	/** Number of layers; the last one is the current state. */
+	uint32_t layerCount = 0;
+	/** The operation contributed to the pose in the last update. */
+	bool active = false;
+	/** The machine has entered its start state at least once. */
+	bool started = false;
+};
+
+/** Byte offsets of the arrays in the memory block of an instance. */
+struct InstanceLayout
+{
+	size_t size = 0;
+	size_t parameters = 0;
+	size_t floatSlots = 0;
+	size_t playheads = 0;
+	size_t vectorCaches = 0;
+	size_t quaternionCaches = 0;
+	size_t randomStates = 0;
+	size_t stateMachineStates = 0;
+	size_t stateMachineLayers = 0;
+	size_t blendSpaceStates = 0;
+	size_t opOutputs = 0;
+	size_t opFlags = 0;
+	size_t opSelections = 0;
+	size_t opWeights = 0;
+	size_t syncGroups = 0;
+	size_t poseSlots = 0;
+	size_t arena = 0;
+};
+
+/** Evaluation data of an animation network. All arrays are stored in one memory block. */
+struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one object per network; fields are grouped by meaning
+{
+	std::unique_ptr<std::byte[]> block; // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays): owner of the raw memory block
+
+	const Skeleton* skeleton = nullptr;
+	uint32_t boneCount = 0;
+	const can::Parameter* parameters = nullptr;
+
+	/** Float slots: parameters, then constants, then expression results, then the state time of each state machine,
+	* then the network time. */
+	uint32_t parameterCount = 0;
+	uint32_t constantCount = 0;
+	uint32_t floatSlotCount = 0;
+	/** Float slot holding the total time passed to the instance, read by expressions. */
+	uint32_t networkTimeSlot = 0;
+	const float* constants = nullptr;
+
+	const FloatOp* floatOps = nullptr;
+	uint32_t floatOpCount = 0;
+	/** Expressions of Expression nodes (evaluated by floatOps) followed by transition conditions; the bytecode of each
+	* program is a separate allocation of the parser. */
+	std::vector<CcpParser::Program> programs;
+	size_t arenaSize = 0;
+
+	/** Pose operations in evaluation order; the last one produces the output pose. */
+	const PoseOp* poseOps = nullptr;
+	uint32_t poseOpCount = 0;
+	const uint32_t* switchInputs = nullptr;
+	uint32_t poseSlotCount = 0;
+
+	const SampleInfo* samples = nullptr;
+	uint32_t sampleCount = 0;
+	/** Number of sync groups used by the samples. */
+	uint32_t syncGroupCount = 0;
+	const CurveBinding<Vector3>* vectorCurves = nullptr;
+	uint32_t vectorCurveCount = 0;
+	const CurveBinding<Vector4>* quaternionCurves = nullptr;
+	uint32_t quaternionCurveCount = 0;
+
+	const RandomSwitchInfo* randomSwitches = nullptr;
+	uint32_t randomSwitchCount = 0;
+	const float* randomThresholds = nullptr;
+
+	const StateMachineInfo* stateMachines = nullptr;
+	uint32_t stateMachineCount = 0;
+	const StateInfo* states = nullptr;
+	const TransitionInfo* transitions = nullptr;
+
+	const BlendSpaceInfo* blendSpaces = nullptr;
+	uint32_t blendSpaceCount = 0;
+	const BlendSpaceEntryInfo* blendSpaceEntries = nullptr;
+	/** Positions of the animations of Blend1D nodes, sorted within each node; 0 for Blend2D nodes. */
+	const float* blendSpacePositions = nullptr;
+	/** Triangulations of the Blend2D nodes. */
+	std::vector<Blend2DLayout> blend2DLayouts;
+	/** Inverses of the base poses of the animations of additive blend spaces, boneCount transforms each. */
+	const Transform* additiveBases = nullptr;
+
+	/** Bone weight arrays, boneCount values each. */
+	const float* boneWeights = nullptr;
+
+	InstanceLayout instanceLayout;
+};
+
+/** State of an asset requested by an AnimationNetwork. */
+enum class LoadState : uint8_t
+{
+	/** Not requested: the asset is not used, or not used by this network (for example, the skeleton of a referenced
+	* network). */
+	Unused,
+	Pending,
+	Loaded,
+	Failed,
+};
+
+/** A network loaded by an AnimationNetwork: a network of the loaded file or of a referenced CAN file. */
+struct LoadedNetwork
+{
+	const can::NetworkData* data = nullptr;
+	/** Index in AnimationNetwork::m_files of the file containing the network. */
+	uint32_t file = 0;
+	/** Loaded CMF data and state of each entry in NetworkData::assets; CAN files have the Unused state. */
+	std::vector<const cmf::Data*> assetData;
+	std::vector<LoadState> assetStates;
+	/** For each entry in NetworkData::assets that is a CAN file, its index in AnimationNetwork::m_files, otherwise
+	* can::NO_INDEX. */
+	std::vector<uint32_t> assetFiles;
+};
+
+/** A CAN file loaded by an AnimationNetwork: the loaded file or a file referenced by a NetworkReference node. */
+struct LoadedNetworkFile
+{
+	/** Asset path; empty for the file passed to AnimationNetwork::Load. */
+	std::string path;
+	LoadState state = LoadState::Pending;
+	/** Index in AnimationNetwork::m_networks of the root network of the file once it is loaded, or can::NO_INDEX. */
+	uint32_t firstNetwork = can::NO_INDEX;
+};
+
+/** Gives the network compiler access to the networks loaded by an AnimationNetwork. Networks are identified by their
+* index in the loaded networks; 0 is the root network. */
+struct NetworkAccess
+{
+	static const can::NetworkData& GetData( const AnimationNetwork& network, uint32_t networkIndex );
+	/** Returns the animation of a sample node of a network, or nullptr. */
+	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AnimationSampleNode& node );
+	/** Returns the animation of a Blend1D entry of a network, or nullptr. */
+	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::Blend1DEntry& entry );
+	/** Returns the animation of a Blend2D entry of a network, or nullptr. */
+	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::Blend2DEntry& entry );
+	/** Returns the animation of an AdditiveBlend1D entry of a network, or nullptr. */
+	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AdditiveBlend1DEntry& entry );
+	/** Returns the animation of an AdditiveBlend2D entry of a network, or nullptr. */
+	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AdditiveBlend2DEntry& entry );
+	/** Returns the network played by a NetworkReference node, or can::NO_INDEX if it is not set, not loaded or can't be
+	* played because it has errors. */
+	static uint32_t GetPlayedNetwork( const AnimationNetwork& network, uint32_t networkIndex, const can::NetworkReferenceNode& node );
+};
+
+/** Checks the syntax of the expressions of a network: Expression nodes and transition expressions. Used for referenced
+* networks, which are only compiled as part of the root network. */
+void CollectExpressionErrors( const can::NetworkData& data, const std::string& prefix, std::vector<std::string>& errors );
+
+/** Builds the evaluation data of a network whose assets are loaded and that has no errors.
+* @param errors Receives descriptions of problems found while compiling, such as invalid expressions.
+* @return The compiled network, or nullptr if errors were found. */
+std::unique_ptr<CompiledNetwork> CompileNetwork( const AnimationNetwork& network, std::vector<std::string>& errors );
+
+/** Returns the memory layout of instances of a compiled network. */
+InstanceLayout ComputeInstanceLayout( const CompiledNetwork& compiled );
+
+}

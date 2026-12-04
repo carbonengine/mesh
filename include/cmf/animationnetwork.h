@@ -1,0 +1,356 @@
+// Copyright © 2026 CCP ehf.
+
+#pragma once
+
+#include "can.h"
+#include "cmf.h"
+#include "utils.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace cmf
+{
+
+namespace detail
+{
+struct CompiledNetwork;
+struct LoadedNetwork;
+struct LoadedNetworkFile;
+struct NetworkAccess;
+}
+
+class AnimationNetworkInstance;
+
+/** @brief Type of an animation network node. See can::v1::NodeType for the sockets of each type. */
+using AnimationNodeType = can::NodeType;
+
+/** @brief All animation network node types in enum order. */
+constexpr std::array<AnimationNodeType, can::NODE_TYPES.size()> ANIMATION_NODE_TYPES = can::NODE_TYPES;
+
+/** @brief Type of data that flows through an animation network edge. */
+using AnimationSocketType = can::SocketType;
+
+/** @brief Role of an AnimationSample node in its sync group. See can::v1::SyncRole. */
+using AnimationSyncRole = can::SyncRole;
+
+/** @brief How a Blend1D, Blend2D, AdditiveBlend1D or AdditiveBlend2D node smooths changes of its inputs. See
+* can::v1::BlendSmoothing. */
+using AnimationBlendSmoothing = can::BlendSmoothing;
+
+/** @brief How a Blend2D node blends its animations. See can::v1::Blend2DMode. */
+using AnimationBlend2DMode = can::Blend2DMode;
+
+/** @brief The pose an animation of an AdditiveBlend1D or AdditiveBlend2D node is relative to. See
+* can::v1::AdditiveBasePose. */
+using AnimationAdditiveBasePose = can::AdditiveBasePose;
+
+/** @brief Ranges of the x and y axes of a Blend2D node. */
+struct AnimationBlend2DRange
+{
+	float minX = 0.f;
+	float maxX = 1.f;
+	float minY = 0.f;
+	float maxY = 1.f;
+};
+
+/** @brief How the sockets of an animation network node type are defined. */
+enum class AnimationSocketLayout : uint8_t
+{
+	/** The inputs and the output are listed in AnimationNodeTypeInfo. */
+	Fixed,
+	/** SubgraphInput and Output nodes: like Fixed, but the socket type and name are declared by the node. */
+	Interface,
+	/** Switch and RandomSwitch nodes: the listed inputs followed by a configurable number of pose inputs. */
+	Switch,
+	/** Expression nodes: one Float input per expression input name. */
+	Expression,
+	/** Subgraph nodes: the sockets are the interface of the contained graph. */
+	Subgraph,
+	/** NetworkReference nodes: one Float input per parameter of the referenced network and a Pose output. */
+	NetworkReference,
+};
+
+/** @brief How the value of a Float socket is interpreted.
+*
+* Float values are always stored as floats. The kind is a hint for editors, so that they can show a fitting control,
+* for example a checkbox for Boolean inputs. Networks and the builder don't enforce it, and it is not stored in files.
+*/
+enum class AnimationValueKind : uint8_t
+{
+	/** Any number. */
+	Number,
+	/** 0 for false and 1 for true. Networks treat any value other than 0 as true. */
+	Boolean,
+	/** Whole numbers. Networks truncate fractional values. */
+	Integer,
+};
+
+/** @brief Description of an input socket with a fixed name and type. */
+struct AnimationSocketInfo
+{
+	/** Name of the socket. */
+	const char* name = "";
+	/** Type of data the socket accepts. */
+	AnimationSocketType type = AnimationSocketType::Float;
+	/** Constant of a Float input in a newly created node. */
+	float defaultValue = 0.f;
+	/** Kind of value of a Float input. */
+	AnimationValueKind valueKind = AnimationValueKind::Number;
+};
+
+/** @brief Description of an animation network node type, for example for listing node types in an editor. */
+struct AnimationNodeTypeInfo
+{
+	/** Name of the node type. */
+	const char* name = "";
+	/** How the sockets of the node type are defined. */
+	AnimationSocketLayout layout = AnimationSocketLayout::Fixed;
+	/** Fixed inputs; for the Switch layout, the inputs preceding the pose inputs. */
+	const AnimationSocketInfo* inputs = nullptr;
+	/** Number of entries in inputs. */
+	uint32_t inputCount = 0;
+	/** True if the node type has an output socket. Subgraph sockets come from their graph. */
+	bool hasOutput = true;
+	/** Type of the output socket. */
+	AnimationSocketType outputType = AnimationSocketType::Pose;
+	/** Name of the output socket, empty if the node declares it. */
+	const char* outputName = "";
+	/** True if nodes of the type have settings (see AnimationNodeSettings). Subgraph nodes have a graph instead. */
+	bool hasSettings = false;
+};
+
+/** @brief Returns the description of a node type. The type must be defined (see can::IsDefinedNodeType). */
+[[nodiscard]] CARBON_MESH_EXPORT AnimationNodeTypeInfo GetAnimationNodeTypeInfo( AnimationNodeType type );
+
+/** @brief Returns the weights a Blend1D node gives its animations at an x value, for example to show them in an editor.
+*
+* An animation has weight 1 at its position, and its weight falls linearly to 0 at the positions of its neighbors.
+* Below the smallest position the animation there has weight 1, and above the largest position the animation there.
+* @param positions Positions of the animations, in any order. Positions must be unique.
+* @param x Value of the x input.
+* @return One weight per position, in the order of positions; the weights add up to 1, unless positions is empty.
+*/
+[[nodiscard]] CARBON_MESH_EXPORT std::vector<float> GetBlend1DWeights( const std::vector<float>& positions, float x );
+
+/** @brief Returns the factor a Blend1D node with speed extrapolation multiplies the playback speed by at an x value.
+*
+* The factor is x / maxX above maxX, x / minX below minX and 1 in between. It is never negative, and a bound of 0
+* disables the extrapolation on its side.
+*/
+[[nodiscard]] CARBON_MESH_EXPORT float GetBlend1DSpeedScale( float x, float minX, float maxX );
+
+/** @brief Returns the weights a Blend2D node gives its animations at a point, for example to show them in an editor.
+*
+* The positions are scaled by the ranges to [0, 1] on both axes and triangulated (see can::v1::Blend2DMode). Inside a
+* triangle its corners have the barycentric coordinates of the point as weights; outside all triangles the closest
+* point of the triangles is used. Positions on a line are blended along the line.
+* @param positions Positions of the animations, in any order. Positions must be unique.
+* @param x Value of the x input.
+* @param y Value of the y input.
+* @param range Ranges of the node; they must not be empty.
+* @return One weight per position, in the order of positions; the weights add up to 1, unless positions is empty.
+*/
+[[nodiscard]] CARBON_MESH_EXPORT std::vector<float> GetBlend2DWeights( const std::vector<Vector2>& positions, float x, float y, const AnimationBlend2DRange& range );
+
+/** @brief Returns the triangles a Blend2D node blends its animations in, as indices of positions, for example to draw
+* them in an editor. Empty if the positions lie on a line or there are fewer than three. See GetBlend2DWeights. */
+[[nodiscard]] CARBON_MESH_EXPORT std::vector<std::array<uint32_t, 3>> GetBlend2DTriangles( const std::vector<Vector2>& positions, const AnimationBlend2DRange& range );
+
+/** @brief Resolves asset paths referenced by an animation network to loaded data: CMF files with skeletons and
+* animations, and CAN files with the networks referenced by NetworkReference nodes.
+*
+* Threading contract: networks call the request and release functions from a single thread, and the loader must invoke
+* the onLoaded callbacks on that same thread. A callback may be invoked before the request returns (for example, when
+* the asset is already cached) or at any later time. Because of this contract networks don't use any synchronization.
+*
+* The loader owns the loaded data. Data passed to a callback must stay valid until the matching release function is
+* called for the path. The loader must outlive all networks that use it.
+*/
+class AnimationAssetLoader
+{
+public:
+	/** Callback receiving the loaded data, or nullptr if loading failed. */
+	using CmfCallback = std::function<void( const cmf::Data* )>;
+	/** Callback receiving the networks of a loaded CAN file, or nullptr if loading failed. The loader validates the
+	* file with can::ValidateFile before passing its networks (see can::GetNetworks). */
+	using NetworkCallback = std::function<void( const can::Networks* )>;
+
+	AnimationAssetLoader() = default;
+	AnimationAssetLoader( const AnimationAssetLoader& ) = default;
+	AnimationAssetLoader( AnimationAssetLoader&& ) = default;
+	AnimationAssetLoader& operator=( const AnimationAssetLoader& ) = default;
+	AnimationAssetLoader& operator=( AnimationAssetLoader&& ) = default;
+	virtual ~AnimationAssetLoader() = default;
+
+	/** @brief Starts loading a CMF file.
+	* @param path Asset path; it does not have to be a file system path.
+	* @param onLoaded Callback invoked exactly once on the calling thread, possibly before this function returns.
+	*/
+	virtual void RequestLoadCmf( std::string_view path, CmfCallback onLoaded ) = 0;
+
+	/** @brief Tells the loader that the network no longer needs the asset requested with RequestLoadCmf.
+	* ReleaseCmf is called once for every RequestLoadCmf, also when loading is still in progress or failed.
+	* @param path Asset path previously passed to RequestLoadCmf.
+	*/
+	virtual void ReleaseCmf( std::string_view path ) = 0;
+
+	/** @brief Starts loading a CAN file referenced by a NetworkReference node.
+	*
+	* The default implementation reports a failure, so loaders that don't support network references play the rest
+	* pose for them. The loader must validate the file (see can::ValidateFile); the network uses the data as given.
+	* @param path Asset path; it does not have to be a file system path.
+	* @param onLoaded Callback invoked exactly once on the calling thread, possibly before this function returns.
+	*/
+	virtual void RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded ) // NOLINT(performance-unnecessary-value-param): the signature is defined by the interface
+	{
+		// The defaults are inline: with an out-of-line virtual function, Clang and GCC emit the vtable and type info
+		// only in the library, which doesn't export them, so loaders in other modules would fail to link
+		static_cast<void>( path );
+		onLoaded( nullptr );
+	}
+
+	/** @brief Tells the loader that the network no longer needs the file requested with RequestLoadNetwork.
+	* ReleaseNetwork is called once for every RequestLoadNetwork, also when loading is still in progress or failed.
+	* The default implementation does nothing.
+	* @param path Asset path previously passed to RequestLoadNetwork.
+	*/
+	virtual void ReleaseNetwork( std::string_view path )
+	{
+		static_cast<void>( path );
+	}
+};
+
+namespace can
+{
+/** @brief Checks that the contents of a CAN file are well formed: header, sections, CRC, span bounds, metadata,
+* embedded data, all indices, socket types and cycles. References to external networks are not followed.
+*
+* Loaders call it before passing the networks of a CAN file to AnimationAssetLoader::NetworkCallback. The data must be
+* aligned to 8 bytes.
+*/
+[[nodiscard]] CARBON_MESH_EXPORT ValidationResult ValidateFile( const void* data, size_t size );
+
+/** @brief Returns the networks of a CAN file that passed ValidateFile. The networks are read in place, so the file
+* contents must stay valid while they are used. */
+[[nodiscard]] CARBON_MESH_EXPORT const Networks& GetNetworks( const void* file );
+}
+
+/** @brief A read-only animation network loaded from a CAN file.
+*
+* The network keeps the file buffer and reads the network description (can::v1::NetworkData) in place, so loading
+* does not allocate memory per node. Networks are created and edited with AnimationNetworkBuilder, which saves them
+* in the CAN format.
+*
+* External assets are loaded through the AnimationAssetLoader passed to the constructor; embedded assets are read
+* from the file. Networks referenced by NetworkReference nodes are loaded the same way, together with their own
+* assets. Loading may complete asynchronously; IsReady returns true once all assets are loaded and the network has no
+* errors. The network does not evaluate itself: create an AnimationNetworkInstance per animated
+* object for that.
+*/
+class AnimationNetwork
+{
+public:
+	/** @brief Creates an empty network. The loader must outlive the network. */
+	CARBON_MESH_EXPORT explicit AnimationNetwork( AnimationAssetLoader& loader );
+	CARBON_MESH_EXPORT ~AnimationNetwork();
+
+	AnimationNetwork( const AnimationNetwork& ) = delete;
+	AnimationNetwork( AnimationNetwork&& ) = delete;
+	AnimationNetwork& operator=( const AnimationNetwork& ) = delete;
+	AnimationNetwork& operator=( AnimationNetwork&& ) = delete;
+
+	/** @brief Loads the network from the contents of a CAN file and starts loading its external assets.
+	* The network takes ownership of the buffer. A previously loaded network is unloaded first.
+	* @return An error if the file is malformed; the network is empty in that case.
+	*/
+	CARBON_MESH_EXPORT ValidationResult Load( std::vector<uint8_t> file );
+
+	/** @brief Returns the description of the root network of the file, or nullptr if no network is loaded. */
+	[[nodiscard]] CARBON_MESH_EXPORT const can::NetworkData* GetData() const;
+
+	/** @brief Returns the metadata stored in the file, or nullptr if no network is loaded or the file has no
+	* metadata. */
+	[[nodiscard]] CARBON_MESH_EXPORT const cmf::Metadata* GetMetadata() const;
+
+	/** @brief Returns the loaded data of an external CMF asset in can::NetworkData::assets of the root network, or
+	* nullptr if it isn't loaded or is a CAN file. */
+	[[nodiscard]] CARBON_MESH_EXPORT const cmf::Data* GetAssetData( uint32_t assetIndex ) const;
+
+	/** @brief Returns the skeleton: the embedded one, or the external one if it is loaded and found. Returns nullptr
+	* otherwise. */
+	[[nodiscard]] CARBON_MESH_EXPORT const Skeleton* GetSkeleton() const;
+
+	/** @brief Returns the animation sampled by an AnimationSample node of the root network: the embedded one, or the
+	* external one if its asset is loaded and the animation is found. Returns nullptr otherwise. */
+	[[nodiscard]] CARBON_MESH_EXPORT const Animation* GetAnimation( const can::AnimationSampleNode& node ) const;
+
+	/** @brief Returns true if some assets are still loading. */
+	[[nodiscard]] CARBON_MESH_EXPORT bool HasPendingAssets() const;
+
+	/** @brief Returns descriptions of all problems that prevent the network from being evaluated. Assets that are
+	* still loading are not reported as errors. */
+	[[nodiscard]] CARBON_MESH_EXPORT std::vector<std::string> GetErrors() const;
+
+	/** @brief Returns descriptions of problems the network works around when it is evaluated: animations that are
+	* not set, failed to load or are missing play the rest pose, missing bone masks weight all bones fully and weights
+	* of unknown bones are ignored. Referenced networks that are not set, failed to load or have errors play the rest
+	* pose; their problems are reported as warnings of the NetworkReference node. */
+	[[nodiscard]] CARBON_MESH_EXPORT std::vector<std::string> GetWarnings() const;
+
+	/** @brief Returns true if a network is loaded, all its assets are loaded and it has no errors (it may have
+	* warnings), so that
+	* AnimationNetworkInstance objects can be created. The network is prepared for evaluation when it becomes ready. */
+	[[nodiscard]] CARBON_MESH_EXPORT bool IsReady() const;
+
+private:
+	struct Problems;
+
+	friend class AnimationNetworkInstance;
+	friend struct detail::NetworkAccess;
+
+	void Unload();
+	void CompileIfReady();
+	void AddFileNetworks( uint32_t fileIndex, const can::Networks& networks );
+	void RequestAssets( uint32_t networkIndex );
+	void OnAssetLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cmf::Data* data );
+	void OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, const can::Networks* networks );
+	[[nodiscard]] const cmf::Data* GetAssetData( uint32_t networkIndex, uint32_t assetIndex ) const;
+	[[nodiscard]] const Animation* GetAnimation( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName ) const;
+	[[nodiscard]] uint32_t GetReferencedNetwork( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;
+	[[nodiscard]] std::string GetReferencedNetworkName( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;
+	[[nodiscard]] bool IsPlayable( uint32_t networkIndex ) const;
+	void CollectProblems( std::vector<std::string>* errors, std::vector<std::string>* warnings ) const;
+	void CollectNetworkProblems( uint32_t networkIndex, std::vector<uint32_t>& stack, Problems& problems ) const;
+	void ValidateNode( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
+	void ValidateAnimationReference( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName, const std::string& prefix, std::vector<std::string>& warnings ) const;
+	void ValidateBlendSpace( uint32_t networkIndex, const can::Graph& graph, const can::Node& node, const std::string& prefix, Problems& problems ) const;
+	void ValidateNetworkReference( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
+
+	AnimationAssetLoader* m_loader = nullptr;
+	/** Expires when the network is destroyed, so that late loader callbacks are ignored. */
+	std::shared_ptr<bool> m_aliveToken;
+	/** Identifies the current Load call, so that callbacks for a previously loaded file are ignored. */
+	uint32_t m_loadId = 0;
+	/** Nonzero while assets are requested, so that callbacks invoked during the requests don't compile the network
+	* before all requests are made. */
+	uint32_t m_requestDepth = 0;
+	std::vector<uint8_t> m_file;
+	const can::NetworkData* m_data = nullptr;
+	/** The networks of the loaded file (the root network first) followed by the networks of the referenced files. */
+	std::vector<detail::LoadedNetwork> m_networks;
+	/** The loaded file followed by the referenced CAN files, each path once. */
+	std::vector<detail::LoadedNetworkFile> m_files;
+	/** Evaluation data shared by all instances; created when the network becomes ready. */
+	std::unique_ptr<detail::CompiledNetwork> m_compiled;
+	/** Problems found while preparing the network for evaluation. */
+	std::vector<std::string> m_compileErrors;
+};
+
+}
