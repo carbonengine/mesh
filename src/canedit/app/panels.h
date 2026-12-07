@@ -44,6 +44,17 @@ private:
 	void DrawExpression( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationExpressionSettings& settings );
 	void DrawNetworkReference( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationNetworkReferenceSettings& settings );
 	static void DrawBoneWeights( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBoneWeightsSettings& settings );
+	/** Labels of the controls drawn by DrawNamedWeights. */
+	struct NamedWeightLabels
+	{
+		const char* defaultWeight = "";
+		/** Shown for an entry without a name. */
+		const char* emptyName = "";
+		const char* add = "";
+	};
+	/** Draws a default weight and a list of weights by name, of bones or blend shapes, offering names to pick from.
+	* set applies edited weights and the default weight to the node. */
+	static void DrawNamedWeights( AppContext& context, std::vector<cmf::AnimationNamedBoneWeight> weights, float defaultWeight, const std::vector<std::string>& names, const NamedWeightLabels& labels, const std::function<cmf::ValidationResult( std::vector<cmf::AnimationNamedBoneWeight>, float )>& set );
 	static void DrawRandomSwitch( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationRandomSwitchSettings& settings );
 	static void DrawInputConstants( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
 	static void DrawStateMachine( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationStateMachineSettings& settings );

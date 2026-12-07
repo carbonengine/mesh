@@ -52,6 +52,9 @@ public:
 	void DrawViewport();
 	/** Draws play controls and the time line. */
 	void DrawTimeline();
+	/** Draws the blend shape weights of the evaluated pose, read-only. Draws nothing if the network animates no blend
+	* shapes. */
+	void DrawBlendShapes() const;
 
 	/** Forgets the network and the model, so that they are loaded again (for example after the asset paths changed). */
 	void Reload();
@@ -72,6 +75,9 @@ public:
 	[[nodiscard]] bool GetBlend2DInput( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkInstance::Blend2DInput& input ) const;
 	/** Problems of the preview itself, such as preview meshes that failed to load. */
 	[[nodiscard]] const std::vector<std::string>& GetModelErrors() const;
+	/** Names of the blend shapes animated by the network, sorted. They are kept from the last network that could be
+	* evaluated while the network can't be. */
+	[[nodiscard]] const std::vector<std::string>& GetBlendShapeNames() const;
 
 	/** Preview values of the control parameters, by name. */
 	[[nodiscard]] float GetParameterValue( const cmf::AnimationParameter& parameter ) const;
@@ -116,6 +122,8 @@ private:
 	double m_changeTime = 0.0;
 	std::map<std::string, float> m_parameterValues;
 	cmf::SkeletonPose m_pose;
+	/** Blend shapes of the last network that could be evaluated. */
+	std::vector<std::string> m_blendShapeNames;
 
 	// Playback
 	bool m_playing = true;

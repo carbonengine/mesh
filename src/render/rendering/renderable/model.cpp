@@ -5,6 +5,8 @@
 #include "../models/boundingBox.h"
 #include "../models/primitiveEffects.h"
 
+#include <algorithm>
+
 
 namespace
 {
@@ -146,6 +148,37 @@ void ModelRenderable::SetLodOverride( int32_t lod )
 			// the selected lod applies to all meshes, clamp it to the lods this mesh actually has
 			mesh.SetLod( std::min( static_cast<uint32_t>( lod ), static_cast<uint32_t>( lods.size() - 1 ) ) );
 		}
+	}
+}
+
+void ModelRenderable::SetMorphWeights( const std::vector<std::string>& names, const float* weights )
+{
+	if( names != m_morphNames || m_morphNameIndices.size() != m_meshes.size() )
+	{
+		m_morphNames = names;
+		m_morphNameIndices.assign( m_meshes.size(), {} );
+		for( size_t m = 0; m < m_meshes.size(); ++m )
+		{
+			for( const auto& target : m_meshes[m].GetCmfMesh().morphTargets.targets )
+			{
+				const auto it = std::find_if( names.begin(), names.end(), [&target]( const std::string& name ) { return cmf::ToStdStringView( target.name ) == name; } );
+				m_morphNameIndices[m].push_back( it == names.end() ? NO_MORPH_NAME : static_cast<uint32_t>( it - names.begin() ) );
+			}
+		}
+	}
+	for( size_t m = 0; m < m_meshes.size(); ++m )
+	{
+		const auto& indices = m_morphNameIndices[m];
+		if( indices.empty() )
+		{
+			continue;
+		}
+		m_morphWeights.resize( indices.size() );
+		for( size_t i = 0; i < indices.size(); ++i )
+		{
+			m_morphWeights[i] = indices[i] == NO_MORPH_NAME || weights == nullptr ? 0.f : weights[indices[i]];
+		}
+		m_meshes[m].SetMorphWeights( m_morphWeights );
 	}
 }
 

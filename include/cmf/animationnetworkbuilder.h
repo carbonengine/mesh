@@ -80,10 +80,10 @@ struct AnimationEdge
 	AnimationSocketRef to;
 };
 
-/** @brief Weight of a single bone, referenced by name. */
+/** @brief Weight of a single bone or blend shape, referenced by name. */
 struct AnimationNamedBoneWeight
 {
-	/** Bone name in the network skeleton. */
+	/** Bone name in the network skeleton, or blend shape name (see AnimationBoneWeightsSettings::blendShapeWeights). */
 	std::string bone;
 	/** Bone weight. */
 	float weight = 1.f;
@@ -154,6 +154,8 @@ struct AnimationNamedBoneWeightsSettings
 {
 	/** Name of the skeleton bone mask. */
 	std::string maskName;
+	/** Weight of all blend shapes; skeleton bone masks only weight bones. */
+	float blendShapeWeight = 0.f;
 };
 
 /** @brief Settings of BoneWeights nodes. */
@@ -163,6 +165,11 @@ struct AnimationBoneWeightsSettings
 	std::vector<AnimationNamedBoneWeight> weights;
 	/** Weight of bones not listed in weights. */
 	float defaultWeight = 0.f;
+	/** Weights of individual blend shapes, by blend shape name. Blend shapes the network doesn't animate are
+	* ignored. */
+	std::vector<AnimationNamedBoneWeight> blendShapeWeights;
+	/** Weight of blend shapes not listed in blendShapeWeights. */
+	float blendShapeDefaultWeight = 0.f;
 };
 
 /** @brief Settings of Expression nodes. */
@@ -573,8 +580,14 @@ public:
 	/** @brief Sets the skeleton bone mask name used by a NamedBoneWeights node. */
 	CARBON_MESH_EXPORT ValidationResult SetBoneMask( AnimationNodeId node, std::string_view maskName );
 
+	/** @brief Sets the weight a NamedBoneWeights node gives all blend shapes. */
+	CARBON_MESH_EXPORT ValidationResult SetMaskBlendShapeWeight( AnimationNodeId node, float weight );
+
 	/** @brief Sets the per-bone weights of a BoneWeights node. */
 	CARBON_MESH_EXPORT ValidationResult SetBoneWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight );
+
+	/** @brief Sets the per-blend shape weights of a BoneWeights node and the weight of the blend shapes not listed. */
+	CARBON_MESH_EXPORT ValidationResult SetBlendShapeWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight );
 
 	/** @brief Sets the expression of an Expression node.
 	* The expression is parsed immediately; parse errors are returned and leave the node unchanged.

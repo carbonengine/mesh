@@ -395,7 +395,8 @@ TEST_F( NetworkFixture, MinimalNetworkIsReady )
 TEST_F( NetworkFixture, ErrorsDescribeProblems )
 {
 	cmf::AnimationNetworkBuilder network( loader );
-	EXPECT_TRUE( HasErrorContaining( network, "No skeleton" ) );
+	// Networks without a skeleton only animate blend shapes
+	EXPECT_FALSE( HasErrorContaining( network, "skeleton" ) );
 	EXPECT_TRUE( HasErrorContaining( network, "no Output node" ) );
 
 	const auto output = SetUpNetwork( network );

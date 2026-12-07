@@ -52,4 +52,38 @@ inline void BlendAdditiveTransformsWeighted( Transform* out, const Transform* po
 	}
 }
 
+// Blend shape weight kernels: the scalar counterparts of the transform kernels above. Weights are not clamped.
+
+inline void BlendShapeWeights( float* out, const float* poseA, const float* poseB, size_t count, float alpha )
+{
+	for( size_t i = 0; i < count; ++i )
+	{
+		out[i] = poseA[i] + ( poseB[i] - poseA[i] ) * alpha;
+	}
+}
+
+inline void BlendShapeWeightsWeighted( float* out, const float* poseA, const float* poseB, const float* masks, size_t count, float alpha )
+{
+	for( size_t i = 0; i < count; ++i )
+	{
+		out[i] = poseA[i] + ( poseB[i] - poseA[i] ) * masks[i] * alpha;
+	}
+}
+
+inline void BlendAdditiveShapeWeights( float* out, const float* pose, const float* base, const float* additive, size_t count, float alpha )
+{
+	for( size_t i = 0; i < count; ++i )
+	{
+		out[i] = pose[i] + ( additive[i] - base[i] ) * alpha;
+	}
+}
+
+inline void BlendAdditiveShapeWeightsWeighted( float* out, const float* pose, const float* base, const float* additive, const float* masks, size_t count, float alpha )
+{
+	for( size_t i = 0; i < count; ++i )
+	{
+		out[i] = pose[i] + ( additive[i] - base[i] ) * masks[i] * alpha;
+	}
+}
+
 }

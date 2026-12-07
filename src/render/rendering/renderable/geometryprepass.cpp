@@ -112,6 +112,21 @@ void GeometryPrePass::SetMorphWeight( size_t morphIndex, float weight )
 	m_weightBuffer.SetData( m_renderer.get(), (const uint8_t*)m_weights.data(), (uint32_t)( m_weights.size() * sizeof( float ) ) );
 }
 
+void GeometryPrePass::SetMorphWeights( const std::vector<float>& weights )
+{
+	if( weights.size() != m_weights.size() )
+	{
+		Log::Error( "SetMorphWeights: %zu weights given, morph count is %zu", weights.size(), m_weights.size() );
+		return;
+	}
+	if( weights == m_weights )
+	{
+		return;
+	}
+	m_weights = weights;
+	m_weightBuffer.SetData( m_renderer.get(), reinterpret_cast<const uint8_t*>( m_weights.data() ), static_cast<uint32_t>( m_weights.size() * sizeof( float ) ) ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): the buffer takes raw bytes
+}
+
 void GeometryPrePass::SetSkeletonPose( const std::array<Matrix, 0xFF>& boneTransforms )
 {
 	if( !m_hasBoneIndices )

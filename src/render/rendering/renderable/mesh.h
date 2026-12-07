@@ -44,6 +44,8 @@ public:
 	void SetAudioOcclusion( bool enabled );
 	void SetShowBoundingBox( bool enabled );
 	void SetMorphWeight( uint32_t morphIndex, float weight );
+	/// Sets the weights of all morph targets, one per morph target of the mesh, with a single upload
+	void SetMorphWeights( const std::vector<float>& weights );
 
 	/// The vertex element usage indices of the normal/tangent/binormal debug axes, in the order used by SetShow* functions
 	[[nodiscard]] const std::vector<uint32_t>& GetNormalAxisUsages() const;

@@ -28,9 +28,10 @@ enum class PoseOpType : uint8_t;
 /** @brief Evaluates an AnimationNetwork for one animated object.
 *
 * Create one instance per animated object. Each frame, set the control parameters, call Update with the elapsed
-* time and Evaluate to compute the pose. The instance keeps the playback state of the network: the playhead of every
-* AnimationSample node and of every animation of the blend space nodes, the smoothed inputs of these nodes, the
-* selection of every RandomSwitch node and the states of every StateMachine node.
+* time and Evaluate to compute the pose: the local bone transforms of the skeleton and the weights of the blend shapes
+* the network animates (see AnimationNetwork::GetBlendShapeName). The instance keeps the playback state of the
+* network: the playhead of every AnimationSample node and of every animation of the blend space nodes, the smoothed
+* inputs of these nodes, the selection of every RandomSwitch node and the states of every StateMachine node.
 *
 * Update advances the time and makes all decisions: it applies the parameter values, takes StateMachine transitions,
 * rerolls RandomSwitch nodes and decides which nodes contribute to the pose. Evaluate only computes the pose decided
@@ -97,15 +98,30 @@ public:
 	/** @brief Returns the total time passed to Update. */
 	[[nodiscard]] CARBON_MESH_EXPORT float GetTime() const;
 
-	/** @brief Returns the number of skeleton bones, 0 for invalid instances. */
+	/** @brief Returns the number of skeleton bones, 0 for invalid instances and networks without a skeleton. */
 	[[nodiscard]] CARBON_MESH_EXPORT uint32_t GetBoneCount() const;
 
 	/** @brief Returns the local bone transforms computed by the last Evaluate call, one per skeleton bone, or nullptr
-	* if Evaluate hasn't succeeded yet. The data is valid until the next Evaluate call. */
+	* if Evaluate hasn't succeeded yet or the network has no skeleton. The data is valid until the next Evaluate
+	* call. */
 	[[nodiscard]] CARBON_MESH_EXPORT const Transform* GetLocalTransforms() const;
 
-	/** @brief Copies the pose computed by the last Evaluate call. */
+	/** @brief Copies the bone transforms computed by the last Evaluate call. For networks without a skeleton, the pose
+	* has no skeleton and no bones. */
 	CARBON_MESH_EXPORT void GetPose( SkeletonPose& pose ) const;
+
+	/** @brief Returns the number of blend shapes the network animates, 0 for invalid instances. The same as
+	* AnimationNetwork::GetBlendShapeCount. */
+	[[nodiscard]] CARBON_MESH_EXPORT uint32_t GetBlendShapeCount() const;
+
+	/** @brief Returns the blend shape weights computed by the last Evaluate call, one per blend shape in the order of
+	* AnimationNetwork::GetBlendShapeName, or nullptr if Evaluate hasn't succeeded yet or the network animates no
+	* blend shapes. The data is valid until the next Evaluate call.
+	*
+	* Blend shapes an animation doesn't animate have weight 0 in its pose. Weights are not clamped: blending and
+	* additive blending can produce weights outside of the range of the animations.
+	*/
+	[[nodiscard]] CARBON_MESH_EXPORT const float* GetBlendShapeWeights() const;
 
 	/** @brief Returns the current state of a StateMachine node, for example to show it in an editor.
 	* @param graphIndex Index of the graph containing the node in can::NetworkData::graphs (the same as the index in
@@ -197,6 +213,14 @@ private:
 	void PropagateCycles();
 	void ExecuteOperations();
 	[[nodiscard]] Transform* GetPoseSlot( uint32_t slot ) const;
+	[[nodiscard]] float* GetBlendShapeSlot( uint32_t slot ) const;
+	/** Bone transforms and blend shape weights of the output of an operation. */
+	[[nodiscard]] const Transform* GetOutputTransforms( uint32_t opIndex ) const;
+	[[nodiscard]] const float* GetOutputBlendShapes( uint32_t opIndex ) const;
+	[[nodiscard]] const Transform* GetSlotTransforms( uint32_t slot ) const;
+	[[nodiscard]] const float* GetSlotBlendShapes( uint32_t slot ) const;
+	/** Weight array of an operation with bone weights, or nullptr. */
+	[[nodiscard]] const float* GetBoneWeights( uint32_t opIndex ) const;
 	void MarkInput( uint32_t inputOpIndex, float weight );
 	void SynchronizeGroups();
 	void ChooseSyncLeaders();
@@ -231,10 +255,11 @@ private:
 	void ExecuteStateMachine( uint32_t opIndex );
 	void ExecuteBlendSpace( uint32_t opIndex );
 	void ExecuteAdditiveBlendSpace( uint32_t opIndex );
+	void ExecuteAdditiveBlendSpaceShapes( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha );
 	void UpdateStateMachines( float deltaTime );
 	[[nodiscard]] bool IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex );
 	void EnterState( uint32_t machineIndex, uint32_t state, float duration );
-	void SampleAnimation( uint32_t sampleIndex, Transform* output );
+	void SampleAnimation( uint32_t sampleIndex, Transform* output, float* blendShapes );
 	[[nodiscard]] float GetSampleTime( uint32_t sampleIndex ) const;
 	[[nodiscard]] uint32_t GetSwitchSelection( uint32_t opIndex ) const;
 	void Reroll( uint32_t randomSwitchIndex );
@@ -254,7 +279,9 @@ private:
 	detail::StateMachineState* m_stateMachineStates = nullptr;
 	detail::StateMachineLayer* m_stateMachineLayers = nullptr;
 	detail::BlendSpaceState* m_blendSpaceStates = nullptr;
-	const Transform** m_opOutputs = nullptr;
+	/** Pose slot holding the output of each operation: its own slot, the slot of an input it passes through, or
+	* REST_POSE_SLOT. */
+	uint32_t* m_opOutputs = nullptr;
 	uint8_t* m_opFlags = nullptr;
 	/** Switch, RandomSwitch: the input selected by the last Update. */
 	uint32_t* m_opSelections = nullptr;
@@ -262,8 +289,11 @@ private:
 	float* m_opWeights = nullptr;
 	detail::SyncGroupState* m_syncGroups = nullptr;
 	Transform* m_poseSlots = nullptr;
+	float* m_blendShapeSlots = nullptr;
+	CurveEvaluationCache<float>* m_blendShapeCaches = nullptr;
 	void* m_arena = nullptr;
-	const Transform* m_output = nullptr;
+	/** Pose slot of the output computed by the last Evaluate call, or can::NO_INDEX before the first one. */
+	uint32_t m_output = can::NO_INDEX;
 	float m_time = 0.f;
 	uint32_t m_random = 0;
 	/** Update has been called at least once, so the operations to evaluate are decided. */

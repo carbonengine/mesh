@@ -982,6 +982,11 @@ void Application::DrawLayout()
 		ImGui::BeginChild( "Parameters", { 0.f, settings.parametersHeight * scale }, panelFlags );
 		ImGui::SeparatorText( "Parameters" );
 		m_parameters.Draw( m_context );
+		if( !m_preview->GetBlendShapeNames().empty() )
+		{
+			ImGui::SeparatorText( "Blend Shapes" );
+			m_preview->DrawBlendShapes();
+		}
 		ImGui::EndChild();
 		Splitter( "##parametersSplitter", false, rightWidth, settings.parametersHeight, MIN_PANEL_SIZE, maxParameters );
 		ImGui::BeginChild( "Problems", { 0.f, 0.f }, panelFlags );

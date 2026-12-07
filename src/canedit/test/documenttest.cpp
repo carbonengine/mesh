@@ -39,6 +39,33 @@ std::vector<Vec2> GetPositions( const canedit::Document& document, const cmf::An
 	return positions;
 }
 
+using WeightPairs = std::vector<std::pair<std::string, float>>;
+
+WeightPairs ToPairs( const std::vector<cmf::AnimationNamedBoneWeight>& weights )
+{
+	WeightPairs pairs;
+	pairs.reserve( weights.size() );
+	for( const auto& weight : weights )
+	{
+		pairs.emplace_back( weight.bone, weight.weight );
+	}
+	return pairs;
+}
+
+/** Returns the settings of the first node of a graph that has settings of type T, or nullptr. */
+template <typename T>
+const T* FindSettings( const cmf::AnimationGraphBuilder& graph )
+{
+	for( const auto node : graph.GetNodes() )
+	{
+		if( const auto* settings = graph.GetSettings<T>( node ) )
+		{
+			return settings;
+		}
+	}
+	return nullptr;
+}
+
 std::vector<uint8_t> ReadFile( const std::filesystem::path& path )
 {
 	std::ifstream stream( path, std::ios::binary );
@@ -77,7 +104,7 @@ TEST_F( EditorFixture, NewDocumentHasAnOutputNode )
 	const auto& root = fresh.GetNetwork().GetRootGraph();
 	ASSERT_TRUE( root.GetOutputNode().IsSet() );
 	EXPECT_TRUE( fresh.GetNodePosition( root, root.GetOutputNode() ).has_value() );
-	EXPECT_TRUE( fresh.IsLocked() ) << "a new network has no skeleton";
+	EXPECT_FALSE( fresh.IsLocked() ) << "networks without a skeleton animate blend shapes";
 	EXPECT_FALSE( document.IsLocked() );
 }
 
@@ -234,6 +261,39 @@ TEST_F( EditorFixture, NodesWithoutPositionsAreLaidOut )
 
 	// The layout only depends on the graph
 	EXPECT_EQ( canedit::ComputeAutoLayout( loadedRoot ), canedit::ComputeAutoLayout( loadedRoot ) );
+}
+
+TEST_F( EditorFixture, BlendShapeWeightsSurviveSavingAndLoading )
+{
+	auto& root = Root();
+	const auto weights = root.AddNode( cmf::AnimationNodeType::BoneWeights );
+	ASSERT_TRUE( root.SetBoneWeights( weights, { { "Child", BLEND_WEIGHT } }, 1.f ) );
+	ASSERT_TRUE( root.SetBlendShapeWeights( weights, { { "smile", BLEND_WEIGHT } }, 0.f ) );
+	const auto mask = root.AddNode( cmf::AnimationNodeType::NamedBoneWeights );
+	ASSERT_TRUE( root.SetBoneMask( mask, networktest::MASK_NAME ) );
+	ASSERT_TRUE( root.SetMaskBlendShapeWeight( mask, BLEND_WEIGHT ) );
+
+	const auto path = directory.GetPath() / "network.cane";
+	std::string error;
+	ASSERT_TRUE( document.SaveFile( path, error ) ) << error;
+	canedit::Document loaded( loader, resolver );
+	ASSERT_TRUE( loaded.LoadFile( path, error ) ) << error;
+	// The loaded document stores the network completely, including the blend shape weights
+	EXPECT_EQ( networktest::SaveNetwork( loaded.GetNetwork() ), networktest::SaveNetwork( document.GetNetwork() ) );
+	const auto& loadedRoot = loaded.GetNetwork().GetRootGraph();
+	const auto* loadedWeights = FindSettings<cmf::AnimationBoneWeightsSettings>( loadedRoot );
+	ASSERT_NE( loadedWeights, nullptr );
+	EXPECT_EQ( ToPairs( loadedWeights->blendShapeWeights ), ( WeightPairs{ { "smile", BLEND_WEIGHT } } ) );
+	const auto* loadedMask = FindSettings<cmf::AnimationNamedBoneWeightsSettings>( loadedRoot );
+	ASSERT_NE( loadedMask, nullptr );
+	EXPECT_EQ( loadedMask->blendShapeWeight, BLEND_WEIGHT );
+}
+
+TEST_F( EditorFixture, DocumentWithoutSkeletonIsNotLocked )
+{
+	document.GetNetwork().SetSkeleton( "", "" );
+	EXPECT_FALSE( document.IsLocked() );
+	EXPECT_TRUE( session.CanEdit() );
 }
 
 TEST_F( EditorFixture, MissingSkeletonLocksTheDocument )

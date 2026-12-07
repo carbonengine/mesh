@@ -7,7 +7,9 @@
 #include <cmf/utils.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdio>
 
 namespace canedit
 {
@@ -29,6 +31,8 @@ constexpr float SEEK_STEP = 1.f / 60.f;
 constexpr float CLEAR_COLOR = 0.16f;
 /** Smallest radius of the model bounds used to place the camera. */
 constexpr float MIN_RADIUS = 1e-3f;
+/** Size of the text buffer of a blend shape weight. */
+constexpr size_t WEIGHT_TEXT_SIZE = 32;
 
 std::shared_ptr<CmfContent> MakeContent( const std::vector<uint8_t>& bytes, const std::string& reference )
 {
@@ -183,6 +187,11 @@ void PreviewController::StartInstance()
 		return;
 	}
 	m_instance = std::make_unique<cmf::AnimationNetworkInstance>( m_network );
+	m_blendShapeNames.clear();
+	for( uint32_t i = 0; i < m_network.GetBlendShapeCount(); ++i )
+	{
+		m_blendShapeNames.emplace_back( m_network.GetBlendShapeName( i ) );
+	}
 	for( const auto& [name, value] : m_parameterValues )
 	{
 		const auto index = m_instance->FindParameter( name );
@@ -246,9 +255,11 @@ void PreviewController::ApplyPose( const cmf::AnimationNetworkBuilder& builder )
 	{
 		return;
 	}
+	const float* blendShapeWeights = nullptr;
 	if( m_instance && m_instance->IsValid() && m_instance->Evaluate() )
 	{
 		m_instance->GetPose( m_pose );
+		blendShapeWeights = m_instance->GetBlendShapeWeights();
 	}
 	else if( const auto* skeleton = builder.GetSkeleton() )
 	{
@@ -257,17 +268,22 @@ void PreviewController::ApplyPose( const cmf::AnimationNetworkBuilder& builder )
 	}
 	else
 	{
-		return;
+		m_pose = {};
 	}
-	// Every model is bound to the network skeleton by bone names, so all of them take the same pose
+	// Every model is bound to the network skeleton by bone names, so all of them take the same pose. Morph targets are
+	// bound to the blend shapes by name; the others, and all of them without an evaluated pose, have weight 0.
 	for( size_t m = 0; m < m_scene.GetModelCount(); ++m )
 	{
 		auto& model = m_scene.GetModel( m );
 		const auto& content = model.GetContent();
-		for( size_t i = 0; i < content->m_cmfData->skeletons.size(); ++i )
+		if( m_pose.skeleton != nullptr )
 		{
-			model.SetPose( static_cast<uint8_t>( i ), m_pose );
+			for( size_t i = 0; i < content->m_cmfData->skeletons.size(); ++i )
+			{
+				model.SetPose( static_cast<uint8_t>( i ), m_pose );
+			}
 		}
+		model.SetMorphWeights( m_blendShapeNames, blendShapeWeights );
 	}
 }
 
@@ -476,6 +492,39 @@ bool PreviewController::GetBlend2DInput( const cmf::AnimationNetworkBuilder& bui
 const std::vector<std::string>& PreviewController::GetModelErrors() const
 {
 	return m_modelErrors;
+}
+
+const std::vector<std::string>& PreviewController::GetBlendShapeNames() const
+{
+	return m_blendShapeNames;
+}
+
+void PreviewController::DrawBlendShapes() const
+{
+	if( m_blendShapeNames.empty() )
+	{
+		return;
+	}
+	const float* weights = m_instance && m_instance->IsValid() ? m_instance->GetBlendShapeWeights() : nullptr;
+	if( !ImGui::BeginTable( "##blendShapes", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg ) )
+	{
+		return;
+	}
+	ImGui::TableSetupColumn( "Blend shape", ImGuiTableColumnFlags_WidthStretch, 1.f );
+	ImGui::TableSetupColumn( "Weight", ImGuiTableColumnFlags_WidthStretch, 1.f );
+	for( size_t i = 0; i < m_blendShapeNames.size(); ++i )
+	{
+		ImGui::TableNextRow();
+		ImGui::TableNextColumn();
+		ImGui::TextUnformatted( m_blendShapeNames[i].c_str() );
+		ImGui::TableNextColumn();
+		// Weights are not clamped; the bar shows [0, 1] and the text the exact value
+		const float weight = weights == nullptr ? 0.f : weights[i];
+		std::array<char, WEIGHT_TEXT_SIZE> text = {};
+		std::snprintf( text.data(), text.size(), "%.3f", static_cast<double>( weight ) ); // NOLINT(cppcoreguidelines-pro-type-vararg): formatting a number
+		ImGui::ProgressBar( std::clamp( weight, 0.f, 1.f ), { -1.f, 0.f }, text.data() );
+	}
+	ImGui::EndTable();
 }
 
 float PreviewController::GetParameterValue( const cmf::AnimationParameter& parameter ) const

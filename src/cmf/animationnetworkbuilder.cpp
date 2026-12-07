@@ -1223,6 +1223,19 @@ ValidationResult AnimationGraphBuilder::SetBoneMask( AnimationNodeId node, std::
 	return Ok();
 }
 
+ValidationResult AnimationGraphBuilder::SetMaskBlendShapeWeight( AnimationNodeId node, float weight )
+{
+	ValidationResult result;
+	auto* slot = FindSlot( node, AnimationNodeType::NamedBoneWeights, result );
+	if( !slot )
+	{
+		return result;
+	}
+	std::get<AnimationNamedBoneWeightsSettings>( slot->node.settings ).blendShapeWeight = weight;
+	MarkModified();
+	return Ok();
+}
+
 ValidationResult AnimationGraphBuilder::SetBoneWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight )
 {
 	ValidationResult result;
@@ -1234,6 +1247,21 @@ ValidationResult AnimationGraphBuilder::SetBoneWeights( AnimationNodeId node, st
 	auto& settings = std::get<AnimationBoneWeightsSettings>( slot->node.settings );
 	settings.weights = std::move( weights );
 	settings.defaultWeight = defaultWeight;
+	MarkModified();
+	return Ok();
+}
+
+ValidationResult AnimationGraphBuilder::SetBlendShapeWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight )
+{
+	ValidationResult result;
+	auto* slot = FindSlot( node, AnimationNodeType::BoneWeights, result );
+	if( !slot )
+	{
+		return result;
+	}
+	auto& settings = std::get<AnimationBoneWeightsSettings>( slot->node.settings );
+	settings.blendShapeWeights = std::move( weights );
+	settings.blendShapeDefaultWeight = defaultWeight;
 	MarkModified();
 	return Ok();
 }
@@ -1955,11 +1983,8 @@ void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsO
 {
 	std::vector<std::string> errors;
 	std::vector<std::string> warnings;
-	if( m_skeletonPath.empty() )
-	{
-		errors.emplace_back( "No skeleton is set" );
-	}
-	else
+	// Networks without a skeleton only animate blend shapes
+	if( !m_skeletonPath.empty() )
 	{
 		const auto& entry = m_assets.find( m_skeletonPath )->second;
 		if( entry.state == AssetState::Failed )
@@ -2418,7 +2443,9 @@ void AnimationNetworkBuilder::ValidateNetworkReference( const AnimationGraphBuil
 	const auto& network = entry.networks->networks[0];
 	// An embedded skeleton is only known by name
 	const auto targetPath = network.skeletonAsset == can::NO_INDEX ? std::string_view() : ToStdStringView( network.assets[network.skeletonAsset].path );
-	const bool sameSkeleton = ToStdStringView( network.skeletonName ) == m_skeletonName && ( targetPath.empty() || m_skeletonPath.empty() || targetPath == m_skeletonPath );
+	// A network without a skeleton only animates blend shapes, so it can be evaluated with any skeleton
+	const bool hasSkeleton = network.skeletonAsset != can::NO_INDEX || !network.skeleton.empty();
+	const bool sameSkeleton = !hasSkeleton || ( ToStdStringView( network.skeletonName ) == m_skeletonName && ( targetPath.empty() || m_skeletonPath.empty() || targetPath == m_skeletonPath ) );
 	if( !sameSkeleton )
 	{
 		warnings.push_back( prefix + "network '" + path + "' uses a different skeleton" );
@@ -2739,6 +2766,11 @@ private:
 		const auto& path = m_builder->m_skeletonPath;
 		const auto& name = m_builder->m_skeletonName;
 		m_data.skeletonName = m_allocator.AllocateString( name );
+		if( path.empty() )
+		{
+			// A network without a skeleton
+			return;
+		}
 		const auto embedded = m_builder->m_embeddedAssets.find( path );
 		if( embedded == m_builder->m_embeddedAssets.end() )
 		{
@@ -3038,20 +3070,31 @@ private:
 
 	uint32_t WriteSettings( const AnimationNamedBoneWeightsSettings& settings, can::Graph& graph )
 	{
-		return AddNodeData( graph.namedBoneWeightsNodes, can::NamedBoneWeightsNode{ m_allocator.AllocateString( settings.maskName ) } );
+		can::NamedBoneWeightsNode data;
+		data.maskName = m_allocator.AllocateString( settings.maskName );
+		data.blendShapeWeight = settings.blendShapeWeight;
+		return AddNodeData( graph.namedBoneWeightsNodes, data );
 	}
 
 	uint32_t WriteSettings( const AnimationBoneWeightsSettings& settings, can::Graph& graph )
 	{
 		can::BoneWeightsNode data;
 		data.defaultWeight = settings.defaultWeight;
-		data.weights = m_allocator.AllocateSpan<can::NamedBoneWeight>( settings.weights.size() );
-		for( size_t i = 0; i < settings.weights.size(); ++i )
-		{
-			data.weights[i].bone = m_allocator.AllocateString( settings.weights[i].bone );
-			data.weights[i].weight = settings.weights[i].weight;
-		}
+		data.blendShapeDefaultWeight = settings.blendShapeDefaultWeight;
+		data.weights = WriteNamedWeights( settings.weights );
+		data.blendShapeWeights = WriteNamedWeights( settings.blendShapeWeights );
 		return AddNodeData( graph.boneWeightsNodes, data );
+	}
+
+	Span<can::NamedBoneWeight> WriteNamedWeights( const std::vector<AnimationNamedBoneWeight>& weights )
+	{
+		auto result = m_allocator.AllocateSpan<can::NamedBoneWeight>( weights.size() );
+		for( size_t i = 0; i < weights.size(); ++i )
+		{
+			result[i].bone = m_allocator.AllocateString( weights[i].bone );
+			result[i].weight = weights[i].weight;
+		}
+		return result;
 	}
 
 	uint32_t WriteSettings( const AnimationExpressionSettings& settings, can::Graph& graph )

@@ -713,7 +713,7 @@ void PropertiesPanel::DrawNetwork( AppContext& context )
 	SectionHeader( "Skeleton" );
 	if( document.IsLocked() )
 	{
-		ImGui::TextColored( ERROR_TEXT, "%s", network.GetSkeletonPath().empty() ? "Set the skeleton the network animates." : "The skeleton is missing. Fix the reference to edit the network." );
+		ImGui::TextColored( ERROR_TEXT, "%s", "The skeleton is missing. Fix the reference to edit the network." );
 	}
 	std::string reference;
 	ImGui::SetNextItemWidth( -ImGui::GetFrameHeight() * BROWSE_BUTTON_SPACE );
@@ -1388,6 +1388,16 @@ void PropertiesPanel::DrawBoneMask( AppContext& context, cmf::AnimationGraphBuil
 		const ScopedEdit edit( session );
 		ReportResult( context, graph.SetBoneMask( node, maskName ) );
 	}
+	float blendShapeWeight = settings.blendShapeWeight;
+	if( ImGui::DragFloat( "Blend shape weight", &blendShapeWeight, DRAG_SPEED, 0.f, 1.f ) )
+	{
+		ReportResult( context, graph.SetMaskBlendShapeWeight( node, blendShapeWeight ) );
+	}
+	TrackEdit( session );
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Weight of all blend shapes. Bone masks only weight bones." );
+	}
 }
 
 void PropertiesPanel::DrawSample( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationSampleSettings& settings )
@@ -1556,37 +1566,52 @@ void PropertiesPanel::DrawRandomSwitch( AppContext& context, cmf::AnimationGraph
 
 void PropertiesPanel::DrawBoneWeights( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationBoneWeightsSettings& settings )
 {
-	auto& session = *context.session;
-	auto weights = settings.weights;
-	float defaultWeight = settings.defaultWeight;
-	if( ImGui::DragFloat( "Default weight", &defaultWeight, DRAG_SPEED, 0.f, 1.f ) )
-	{
-		ReportResult( context, graph.SetBoneWeights( node, weights, defaultWeight ) );
-	}
-	TrackEdit( session );
-
 	std::vector<std::string> bones;
 	if( const auto* skeleton = context.document->GetNetwork().GetSkeleton() )
 	{
 		bones = ToNames( skeleton->bones );
 	}
+	ImGui::PushID( "bones" );
+	DrawNamedWeights( context, settings.weights, settings.defaultWeight, bones, { "Default weight", "<bone>", "Add Bone" }, [&graph, node]( std::vector<cmf::AnimationNamedBoneWeight> weights, float defaultWeight ) {
+		return graph.SetBoneWeights( node, std::move( weights ), defaultWeight );
+	} );
+	ImGui::PopID();
+
+	// The blend shapes are known once the preview network has been built; names can be picked from them
+	SectionHeader( "Blend Shapes" );
+	ImGui::PushID( "blendShapes" );
+	DrawNamedWeights( context, settings.blendShapeWeights, settings.blendShapeDefaultWeight, context.preview->GetBlendShapeNames(), { "Default weight", "<blend shape>", "Add Blend Shape" }, [&graph, node]( std::vector<cmf::AnimationNamedBoneWeight> weights, float defaultWeight ) {
+		return graph.SetBlendShapeWeights( node, std::move( weights ), defaultWeight );
+	} );
+	ImGui::PopID();
+}
+
+void PropertiesPanel::DrawNamedWeights( AppContext& context, std::vector<cmf::AnimationNamedBoneWeight> weights, float defaultWeight, const std::vector<std::string>& names, const NamedWeightLabels& labels, const std::function<cmf::ValidationResult( std::vector<cmf::AnimationNamedBoneWeight>, float )>& set )
+{
+	auto& session = *context.session;
+	if( ImGui::DragFloat( labels.defaultWeight, &defaultWeight, DRAG_SPEED, 0.f, 1.f ) )
+	{
+		ReportResult( context, set( weights, defaultWeight ) );
+	}
+	TrackEdit( session );
+
 	std::optional<size_t> removed;
 	for( size_t i = 0; i < weights.size(); ++i )
 	{
 		ImGui::PushID( static_cast<int>( i ) );
 		ImGui::SetNextItemWidth( ImGui::GetContentRegionAvail().x * HALF );
-		std::string bone;
-		if( NameCombo( "##bone", weights[i].bone, bones, "<bone>", bone ) )
+		std::string name;
+		if( NameCombo( "##name", weights[i].bone, names, labels.emptyName, name ) )
 		{
 			const ScopedEdit edit( session );
-			weights[i].bone = bone;
-			ReportResult( context, graph.SetBoneWeights( node, weights, defaultWeight ) );
+			weights[i].bone = name;
+			ReportResult( context, set( weights, defaultWeight ) );
 		}
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth( ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() * REMOVE_BUTTON_SPACE );
 		if( ImGui::DragFloat( "##weight", &weights[i].weight, DRAG_SPEED, 0.f, 1.f ) )
 		{
-			ReportResult( context, graph.SetBoneWeights( node, weights, defaultWeight ) );
+			ReportResult( context, set( weights, defaultWeight ) );
 		}
 		TrackEdit( session );
 		ImGui::SameLine();
@@ -1600,13 +1625,13 @@ void PropertiesPanel::DrawBoneWeights( AppContext& context, cmf::AnimationGraphB
 	{
 		const ScopedEdit edit( session );
 		weights.erase( weights.begin() + static_cast<std::ptrdiff_t>( *removed ) );
-		ReportResult( context, graph.SetBoneWeights( node, weights, defaultWeight ) );
+		ReportResult( context, set( weights, defaultWeight ) );
 	}
-	if( ImGui::Button( "Add Bone" ) )
+	if( ImGui::Button( labels.add ) )
 	{
 		const ScopedEdit edit( session );
-		weights.push_back( { bones.empty() ? std::string() : bones.front(), 1.f } );
-		ReportResult( context, graph.SetBoneWeights( node, weights, defaultWeight ) );
+		weights.push_back( { names.empty() ? std::string() : names.front(), 1.f } );
+		ReportResult( context, set( weights, defaultWeight ) );
 	}
 }
 

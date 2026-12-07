@@ -11,6 +11,7 @@
 #include <cstring>
 #include <map>
 #include <numeric>
+#include <set>
 
 namespace cmf::detail
 {
@@ -77,11 +78,12 @@ public:
 		m_network( &network ),
 		m_data( network.GetData() ),
 		m_skeleton( network.GetSkeleton() ),
-		m_boneCount( static_cast<uint32_t>( m_skeleton->bones.size() ) ),
+		m_boneCount( m_skeleton ? static_cast<uint32_t>( m_skeleton->bones.size() ) : 0 ),
 		m_parameterCount( static_cast<uint32_t>( m_data->parameters.size() ) ),
 		m_errors( &errors )
 	{
 		AddScope( 0, { can::NO_INDEX, can::NO_INDEX, can::NO_INDEX } );
+		CollectBlendShapes();
 	}
 
 	std::unique_ptr<CompiledNetwork> Compile()
@@ -111,8 +113,12 @@ private:
 	const AnimationNetwork* m_network;
 	/** The root network. */
 	const can::NetworkData* m_data;
+	/** The network skeleton, or nullptr for networks without one. */
 	const Skeleton* m_skeleton;
 	uint32_t m_boneCount;
+	/** Names of the blend shapes animated by the network, sorted. */
+	std::vector<std::string> m_blendShapeNames;
+	uint32_t m_blendShapeCount = 0;
 	/** Number of parameters of the root network; they occupy the first float slots. */
 	uint32_t m_parameterCount;
 	std::vector<std::string>* m_errors;
@@ -131,9 +137,13 @@ private:
 	std::map<std::string, uint32_t> m_syncGroups;
 	std::vector<CurveBinding<Vector3>> m_vectorCurves;
 	std::vector<CurveBinding<Vector4>> m_quaternionCurves;
+	std::vector<CurveBinding<float>> m_blendShapeCurves;
 	std::vector<RandomSwitchInfo> m_randomSwitches;
 	std::vector<float> m_randomThresholds;
+	/** Bone weight arrays, GetWeightStride() values each. */
 	std::vector<float> m_boneWeights;
+	/** Number of arrays in m_boneWeights; they are empty in networks without bones and blend shapes. */
+	uint32_t m_boneWeightCount = 0;
 	std::vector<CcpParser::Program> m_programs;
 	std::vector<FloatOp> m_floatOps;
 	std::vector<StateMachineInfo> m_stateMachines;
@@ -142,6 +152,10 @@ private:
 	std::vector<float> m_blendSpacePositions;
 	std::vector<Blend2DLayout> m_blend2DLayouts;
 	std::vector<Transform> m_additiveBases;
+	/** Blend shape weights of the base poses in m_additiveBases. */
+	std::vector<float> m_additiveBaseWeights;
+	/** Number of base poses in m_additiveBases and m_additiveBaseWeights. */
+	uint32_t m_additiveBaseCount = 0;
 	/** Index in m_additiveBases of the inverse of the rest pose, or NO_INDEX until an animation uses it. */
 	uint32_t m_inverseRestBase = can::NO_INDEX;
 	std::vector<StateInfo> m_states;
@@ -195,6 +209,77 @@ private:
 			}
 		}
 		return index;
+	}
+
+	// Collects the blend shapes animated by the animations of all nodes of all scopes, whether the nodes contribute to
+	// the output or not, so that the set doesn't depend on the parameters or connections of the network
+	void CollectBlendShapes()
+	{
+		std::set<std::string, std::less<>> names;
+		const auto add = [&names]( const Animation* animation ) {
+			if( animation == nullptr )
+			{
+				return;
+			}
+			for( const auto& channel : animation->channels )
+			{
+				if( IsBlendShapeChannel( *animation, channel ) )
+				{
+					names.emplace( ToStdStringView( channel.target ) );
+				}
+			}
+		};
+		for( const auto& scope : m_scopes )
+		{
+			for( const auto& graph : scope.data->graphs )
+			{
+				for( const auto& node : graph.animationSampleNodes )
+				{
+					add( NetworkAccess::GetAnimation( *m_network, scope.network, node ) );
+				}
+				AddEntryBlendShapes( scope.network, graph.blend1DNodes, add );
+				AddEntryBlendShapes( scope.network, graph.blend2DNodes, add );
+				AddEntryBlendShapes( scope.network, graph.additiveBlend1DNodes, add );
+				AddEntryBlendShapes( scope.network, graph.additiveBlend2DNodes, add );
+			}
+		}
+		m_blendShapeNames.assign( names.begin(), names.end() );
+		m_blendShapeCount = static_cast<uint32_t>( m_blendShapeNames.size() );
+	}
+
+	template <typename Node, typename Add>
+	void AddEntryBlendShapes( uint32_t network, const Span<Node>& nodes, const Add& add ) const
+	{
+		for( const auto& node : nodes )
+		{
+			for( const auto& entry : node.entries )
+			{
+				add( NetworkAccess::GetAnimation( *m_network, network, entry ) );
+			}
+		}
+	}
+
+	// A channel animating a blend shape weight with a scalar curve
+	static bool IsBlendShapeChannel( const Animation& animation, const AnimationChannel& channel )
+	{
+		return channel.targetType == AnimationChannelTargetType::MorphTarget && !channel.target.empty() && channel.curveIndex < animation.curves.size() && animation.curves[channel.curveIndex].valueDimension == 1;
+	}
+
+	[[nodiscard]] uint32_t FindBlendShape( std::string_view name ) const
+	{
+		const auto it = std::lower_bound( m_blendShapeNames.begin(), m_blendShapeNames.end(), name, []( const std::string& a, std::string_view b ) { return a < b; } );
+		return it != m_blendShapeNames.end() && *it == name ? static_cast<uint32_t>( it - m_blendShapeNames.begin() ) : can::NO_INDEX;
+	}
+
+	[[nodiscard]] uint32_t FindSkeletonBone( std::string_view name ) const
+	{
+		return m_skeleton ? FindBone( *m_skeleton, name ) : can::NO_INDEX;
+	}
+
+	// Number of values in each bone weight array: the weights of the bones followed by the weights of the blend shapes
+	[[nodiscard]] size_t GetWeightStride() const
+	{
+		return static_cast<size_t>( m_boneCount ) + m_blendShapeCount;
 	}
 
 	[[nodiscard]] const can::NetworkData& GetData( const NodeRef& ref ) const
@@ -502,23 +587,36 @@ private:
 		}
 	}
 
+	// Adds a bone weight array with the bone weights set to boneWeight and the blend shape weights set to
+	// blendShapeWeight, and returns its index
+	uint32_t AddWeightArray( float boneWeight, float blendShapeWeight )
+	{
+		const auto offset = m_boneWeights.size();
+		m_boneWeights.resize( offset + m_boneCount, boneWeight );
+		m_boneWeights.resize( offset + GetWeightStride(), blendShapeWeight );
+		return m_boneWeightCount++;
+	}
+
+	[[nodiscard]] float& WeightArrayValue( uint32_t array, size_t value )
+	{
+		return m_boneWeights[array * GetWeightStride() + value];
+	}
+
 	uint32_t AddNamedBoneWeights( const NodeRef& ref )
 	{
 		const auto& data = GetNodeData<can::NamedBoneWeightsNode>( GetGraph( ref ), GetNode( ref ) );
-		const auto index = static_cast<uint32_t>( m_boneWeights.size() / m_boneCount );
-		const auto* mask = FindBoneMask( *m_skeleton, ToStdStringView( data.maskName ) );
-		if( mask == nullptr )
+		const auto* mask = m_skeleton ? FindBoneMask( *m_skeleton, ToStdStringView( data.maskName ) ) : nullptr;
+		// A missing mask weights all bones fully, like an unconnected weights input; the blend shapes always have the
+		// weight of the node
+		const auto index = AddWeightArray( mask == nullptr ? 1.f : 0.f, data.blendShapeWeight );
+		if( mask != nullptr )
 		{
-			// A missing mask weights all bones fully, like an unconnected weights input
-			m_boneWeights.resize( m_boneWeights.size() + m_boneCount, 1.f );
-			return index;
-		}
-		m_boneWeights.resize( m_boneWeights.size() + m_boneCount, 0.f );
-		for( const auto& weight : mask->weights )
-		{
-			if( weight.index < m_boneCount )
+			for( const auto& weight : mask->weights )
 			{
-				m_boneWeights[index * m_boneCount + weight.index] = weight.weight;
+				if( weight.index < m_boneCount )
+				{
+					WeightArrayValue( index, weight.index ) = weight.weight;
+				}
 			}
 		}
 		return index;
@@ -527,15 +625,23 @@ private:
 	uint32_t AddBoneWeights( const NodeRef& ref )
 	{
 		const auto& data = GetNodeData<can::BoneWeightsNode>( GetGraph( ref ), GetNode( ref ) );
-		const auto index = static_cast<uint32_t>( m_boneWeights.size() / m_boneCount );
-		m_boneWeights.resize( m_boneWeights.size() + m_boneCount, data.defaultWeight );
+		const auto index = AddWeightArray( data.defaultWeight, data.blendShapeDefaultWeight );
 		for( const auto& weight : data.weights )
 		{
-			const auto bone = FindBone( *m_skeleton, ToStdStringView( weight.bone ) );
+			const auto bone = FindSkeletonBone( ToStdStringView( weight.bone ) );
 			// Weights of bones that are not in the skeleton are ignored
 			if( bone != can::NO_INDEX )
 			{
-				m_boneWeights[index * m_boneCount + bone] = weight.weight;
+				WeightArrayValue( index, bone ) = weight.weight;
+			}
+		}
+		for( const auto& weight : data.blendShapeWeights )
+		{
+			const auto shape = FindBlendShape( ToStdStringView( weight.bone ) );
+			// Weights of blend shapes that the network doesn't animate are ignored
+			if( shape != can::NO_INDEX )
+			{
+				WeightArrayValue( index, m_boneCount + shape ) = weight.weight;
 			}
 		}
 		return index;
@@ -669,8 +775,8 @@ private:
 		return can::NO_INDEX;
 	}
 
-	// Adds the inverse of the base pose of an animation of an additive blend space and returns its index in
-	// m_additiveBases. Missing animations add nothing and have no base pose.
+	// Adds the inverse of the base pose of an animation of an additive blend space and its blend shape weights, and
+	// returns its index in m_additiveBases. Missing animations add nothing and have no base pose.
 	template <typename Entry>
 	uint32_t AddInverseBase( const Entry& entry, const Animation* animation )
 	{
@@ -682,24 +788,37 @@ private:
 		{
 			if( m_inverseRestBase == can::NO_INDEX )
 			{
-				m_inverseRestBase = AddInversePose( m_skeleton->restTransforms.data() );
+				// The rest pose has no blend shape weights
+				m_inverseRestBase = AddInversePose( m_skeleton ? m_skeleton->restTransforms.data() : nullptr, std::vector<float>( m_blendShapeCount, 0.f ) );
 			}
 			return m_inverseRestBase;
 		}
+		const float time = std::clamp( entry.baseTime, 0.f, animation->duration );
 		SkeletonPose pose;
-		RestPose( pose, *m_skeleton );
-		SampleAnimation( pose, *animation, animation->curves, std::clamp( entry.baseTime, 0.f, animation->duration ) );
-		return AddInversePose( pose.boneTransforms.data() );
+		if( m_skeleton )
+		{
+			RestPose( pose, *m_skeleton );
+			SampleAnimation( pose, *animation, animation->curves, time );
+		}
+		std::vector<float> weights( m_blendShapeCount, 0.f );
+		for( const auto& channel : animation->channels )
+		{
+			if( IsBlendShapeChannel( *animation, channel ) )
+			{
+				weights[FindBlendShape( ToStdStringView( channel.target ) )] = SampleScalarCurve( animation->curves[channel.curveIndex], time );
+			}
+		}
+		return AddInversePose( pose.boneTransforms.data(), weights );
 	}
 
-	uint32_t AddInversePose( const Transform* pose )
+	uint32_t AddInversePose( const Transform* pose, const std::vector<float>& weights )
 	{
-		const auto index = static_cast<uint32_t>( m_additiveBases.size() / m_boneCount );
 		for( uint32_t b = 0; b < m_boneCount; ++b )
 		{
 			m_additiveBases.push_back( cmf::Inverse( pose[b] ) );
 		}
-		return index;
+		m_additiveBaseWeights.insert( m_additiveBaseWeights.end(), weights.begin(), weights.end() );
+		return m_additiveBaseCount++;
 	}
 
 	// Adds a Sample operation for each animation of a blend space, followed by the BlendSpace operation blending them.
@@ -1024,16 +1143,23 @@ private:
 		return AddSample( animation, sample );
 	}
 
-	// Binds the curves of an animation to the skeleton bones and adds the sample; the slots and sync settings of the
-	// sample are set by the caller
+	// Binds the curves of an animation to the skeleton bones and blend shapes and adds the sample; the slots and sync
+	// settings of the sample are set by the caller
 	uint32_t AddSample( const Animation& animation, SampleInfo sample )
 	{
 		sample.duration = animation.duration;
 		sample.firstVectorCurve = static_cast<uint32_t>( m_vectorCurves.size() );
 		sample.firstQuaternionCurve = static_cast<uint32_t>( m_quaternionCurves.size() );
+		sample.firstBlendShapeCurve = static_cast<uint32_t>( m_blendShapeCurves.size() );
 		for( const auto& channel : animation.channels )
 		{
-			const auto bone = FindBone( *m_skeleton, ToStdStringView( channel.target ) );
+			if( IsBlendShapeChannel( animation, channel ) )
+			{
+				const auto& curve = animation.curves[channel.curveIndex];
+				m_blendShapeCurves.push_back( { GetKnotStream( curve ), GetValueStream<float>( curve ), curve.interpolation, false, FindBlendShape( ToStdStringView( channel.target ) ) } );
+				continue;
+			}
+			const auto bone = FindSkeletonBone( ToStdStringView( channel.target ) );
 			if( !IsBoneTarget( channel.targetType ) || bone == can::NO_INDEX || channel.curveIndex >= animation.curves.size() )
 			{
 				// Channels of bones that are not in the network skeleton are ignored
@@ -1052,6 +1178,7 @@ private:
 		}
 		sample.vectorCurveCount = static_cast<uint32_t>( m_vectorCurves.size() ) - sample.firstVectorCurve;
 		sample.quaternionCurveCount = static_cast<uint32_t>( m_quaternionCurves.size() ) - sample.firstQuaternionCurve;
+		sample.blendShapeCurveCount = static_cast<uint32_t>( m_blendShapeCurves.size() ) - sample.firstBlendShapeCurve;
 		m_samples.push_back( sample );
 		return static_cast<uint32_t>( m_samples.size() - 1 );
 	}
@@ -1135,6 +1262,8 @@ private:
 		auto& compiled = *result;
 		compiled.skeleton = m_skeleton;
 		compiled.boneCount = m_boneCount;
+		compiled.blendShapeCount = m_blendShapeCount;
+		compiled.blendShapeNames = std::move( m_blendShapeNames );
 		compiled.parameters = m_data->parameters.data();
 		compiled.parameterCount = m_parameterCount;
 		compiled.constantCount = static_cast<uint32_t>( m_constants.size() );
@@ -1154,6 +1283,8 @@ private:
 		const auto samples = layout.Add<SampleInfo>( m_samples.size() );
 		const auto vectorCurves = layout.Add<CurveBinding<Vector3>>( m_vectorCurves.size() );
 		const auto quaternionCurves = layout.Add<CurveBinding<Vector4>>( m_quaternionCurves.size() );
+		const auto blendShapeCurves = layout.Add<CurveBinding<float>>( m_blendShapeCurves.size() );
+		const auto restBlendShapeWeights = layout.Add<float>( m_blendShapeCount );
 		const auto randomSwitches = layout.Add<RandomSwitchInfo>( m_randomSwitches.size() );
 		const auto randomThresholds = layout.Add<float>( m_randomThresholds.size() );
 		const auto boneWeights = layout.Add<float>( m_boneWeights.size() );
@@ -1164,6 +1295,7 @@ private:
 		const auto blendSpaceEntries = layout.Add<BlendSpaceEntryInfo>( m_blendSpaceEntries.size() );
 		const auto blendSpacePositions = layout.Add<float>( m_blendSpacePositions.size() );
 		const auto additiveBases = layout.Add<Transform>( m_additiveBases.size() );
+		const auto additiveBaseWeights = layout.Add<float>( m_additiveBaseWeights.size() );
 		compiled.block.reset( new std::byte[layout.GetSize()] ); // NOLINT(cppcoreguidelines-owning-memory): raw memory block owned by the unique_ptr
 
 		compiled.constants = Copy( compiled, constants, m_constants );
@@ -1180,6 +1312,9 @@ private:
 		compiled.vectorCurveCount = static_cast<uint32_t>( m_vectorCurves.size() );
 		compiled.quaternionCurves = Copy( compiled, quaternionCurves, m_quaternionCurves );
 		compiled.quaternionCurveCount = static_cast<uint32_t>( m_quaternionCurves.size() );
+		compiled.blendShapeCurves = Copy( compiled, blendShapeCurves, m_blendShapeCurves );
+		compiled.blendShapeCurveCount = static_cast<uint32_t>( m_blendShapeCurves.size() );
+		compiled.restBlendShapeWeights = Copy( compiled, restBlendShapeWeights, std::vector<float>( m_blendShapeCount, 0.f ) );
 		compiled.randomSwitches = Copy( compiled, randomSwitches, m_randomSwitches );
 		compiled.randomSwitchCount = static_cast<uint32_t>( m_randomSwitches.size() );
 		compiled.randomThresholds = Copy( compiled, randomThresholds, m_randomThresholds );
@@ -1194,6 +1329,7 @@ private:
 		compiled.blendSpacePositions = Copy( compiled, blendSpacePositions, m_blendSpacePositions );
 		compiled.blend2DLayouts = std::move( m_blend2DLayouts );
 		compiled.additiveBases = Copy( compiled, additiveBases, m_additiveBases );
+		compiled.additiveBaseWeights = Copy( compiled, additiveBaseWeights, m_additiveBaseWeights );
 		compiled.instanceLayout = ComputeInstanceLayout( compiled );
 		return result;
 	}
@@ -1324,16 +1460,18 @@ InstanceLayout ComputeInstanceLayout( const CompiledNetwork& compiled )
 	result.playheads = layout.Add<Playhead>( compiled.sampleCount );
 	result.vectorCaches = layout.Add<CurveEvaluationCache<Vector3>>( compiled.vectorCurveCount );
 	result.quaternionCaches = layout.Add<CurveEvaluationCache<Vector4>>( compiled.quaternionCurveCount );
+	result.blendShapeCaches = layout.Add<CurveEvaluationCache<float>>( compiled.blendShapeCurveCount );
 	result.randomStates = layout.Add<RandomSwitchState>( compiled.randomSwitchCount );
 	result.stateMachineStates = layout.Add<StateMachineState>( compiled.stateMachineCount );
 	result.stateMachineLayers = layout.Add<StateMachineLayer>( static_cast<size_t>( compiled.stateMachineCount ) * MAX_STATE_MACHINE_LAYERS );
 	result.blendSpaceStates = layout.Add<BlendSpaceState>( compiled.blendSpaceCount );
-	result.opOutputs = layout.Add<const Transform*>( compiled.poseOpCount );
+	result.opOutputs = layout.Add<uint32_t>( compiled.poseOpCount );
 	result.opFlags = layout.Add<uint8_t>( compiled.poseOpCount );
 	result.opSelections = layout.Add<uint32_t>( compiled.poseOpCount );
 	result.opWeights = layout.Add<float>( compiled.poseOpCount );
 	result.syncGroups = layout.Add<SyncGroupState>( compiled.syncGroupCount );
 	result.poseSlots = layout.Add<Transform>( static_cast<size_t>( compiled.poseSlotCount ) * compiled.boneCount );
+	result.blendShapeSlots = layout.Add<float>( static_cast<size_t>( compiled.poseSlotCount ) * compiled.blendShapeCount );
 	result.arena = layout.Add<std::byte>( compiled.arenaSize );
 	result.size = layout.GetSize();
 	return result;

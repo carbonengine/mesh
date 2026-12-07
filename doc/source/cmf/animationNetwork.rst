@@ -38,8 +38,9 @@ A network has a root graph. A graph contains nodes and edges. Each node has inpu
 connects an output socket of one node to an input socket of another node. Sockets have one of three types, and
 edges can only connect sockets of the same type:
 
-* **Pose**: one local transform per skeleton bone.
-* **BoneWeights**: one weight per skeleton bone, used to restrict blends to parts of the skeleton.
+* **Pose**: one local transform per skeleton bone and one weight per blend shape (see `Blend Shapes`_).
+* **BoneWeights**: one weight per skeleton bone and per blend shape, used to restrict blends to parts of the
+  skeleton and to some blend shapes.
 * **Float**: a single number, used for blend factors, speeds, selectors and so on.
 
 Graphs must be acyclic. The root graph has an Output node whose input is the result of the network.
@@ -145,13 +146,66 @@ warning. Values passed to a referenced network are not clamped to the range of i
 
 The skeleton of the referenced network is ignored: referenced networks are evaluated with the skeleton of the root
 network, and their animations are matched to it by bone name like any other animation. A referenced network that
-references a different skeleton is reported as a warning.
+references a different skeleton is reported as a warning. A referenced network without a skeleton, for example one
+that only animates facial blend shapes, can be played by a network with any skeleton.
 
 Every NetworkReference node plays its own copy of the network: two nodes that reference the same file have their own
 playheads, random choices and state machine states. Like subgraphs, referenced networks have no runtime cost of their
 own, because they are inlined when the network is prepared for evaluation. Their control parameters are not
 parameters of the root network: ``AnimationNetworkInstance::FindParameter`` only finds the parameters of the root
 network, and ``GetCurrentState`` only the state machines of the root network.
+
+Blend Shapes
+^^^^^^^^^^^^
+
+Besides the bone transforms, a pose holds the weights of blend shapes (also called morph targets). Animation
+channels whose target type is ``cmf::AnimationChannelTargetType::MorphTarget`` animate the weight of the blend shape
+named by their ``target``; their curves must have one value per key. The set of blend shapes isn't declared anywhere:
+when a network is prepared for evaluation, it collects the blend shapes of all animations of its nodes, including the
+nodes of referenced networks and nodes that don't contribute to the pose at the moment. The names are sorted, so the
+index of a blend shape only depends on the set of names.
+
+Every node that produces a pose treats the blend shape weights like the bone transforms:
+
+* An animation sets the weights of the blend shapes it animates. Blend shapes it doesn't animate have weight 0, and
+  the rest pose has weight 0 for all blend shapes.
+* Blend, Blend1D, Blend2D and state machine transitions interpolate weights linearly with the same factors as the
+  bones.
+* AdditiveBlend nodes add the difference of the weights in ``additive`` and ``base`` to the weights in ``pose``,
+  scaled by alpha: ``pose + alpha * ( additive - base )``. AdditiveBlend1D and AdditiveBlend2D nodes do the same with
+  the base pose of each animation; the base frame of an animation has its weights, the rest pose has weight 0.
+* Weights are never clamped, so additive blends can produce weights above 1 or below 0. Clamp them when applying
+  them if the renderer needs it.
+
+BoneWeights inputs weight blend shapes too. A BoneWeights node has a list of blend shape weights by name and a
+default weight for the blend shapes it doesn't list, besides its bone weights. Skeleton bone masks only weight bones,
+so a NamedBoneWeights node has one weight for all blend shapes; it is 0 by default, which keeps the blend shapes of
+the first pose of a blend. Weights of blend shapes that no animation of the network animates are ignored.
+
+A network doesn't need a skeleton: a network without one, for example a facial network, has no bones and only
+animates blend shapes. Its BoneWeights nodes only weight blend shapes, and its NamedBoneWeights nodes weight all
+bones fully, like with a missing mask.
+
+The blend shapes are matched to the morph targets of meshes (``cmf::MorphTarget::name``) by name. Map them once,
+when the network is ready, and apply the weights every frame:
+
+.. code-block:: cpp
+
+    // Once: the morph target of the mesh for each blend shape of the network
+    std::vector<uint32_t> morphIndices;
+    for( uint32_t i = 0; i < network.GetBlendShapeCount(); ++i )
+    {
+        morphIndices.push_back( FindMorphTarget( mesh, network.GetBlendShapeName( i ) ) );
+    }
+
+    // Every frame, after Update and Evaluate
+    if( const float* weights = instance.GetBlendShapeWeights() )
+    {
+        for( uint32_t i = 0; i < instance.GetBlendShapeCount(); ++i )
+        {
+            SetMorphWeight( mesh, morphIndices[i], weights[i] );
+        }
+    }
 
 Sync Groups
 ^^^^^^^^^^^
@@ -312,7 +366,7 @@ at 0 and 1 and ``x`` at 0.5, the node adds half of each difference.
 Assets
 ^^^^^^
 
-The network references a CMF file with the skeleton it animates, and AnimationSample nodes and blend space nodes
+The network references a CMF file with the skeleton it animates (optional, see `Blend Shapes`_), and AnimationSample nodes and blend space nodes
 reference CMF files with animations. NetworkReference nodes reference CAN files. Files are referenced by asset path. Paths are resolved by an
 asset loader that the application provides (see `The Asset Loader`_), unless a file with the same path is embedded in
 the network (see `Embedding Assets`_).
@@ -370,11 +424,12 @@ Node Reference
     * - NamedBoneWeights
       - \-
       - BoneWeights
-      - Name of a bone mask of the skeleton
+      - Name of a bone mask of the skeleton, weight of all blend shapes
     * - BoneWeights
       - \-
       - BoneWeights
-      - Weights of individual bones by name, weight of other bones
+      - Weights of individual bones by name, weight of other bones, weights of individual blend shapes by name,
+        weight of other blend shapes
     * - Subgraph
       - One per SubgraphInput node of its graph
       - One per Output node of its graph
@@ -415,7 +470,7 @@ The nodes behave as follows:
   stops at its end. When the ``time`` input is connected, the node samples the animation at that time instead of
   using its playhead.
 * **Blend** interpolates between ``poseA`` (alpha 0) and ``poseB`` (alpha 1), see ``cmf::BlendPoses``. Alpha is
-  clamped to [0, 1]. With bone weights, the alpha of each bone is multiplied by its weight.
+  clamped to [0, 1]. With bone weights, the alpha of each bone and blend shape is multiplied by its weight.
 * **AdditiveBlend** adds the difference between ``additive`` and ``base`` to ``pose``, scaled by alpha, see
   ``cmf::BlendAdditivePose``.
 * **Switch** outputs one of its pose inputs. The selector is truncated: values in [0, 1) select the first input,
@@ -423,7 +478,7 @@ The nodes behave as follows:
 * **RandomSwitch** outputs one of its pose inputs chosen at random, with probabilities proportional to the input
   weights (uniform if no weights are set). It picks a new input when the selected input finishes an animation cycle
   (loops or reaches its end) and, if enabled, when the node becomes active again after not contributing to the pose.
-* **NamedBoneWeights** and **BoneWeights** provide bone weights for blends.
+* **NamedBoneWeights** and **BoneWeights** provide bone and blend shape weights for blends.
 * **StateMachine** outputs the pose of its current state, blended with fading states, see `State Machines`_.
 * **NetworkReference** outputs the pose of the referenced network, see `Network References`_. A node whose network is
   not set, failed to load or has errors plays the rest pose.

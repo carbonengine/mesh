@@ -238,7 +238,8 @@ public:
 	/** A value that changes whenever the network or the editor state (except views) changes. */
 	[[nodiscard]] uint64_t GetRevision() const;
 
-	/** Returns true if the skeleton is missing, so that the network can only be fixed by setting a skeleton. */
+	/** Returns true if the skeleton the network references is missing, so that the network can only be fixed by
+	* fixing the skeleton reference. A network without a skeleton is not locked. */
 	[[nodiscard]] bool IsLocked() const;
 
 	/** Returns the location of a node, or nullopt if the node or graph doesn't exist. */

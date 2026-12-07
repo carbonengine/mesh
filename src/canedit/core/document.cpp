@@ -754,7 +754,8 @@ uint64_t Document::GetRevision() const
 
 bool Document::IsLocked() const
 {
-	return m_network.GetSkeleton() == nullptr && !m_network.HasPendingAssets();
+	// Networks without a skeleton are valid; they only animate blend shapes
+	return !m_network.GetSkeletonPath().empty() && m_network.GetSkeleton() == nullptr && !m_network.HasPendingAssets();
 }
 
 namespace

@@ -143,7 +143,7 @@ struct FloatOp
 	uint32_t outputSlot = 0;
 };
 
-/** Curve of an animation bound to a bone. */
+/** Curve of an animation bound to a bone or, for float curves, to a blend shape. */
 template <typename T>
 struct CurveBinding
 {
@@ -152,6 +152,7 @@ struct CurveBinding
 	Interpolation interpolation = Interpolation::Linear;
 	/** Vector3 curves: true for scale, false for position. */
 	bool scale = false;
+	/** Index of the bone, or of the blend shape for float curves. */
 	uint32_t bone = 0;
 };
 
@@ -182,6 +183,9 @@ struct SampleInfo
 	uint32_t vectorCurveCount = 0;
 	uint32_t firstQuaternionCurve = 0;
 	uint32_t quaternionCurveCount = 0;
+	/** Range in CompiledNetwork::blendShapeCurves. */
+	uint32_t firstBlendShapeCurve = 0;
+	uint32_t blendShapeCurveCount = 0;
 };
 
 struct RandomSwitchInfo
@@ -274,7 +278,8 @@ struct BlendSpaceEntryInfo
 	/** Duration of the animation, 0 if it is missing. */
 	float duration = 0.f;
 	/** Additive blend spaces: index in CompiledNetwork::additiveBases of the inverse of the base pose of the
-	* animation, or NO_INDEX if the animation is missing and the entry adds nothing. */
+	* animation (and in CompiledNetwork::additiveBaseWeights of its blend shape weights), or NO_INDEX if the animation
+	* is missing and the entry adds nothing. */
 	uint32_t inverseBase = can::NO_INDEX;
 };
 
@@ -386,6 +391,7 @@ struct InstanceLayout
 	size_t playheads = 0;
 	size_t vectorCaches = 0;
 	size_t quaternionCaches = 0;
+	size_t blendShapeCaches = 0;
 	size_t randomStates = 0;
 	size_t stateMachineStates = 0;
 	size_t stateMachineLayers = 0;
@@ -396,6 +402,7 @@ struct InstanceLayout
 	size_t opWeights = 0;
 	size_t syncGroups = 0;
 	size_t poseSlots = 0;
+	size_t blendShapeSlots = 0;
 	size_t arena = 0;
 };
 
@@ -404,8 +411,15 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 {
 	std::unique_ptr<std::byte[]> block; // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays): owner of the raw memory block
 
+	/** The network skeleton, or nullptr for networks without one; they have no bones and only animate blend shapes. */
 	const Skeleton* skeleton = nullptr;
 	uint32_t boneCount = 0;
+	/** Names of the blend shapes animated by the network, sorted. Every pose holds one weight per blend shape after
+	* its bone transforms (see AnimationNetwork::GetBlendShapeName). */
+	std::vector<std::string> blendShapeNames;
+	uint32_t blendShapeCount = 0;
+	/** Blend shape weights of the rest pose: blendShapeCount zeros. */
+	const float* restBlendShapeWeights = nullptr;
 	const can::Parameter* parameters = nullptr;
 
 	/** Float slots: parameters, then constants, then expression results, then the state time of each state machine,
@@ -438,6 +452,8 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	uint32_t vectorCurveCount = 0;
 	const CurveBinding<Vector4>* quaternionCurves = nullptr;
 	uint32_t quaternionCurveCount = 0;
+	const CurveBinding<float>* blendShapeCurves = nullptr;
+	uint32_t blendShapeCurveCount = 0;
 
 	const RandomSwitchInfo* randomSwitches = nullptr;
 	uint32_t randomSwitchCount = 0;
@@ -457,11 +473,20 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	std::vector<Blend2DLayout> blend2DLayouts;
 	/** Inverses of the base poses of the animations of additive blend spaces, boneCount transforms each. */
 	const Transform* additiveBases = nullptr;
+	/** Blend shape weights of the base poses in additiveBases, blendShapeCount values each. */
+	const float* additiveBaseWeights = nullptr;
 
-	/** Bone weight arrays, boneCount values each. */
+	/** Bone weight arrays, GetWeightStride() values each: the weights of the bones followed by the weights of the
+	* blend shapes. */
 	const float* boneWeights = nullptr;
 
 	InstanceLayout instanceLayout;
+
+	/** Number of values in each bone weight array. */
+	[[nodiscard]] size_t GetWeightStride() const
+	{
+		return static_cast<size_t>( boneCount ) + blendShapeCount;
+	}
 };
 
 /** State of an asset requested by an AnimationNetwork. */

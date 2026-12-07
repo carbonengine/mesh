@@ -165,8 +165,14 @@ std::pair<std::string_view, std::string_view> GetSkeletonReference( const can::N
 	return { path, ToStdStringView( data.skeletonName ) };
 }
 
+// Returns true if a referenced network can be evaluated with the skeleton of the root network. A network without a
+// skeleton only animates blend shapes, so it can be evaluated with any skeleton.
 bool IsSameSkeleton( const can::NetworkData& a, const can::NetworkData& b )
 {
+	if( b.skeletonAsset == can::NO_INDEX && b.skeleton.empty() )
+	{
+		return true;
+	}
 	const auto [pathA, nameA] = GetSkeletonReference( a );
 	const auto [pathB, nameB] = GetSkeletonReference( b );
 	// An embedded skeleton is only known by name
@@ -431,6 +437,20 @@ const Skeleton* AnimationNetwork::GetSkeleton() const
 	return data ? detail::FindSkeleton( *data, ToStdStringView( m_data->skeletonName ) ) : nullptr;
 }
 
+uint32_t AnimationNetwork::GetBlendShapeCount() const
+{
+	return m_compiled ? m_compiled->blendShapeCount : 0;
+}
+
+std::string_view AnimationNetwork::GetBlendShapeName( uint32_t index ) const
+{
+	if( !m_compiled || index >= m_compiled->blendShapeCount )
+	{
+		return {};
+	}
+	return m_compiled->blendShapeNames[index];
+}
+
 const Animation* AnimationNetwork::GetAnimation( const can::AnimationSampleNode& node ) const
 {
 	return m_data ? GetAnimation( 0, node.assetIndex, node.embeddedAnimation, ToStdStringView( node.animationName ) ) : nullptr;
@@ -512,16 +532,9 @@ void AnimationNetwork::CollectProblems( std::vector<std::string>* errorsOut, std
 	Problems problems;
 	const auto& data = *m_data;
 	auto& errors = problems.errors;
+	// Networks without a skeleton only animate blend shapes; an embedded skeleton is always available
 	const auto skeletonState = data.skeletonAsset == can::NO_INDEX ? detail::LoadState::Unused : m_networks[0].assetStates[data.skeletonAsset];
-	if( data.skeletonAsset == can::NO_INDEX )
-	{
-		// An embedded skeleton is always available
-		if( data.skeleton.empty() )
-		{
-			errors.emplace_back( "No skeleton is set" );
-		}
-	}
-	else if( skeletonState == detail::LoadState::Failed )
+	if( skeletonState == detail::LoadState::Failed )
 	{
 		errors.push_back( "Failed to load skeleton asset '" + ToStdString( data.assets[data.skeletonAsset].path ) + "'" );
 	}

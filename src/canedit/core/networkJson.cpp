@@ -237,6 +237,27 @@ void WriteBlendSpace( const Settings& blend, Json& json )
 	}
 }
 
+// Bone and blend shape weights are stored as [name, weight] pairs
+Json WriteNamedWeights( const std::vector<cmf::AnimationNamedBoneWeight>& weights )
+{
+	auto list = Json::array();
+	for( const auto& weight : weights )
+	{
+		list.push_back( { weight.bone, weight.weight } );
+	}
+	return list;
+}
+
+std::vector<cmf::AnimationNamedBoneWeight> ReadNamedWeights( const Json& list )
+{
+	std::vector<cmf::AnimationNamedBoneWeight> weights;
+	for( const auto& weight : list )
+	{
+		weights.push_back( { weight.at( 0 ).get<std::string>(), weight.at( 1 ).get<float>() } );
+	}
+	return weights;
+}
+
 Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationNodeSettings& settings, GraphJsonMode mode )
 {
 	Json json = Json::object();
@@ -281,16 +302,14 @@ Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::Anim
 	else if( const auto* mask = std::get_if<cmf::AnimationNamedBoneWeightsSettings>( &settings ) )
 	{
 		json["mask"] = mask->maskName;
+		json["blendShapeWeight"] = mask->blendShapeWeight;
 	}
 	else if( const auto* weights = std::get_if<cmf::AnimationBoneWeightsSettings>( &settings ) )
 	{
 		json["default"] = weights->defaultWeight;
-		auto& list = json["weights"];
-		list = Json::array();
-		for( const auto& weight : weights->weights )
-		{
-			list.push_back( { weight.bone, weight.weight } );
-		}
+		json["weights"] = WriteNamedWeights( weights->weights );
+		json["blendShapeDefault"] = weights->blendShapeDefaultWeight;
+		json["blendShapeWeights"] = WriteNamedWeights( weights->blendShapeWeights );
 	}
 	else if( const auto* expression = std::get_if<cmf::AnimationExpressionSettings>( &settings ) )
 	{
@@ -755,16 +774,12 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 		break;
 	case cmf::AnimationNodeType::NamedBoneWeights:
 		Check( graph.SetBoneMask( id, json.value( "mask", "" ) ) );
+		Check( graph.SetMaskBlendShapeWeight( id, json.value( "blendShapeWeight", 0.f ) ) );
 		break;
-	case cmf::AnimationNodeType::BoneWeights: {
-		std::vector<cmf::AnimationNamedBoneWeight> weights;
-		for( const auto& weight : json.value( "weights", Json::array() ) )
-		{
-			weights.push_back( { weight.at( 0 ).get<std::string>(), weight.at( 1 ).get<float>() } );
-		}
-		Check( graph.SetBoneWeights( id, std::move( weights ), json.value( "default", 0.f ) ) );
+	case cmf::AnimationNodeType::BoneWeights:
+		Check( graph.SetBoneWeights( id, ReadNamedWeights( json.value( "weights", Json::array() ) ), json.value( "default", 0.f ) ) );
+		Check( graph.SetBlendShapeWeights( id, ReadNamedWeights( json.value( "blendShapeWeights", Json::array() ) ), json.value( "blendShapeDefault", 0.f ) ) );
 		break;
-	}
 	case cmf::AnimationNodeType::Expression: {
 		const auto expression = json.value( "expression", "" );
 		if( !expression.empty() )

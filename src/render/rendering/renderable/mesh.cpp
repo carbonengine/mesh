@@ -251,6 +251,11 @@ void MeshRenderable::SetMorphWeight( uint32_t morphIndex, float weight )
 	m_prepass.SetMorphWeight( morphIndex, weight );
 }
 
+void MeshRenderable::SetMorphWeights( const std::vector<float>& weights )
+{
+	m_prepass.SetMorphWeights( weights );
+}
+
 const std::vector<uint32_t>& MeshRenderable::GetNormalAxisUsages() const
 {
 	return m_normalAxisUsages;

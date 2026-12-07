@@ -30,6 +30,8 @@ public:
 	const Buffer& GetVertexBuffer() const;
 
 	void SetMorphWeight( size_t morphIndex, float weight );
+	/// Sets the weights of all morph targets, one per morph target of the mesh, with a single upload
+	void SetMorphWeights( const std::vector<float>& weights );
 	void SetSkeletonPose( const std::array<Matrix, 0xFF>& boneTransforms );
 
 	void SetLod( uint32_t lod );

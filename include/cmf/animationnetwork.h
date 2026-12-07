@@ -284,8 +284,23 @@ public:
 	[[nodiscard]] CARBON_MESH_EXPORT const cmf::Data* GetAssetData( uint32_t assetIndex ) const;
 
 	/** @brief Returns the skeleton: the embedded one, or the external one if it is loaded and found. Returns nullptr
-	* otherwise. */
+	* otherwise. Networks without a skeleton are valid; they only animate blend shapes. */
 	[[nodiscard]] CARBON_MESH_EXPORT const Skeleton* GetSkeleton() const;
+
+	/** @brief Returns the number of blend shapes the network animates, or 0 if the network isn't ready.
+	*
+	* The blend shapes are the targets of the MorphTarget channels (see cmf::AnimationChannelTargetType) of all
+	* animations of the network and of the networks it references, whether their nodes contribute to the output or not.
+	* Poses hold one weight per blend shape in addition to the bone transforms (see
+	* AnimationNetworkInstance::GetBlendShapeWeights).
+	*/
+	[[nodiscard]] CARBON_MESH_EXPORT uint32_t GetBlendShapeCount() const;
+
+	/** @brief Returns the name of a blend shape the network animates, or an empty string if the index is out of range.
+	* Names are sorted, so the index of a name doesn't depend on the order of nodes or animation channels. Match them
+	* to the morph targets of meshes (cmf::MorphTarget::name) once, not every frame. The string is valid until the
+	* network is loaded again or destroyed. */
+	[[nodiscard]] CARBON_MESH_EXPORT std::string_view GetBlendShapeName( uint32_t index ) const;
 
 	/** @brief Returns the animation sampled by an AnimationSample node of the root network: the embedded one, or the
 	* external one if its asset is loaded and the animation is found. Returns nullptr otherwise. */

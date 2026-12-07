@@ -162,16 +162,18 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 	m_playheads = detail::ConstructArray<detail::Playhead>( block, layout.playheads, compiled.sampleCount );
 	m_vectorCaches = detail::ConstructArray<CurveEvaluationCache<Vector3>>( block, layout.vectorCaches, compiled.vectorCurveCount );
 	m_quaternionCaches = detail::ConstructArray<CurveEvaluationCache<Vector4>>( block, layout.quaternionCaches, compiled.quaternionCurveCount );
+	m_blendShapeCaches = detail::ConstructArray<CurveEvaluationCache<float>>( block, layout.blendShapeCaches, compiled.blendShapeCurveCount );
 	m_randomStates = detail::ConstructArray<detail::RandomSwitchState>( block, layout.randomStates, compiled.randomSwitchCount );
 	m_stateMachineStates = detail::ConstructArray<detail::StateMachineState>( block, layout.stateMachineStates, compiled.stateMachineCount );
 	m_stateMachineLayers = detail::ConstructArray<detail::StateMachineLayer>( block, layout.stateMachineLayers, static_cast<size_t>( compiled.stateMachineCount ) * detail::MAX_STATE_MACHINE_LAYERS );
 	m_blendSpaceStates = detail::ConstructArray<detail::BlendSpaceState>( block, layout.blendSpaceStates, compiled.blendSpaceCount );
-	m_opOutputs = detail::ConstructArray<const Transform*>( block, layout.opOutputs, compiled.poseOpCount );
+	m_opOutputs = detail::ConstructArray<uint32_t>( block, layout.opOutputs, compiled.poseOpCount );
 	m_opFlags = detail::ConstructArray<uint8_t>( block, layout.opFlags, compiled.poseOpCount );
 	m_opSelections = detail::ConstructArray<uint32_t>( block, layout.opSelections, compiled.poseOpCount );
 	m_opWeights = detail::ConstructArray<float>( block, layout.opWeights, compiled.poseOpCount );
 	m_syncGroups = detail::ConstructArray<detail::SyncGroupState>( block, layout.syncGroups, compiled.syncGroupCount );
 	m_poseSlots = detail::ConstructArray<Transform>( block, layout.poseSlots, static_cast<size_t>( compiled.poseSlotCount ) * compiled.boneCount );
+	m_blendShapeSlots = detail::ConstructArray<float>( block, layout.blendShapeSlots, static_cast<size_t>( compiled.poseSlotCount ) * compiled.blendShapeCount );
 	m_arena = compiled.arenaSize > 0 ? block + layout.arena : nullptr;
 
 	for( uint32_t i = 0; i < compiled.parameterCount; ++i )
@@ -502,17 +504,41 @@ uint32_t AnimationNetworkInstance::GetBoneCount() const
 
 const Transform* AnimationNetworkInstance::GetLocalTransforms() const
 {
-	return m_output;
+	if( m_output == can::NO_INDEX || m_compiled->boneCount == 0 )
+	{
+		return nullptr;
+	}
+	return GetSlotTransforms( m_output );
 }
 
 void AnimationNetworkInstance::GetPose( SkeletonPose& pose ) const
 {
-	if( !m_output )
+	if( m_output == can::NO_INDEX )
 	{
 		return;
 	}
 	pose.skeleton = m_compiled->skeleton;
-	pose.boneTransforms.assign( m_output, m_output + m_compiled->boneCount );
+	const auto* transforms = GetLocalTransforms();
+	if( transforms == nullptr )
+	{
+		pose.boneTransforms.clear();
+		return;
+	}
+	pose.boneTransforms.assign( transforms, transforms + m_compiled->boneCount );
+}
+
+uint32_t AnimationNetworkInstance::GetBlendShapeCount() const
+{
+	return m_compiled ? m_compiled->blendShapeCount : 0;
+}
+
+const float* AnimationNetworkInstance::GetBlendShapeWeights() const
+{
+	if( m_output == can::NO_INDEX || m_compiled->blendShapeCount == 0 )
+	{
+		return nullptr;
+	}
+	return GetSlotBlendShapes( m_output );
 }
 
 void AnimationNetworkInstance::EvaluateFloats()
@@ -959,14 +985,19 @@ void AnimationNetworkInstance::ExecuteBlendSpace( uint32_t opIndex )
 		return;
 	}
 	auto* output = GetPoseSlot( op.outputSlot );
-	const auto& first = items[0];
-	const auto& second = items[1];
-	detail::BlendTransforms( output, m_opOutputs[inputs[first.entry]], m_opOutputs[inputs[second.entry]], compiled.boneCount, second.weight / ( first.weight + second.weight ) );
+	auto* outputShapes = GetBlendShapeSlot( op.outputSlot );
+	const auto first = inputs[items[0].entry];
+	const auto second = inputs[items[1].entry];
+	const float secondAlpha = items[1].weight / ( items[0].weight + items[1].weight );
+	detail::BlendTransforms( output, GetOutputTransforms( first ), GetOutputTransforms( second ), compiled.boneCount, secondAlpha );
+	detail::BlendShapeWeights( outputShapes, GetOutputBlendShapes( first ), GetOutputBlendShapes( second ), compiled.blendShapeCount, secondAlpha );
 	if( contributors.count == 3 )
 	{
-		detail::BlendTransforms( output, output, m_opOutputs[inputs[items[2].entry]], compiled.boneCount, items[2].weight );
+		const auto third = inputs[items[2].entry];
+		detail::BlendTransforms( output, output, GetOutputTransforms( third ), compiled.boneCount, items[2].weight );
+		detail::BlendShapeWeights( outputShapes, outputShapes, GetOutputBlendShapes( third ), compiled.blendShapeCount, items[2].weight );
 	}
-	m_opOutputs[opIndex] = output;
+	m_opOutputs[opIndex] = op.outputSlot;
 }
 
 // Blends the differences of the contributing animations to their base poses like ExecuteBlendSpace blends the
@@ -991,7 +1022,7 @@ void AnimationNetworkInstance::ExecuteAdditiveBlendSpace( uint32_t opIndex )
 	{
 		const auto& contributor = *( contributors.begin() + i );
 		const auto inverseBase = compiled.blendSpaceEntries[info.firstEntry + contributor.entry].inverseBase;
-		*( poses.data() + i ) = m_opOutputs[inputs[contributor.entry]];
+		*( poses.data() + i ) = GetOutputTransforms( inputs[contributor.entry] );
 		*( inverseBases.data() + i ) = inverseBase == can::NO_INDEX ? nullptr : compiled.additiveBases + static_cast<size_t>( inverseBase ) * compiled.boneCount;
 	}
 	const auto difference = [&poses, &inverseBases]( uint32_t contributor, uint32_t bone ) {
@@ -1001,8 +1032,8 @@ void AnimationNetworkInstance::ExecuteAdditiveBlendSpace( uint32_t opIndex )
 	const auto* items = contributors.begin();
 	const float secondAlpha = contributors.count > 1 ? items[1].weight / ( items[0].weight + items[1].weight ) : 0.f;
 	const float thirdAlpha = contributors.count > 2 ? items[2].weight : 0.f;
-	const auto* pose = m_opOutputs[op.inputs[0]];
-	const auto* weights = op.boneWeights == can::NO_INDEX ? nullptr : compiled.boneWeights + static_cast<size_t>( op.boneWeights ) * compiled.boneCount;
+	const auto* pose = GetOutputTransforms( op.inputs[0] );
+	const auto* weights = GetBoneWeights( opIndex );
 	auto* output = GetPoseSlot( op.outputSlot );
 	for( uint32_t b = 0; b < compiled.boneCount; ++b )
 	{
@@ -1018,7 +1049,50 @@ void AnimationNetworkInstance::ExecuteAdditiveBlendSpace( uint32_t opIndex )
 		const float boneAlpha = weights == nullptr ? alpha : weights[b] * alpha;
 		output[b] = Multiply( pose[b], Lerp( Transform{}, blended, boneAlpha ) );
 	}
-	m_opOutputs[opIndex] = output;
+	ExecuteAdditiveBlendSpaceShapes( opIndex, alpha, secondAlpha, thirdAlpha );
+	m_opOutputs[opIndex] = op.outputSlot;
+}
+
+// The blend shape part of ExecuteAdditiveBlendSpace: the differences of the weights of the contributing animations to
+// the weights of their base poses are blended and added to the weights of the pose input
+void AnimationNetworkInstance::ExecuteAdditiveBlendSpaceShapes( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha )
+{
+	const auto& compiled = *m_compiled;
+	const auto& op = compiled.poseOps[opIndex];
+	const auto& info = compiled.blendSpaces[op.data];
+	const auto& contributors = m_blendSpaceStates[op.data].contributors;
+	const auto* inputs = compiled.switchInputs + op.firstInput;
+	std::array<const float*, detail::MAX_BLEND_CONTRIBUTORS> poses = {};
+	std::array<const float*, detail::MAX_BLEND_CONTRIBUTORS> bases = {};
+	for( uint32_t i = 0; i < contributors.count; ++i )
+	{
+		const auto& contributor = *( contributors.begin() + i );
+		const auto base = compiled.blendSpaceEntries[info.firstEntry + contributor.entry].inverseBase;
+		*( poses.data() + i ) = GetOutputBlendShapes( inputs[contributor.entry] );
+		*( bases.data() + i ) = base == can::NO_INDEX ? nullptr : compiled.additiveBaseWeights + static_cast<size_t>( base ) * compiled.blendShapeCount;
+	}
+	const auto difference = [&poses, &bases]( uint32_t contributor, uint32_t shape ) {
+		const auto* base = *( bases.data() + contributor );
+		return base == nullptr ? 0.f : ( *( poses.data() + contributor ) )[shape] - base[shape];
+	};
+	const auto* pose = GetOutputBlendShapes( op.inputs[0] );
+	const auto* weights = GetBoneWeights( opIndex );
+	const auto* shapeWeights = weights == nullptr ? nullptr : weights + compiled.boneCount;
+	auto* output = GetBlendShapeSlot( op.outputSlot );
+	for( uint32_t s = 0; s < compiled.blendShapeCount; ++s )
+	{
+		float blended = difference( 0, s );
+		if( contributors.count > 1 )
+		{
+			blended += ( difference( 1, s ) - blended ) * secondAlpha;
+		}
+		if( contributors.count > 2 )
+		{
+			blended += ( difference( 2, s ) - blended ) * thirdAlpha;
+		}
+		const float shapeAlpha = shapeWeights == nullptr ? alpha : shapeWeights[s] * alpha;
+		output[s] = pose[s] + blended * shapeAlpha;
+	}
 }
 
 bool AnimationNetworkInstance::GetBlend1DInput( uint32_t graphIndex, uint32_t nodeIndex, float& value, float& target ) const
@@ -1075,19 +1149,25 @@ void AnimationNetworkInstance::ExecuteStateMachine( uint32_t opIndex )
 	}
 	// Blend the layers bottom to top: each layer covers the result of the layers below it by its fade-in progress
 	auto* output = GetPoseSlot( op.outputSlot );
-	const Transform* blended = m_opOutputs[compiled.switchInputs[op.firstInput + layers[0].state]];
+	auto* outputShapes = GetBlendShapeSlot( op.outputSlot );
+	const auto bottom = compiled.switchInputs[op.firstInput + layers[0].state];
+	const Transform* blended = GetOutputTransforms( bottom );
+	const float* blendedShapes = GetOutputBlendShapes( bottom );
 	for( uint32_t i = 1; i < state.layerCount; ++i )
 	{
-		const auto* pose = m_opOutputs[compiled.switchInputs[op.firstInput + layers[i].state]];
-		detail::BlendTransforms( output, blended, pose, compiled.boneCount, Clamp01( layers[i].progress ) );
+		const auto input = compiled.switchInputs[op.firstInput + layers[i].state];
+		const float progress = Clamp01( layers[i].progress );
+		detail::BlendTransforms( output, blended, GetOutputTransforms( input ), compiled.boneCount, progress );
+		detail::BlendShapeWeights( outputShapes, blendedShapes, GetOutputBlendShapes( input ), compiled.blendShapeCount, progress );
 		blended = output;
+		blendedShapes = outputShapes;
 	}
-	m_opOutputs[opIndex] = output;
+	m_opOutputs[opIndex] = op.outputSlot;
 }
 
 void AnimationNetworkInstance::ExecuteRestPose( uint32_t opIndex )
 {
-	m_opOutputs[opIndex] = m_compiled->skeleton->restTransforms.data();
+	m_opOutputs[opIndex] = detail::REST_POSE_SLOT;
 }
 
 void AnimationNetworkInstance::ExecuteSelection( uint32_t opIndex )
@@ -1101,6 +1181,41 @@ Transform* AnimationNetworkInstance::GetPoseSlot( uint32_t slot ) const
 	return m_poseSlots + static_cast<size_t>( slot ) * m_compiled->boneCount;
 }
 
+float* AnimationNetworkInstance::GetBlendShapeSlot( uint32_t slot ) const
+{
+	return m_blendShapeSlots + static_cast<size_t>( slot ) * m_compiled->blendShapeCount;
+}
+
+const Transform* AnimationNetworkInstance::GetSlotTransforms( uint32_t slot ) const
+{
+	if( slot == detail::REST_POSE_SLOT )
+	{
+		return m_compiled->skeleton ? m_compiled->skeleton->restTransforms.data() : nullptr;
+	}
+	return GetPoseSlot( slot );
+}
+
+const float* AnimationNetworkInstance::GetSlotBlendShapes( uint32_t slot ) const
+{
+	return slot == detail::REST_POSE_SLOT ? m_compiled->restBlendShapeWeights : GetBlendShapeSlot( slot );
+}
+
+const Transform* AnimationNetworkInstance::GetOutputTransforms( uint32_t opIndex ) const
+{
+	return GetSlotTransforms( m_opOutputs[opIndex] );
+}
+
+const float* AnimationNetworkInstance::GetOutputBlendShapes( uint32_t opIndex ) const
+{
+	return GetSlotBlendShapes( m_opOutputs[opIndex] );
+}
+
+const float* AnimationNetworkInstance::GetBoneWeights( uint32_t opIndex ) const
+{
+	const auto& op = m_compiled->poseOps[opIndex];
+	return op.boneWeights == can::NO_INDEX ? nullptr : m_compiled->boneWeights + op.boneWeights * m_compiled->GetWeightStride();
+}
+
 // Uses the output of an input operation as the output of an operation
 void AnimationNetworkInstance::PassThrough( uint32_t opIndex, uint32_t inputOpIndex )
 {
@@ -1110,9 +1225,8 @@ void AnimationNetworkInstance::PassThrough( uint32_t opIndex, uint32_t inputOpIn
 void AnimationNetworkInstance::ExecuteSample( uint32_t opIndex )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
-	auto* output = GetPoseSlot( op.outputSlot );
-	SampleAnimation( op.data, output );
-	m_opOutputs[opIndex] = output;
+	SampleAnimation( op.data, GetPoseSlot( op.outputSlot ), GetBlendShapeSlot( op.outputSlot ) );
+	m_opOutputs[opIndex] = op.outputSlot;
 }
 
 void AnimationNetworkInstance::ExecuteBlend( uint32_t opIndex )
@@ -1120,7 +1234,7 @@ void AnimationNetworkInstance::ExecuteBlend( uint32_t opIndex )
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
 	const float alpha = Clamp01( m_floats[op.floatSlot] );
-	const auto* weights = op.boneWeights == can::NO_INDEX ? nullptr : compiled.boneWeights + static_cast<size_t>( op.boneWeights ) * compiled.boneCount;
+	const auto* weights = GetBoneWeights( opIndex );
 	if( alpha <= 0.f )
 	{
 		PassThrough( opIndex, op.inputs[0] );
@@ -1132,17 +1246,22 @@ void AnimationNetworkInstance::ExecuteBlend( uint32_t opIndex )
 		return;
 	}
 	auto* output = GetPoseSlot( op.outputSlot );
-	const auto* poseA = m_opOutputs[op.inputs[0]];
-	const auto* poseB = m_opOutputs[op.inputs[1]];
+	auto* outputShapes = GetBlendShapeSlot( op.outputSlot );
+	const auto* poseA = GetOutputTransforms( op.inputs[0] );
+	const auto* poseB = GetOutputTransforms( op.inputs[1] );
+	const auto* shapesA = GetOutputBlendShapes( op.inputs[0] );
+	const auto* shapesB = GetOutputBlendShapes( op.inputs[1] );
 	if( weights )
 	{
 		detail::BlendTransformsWeighted( output, poseA, poseB, weights, compiled.boneCount, alpha );
+		detail::BlendShapeWeightsWeighted( outputShapes, shapesA, shapesB, weights + compiled.boneCount, compiled.blendShapeCount, alpha );
 	}
 	else
 	{
 		detail::BlendTransforms( output, poseA, poseB, compiled.boneCount, alpha );
+		detail::BlendShapeWeights( outputShapes, shapesA, shapesB, compiled.blendShapeCount, alpha );
 	}
-	m_opOutputs[opIndex] = output;
+	m_opOutputs[opIndex] = op.outputSlot;
 }
 
 void AnimationNetworkInstance::ExecuteAdditiveBlend( uint32_t opIndex )
@@ -1156,27 +1275,43 @@ void AnimationNetworkInstance::ExecuteAdditiveBlend( uint32_t opIndex )
 		return;
 	}
 	auto* output = GetPoseSlot( op.outputSlot );
-	const auto* pose = m_opOutputs[op.inputs[0]];
-	const auto* base = m_opOutputs[op.inputs[1]];
-	const auto* additive = m_opOutputs[op.inputs[2]];
-	if( op.boneWeights != can::NO_INDEX )
+	auto* outputShapes = GetBlendShapeSlot( op.outputSlot );
+	const auto* pose = GetOutputTransforms( op.inputs[0] );
+	const auto* base = GetOutputTransforms( op.inputs[1] );
+	const auto* additive = GetOutputTransforms( op.inputs[2] );
+	const auto* shapePose = GetOutputBlendShapes( op.inputs[0] );
+	const auto* shapeBase = GetOutputBlendShapes( op.inputs[1] );
+	const auto* shapeAdditive = GetOutputBlendShapes( op.inputs[2] );
+	if( const auto* weights = GetBoneWeights( opIndex ) )
 	{
-		const auto* weights = compiled.boneWeights + static_cast<size_t>( op.boneWeights ) * compiled.boneCount;
 		detail::BlendAdditiveTransformsWeighted( output, pose, base, additive, weights, compiled.boneCount, alpha );
+		detail::BlendAdditiveShapeWeightsWeighted( outputShapes, shapePose, shapeBase, shapeAdditive, weights + compiled.boneCount, compiled.blendShapeCount, alpha );
 	}
 	else
 	{
 		detail::BlendAdditiveTransforms( output, pose, base, additive, compiled.boneCount, alpha );
+		detail::BlendAdditiveShapeWeights( outputShapes, shapePose, shapeBase, shapeAdditive, compiled.blendShapeCount, alpha );
 	}
-	m_opOutputs[opIndex] = output;
+	m_opOutputs[opIndex] = op.outputSlot;
 }
 
-void AnimationNetworkInstance::SampleAnimation( uint32_t sampleIndex, Transform* output )
+void AnimationNetworkInstance::SampleAnimation( uint32_t sampleIndex, Transform* output, float* blendShapes )
 {
 	const auto& compiled = *m_compiled;
 	const auto& sample = compiled.samples[sampleIndex];
-	std::copy( compiled.skeleton->restTransforms.begin(), compiled.skeleton->restTransforms.end(), output );
+	if( compiled.skeleton )
+	{
+		std::copy( compiled.skeleton->restTransforms.begin(), compiled.skeleton->restTransforms.end(), output );
+	}
+	// Blend shapes the animation doesn't animate have weight 0
+	std::fill( blendShapes, blendShapes + compiled.blendShapeCount, 0.f );
 	const float time = GetSampleTime( sampleIndex );
+	for( uint32_t i = 0; i < sample.blendShapeCurveCount; ++i )
+	{
+		const auto index = sample.firstBlendShapeCurve + i;
+		const auto& curve = compiled.blendShapeCurves[index];
+		blendShapes[curve.bone] = detail::SampleCurve( curve.knots, curve.values, curve.interpolation, time, m_blendShapeCaches[index] );
+	}
 	for( uint32_t i = 0; i < sample.vectorCurveCount; ++i )
 	{
 		const auto index = sample.firstVectorCurve + i;

@@ -41,6 +41,10 @@ public:
 	void SetAnimationTime( float animationTime );
 	/// Applies an externally evaluated pose to the given skeleton of the model
 	void SetPose( uint8_t skeletonIndex, const cmf::SkeletonPose& pose );
+	/// Sets the weights of the morph targets of all meshes by name, for example blend shape weights evaluated by an
+	/// animation network: weights holds one value per entry of names. Morph targets match names exactly; morph targets
+	/// whose name is not in names get weight 0. The matching is cached until names change.
+	void SetMorphWeights( const std::vector<std::string>& names, const float* weights );
 
 	void SetShader( const std::string& name, const GraphicsEffectTypes::ShaderInputDeclaration& declaration );
 	void SetShowBoundingBox( bool show );
@@ -64,6 +68,13 @@ private:
 	std::shared_ptr<CmfContent> m_animationOwner{ nullptr };
 	int32_t m_lodOverride{ -1 };
 	MorphWeightCallback m_morphWeightCallback;
+
+	/// Names passed to the last SetMorphWeights call, and for every mesh and morph target the index of its name in
+	/// them, or NO_MORPH_NAME
+	static constexpr uint32_t NO_MORPH_NAME = 0xffffffff;
+	std::vector<std::string> m_morphNames;
+	std::vector<std::vector<uint32_t>> m_morphNameIndices;
+	std::vector<float> m_morphWeights;
 
 	// perframe data
 	struct PerObjectData

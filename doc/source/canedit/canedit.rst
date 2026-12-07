@@ -68,7 +68,14 @@ Properties
    it rebuilds the network after an edit. When the expression or its inputs are invalid, for example an expression that
    uses an input that isn't listed yet, the panel shows the error and keeps the typed text without applying it. Edit
    either field to fix it, and both are applied once they are valid; **Revert** discards the text instead.
-   With no node selected, it edits the skeleton of the network and the preview meshes.
+   With no node selected, it edits the skeleton of the network and the preview meshes. A network doesn't need a
+   skeleton: leave it empty for a network that only animates blend shapes, for example a facial network.
+
+Bone and blend shape weights
+   A BoneWeights node lists weights of bones and, under **Blend Shapes**, weights of blend shapes, each with a
+   default weight for the ones not listed. A NamedBoneWeights node picks a bone mask of the skeleton and has one
+   **Blend shape weight** for all blend shapes, because bone masks only weight bones. The blend shape names to pick
+   from are the ones the animations of the network animate; they are known once the preview has built the network.
 
 Subgraphs
    Double-click a Subgraph node, or select it and press Enter, to open its graph. The bar above the graph shows the
@@ -291,6 +298,12 @@ in the **Problems and Assets** panel, and the other meshes are still shown.
 Drag with the left mouse button to orbit, the right button to pan, and use the wheel or the middle button to zoom. F
 frames the model.
 
+The preview applies the blend shape weights of the network to the morph targets of the preview meshes: each morph
+target takes the weight of the blend shape with the same name. Morph targets that the network doesn't animate, and all
+morph targets while the network can't be evaluated, have weight 0. When the network animates blend shapes, the
+**Blend Shapes** list under the parameters shows their current weights. Weights aren't clamped: the bars show the range
+0 to 1 and the numbers the exact weights.
+
 The network is rebuilt shortly after each change. Playback continues at the same time and with the same parameter
 values. The sliders in the **Parameters** panel change the parameter values of the preview only; they are not saved.
 
@@ -306,8 +319,9 @@ the **Problems and Assets** panel and marked on the nodes.
 * Missing animations play the rest pose, missing bone masks weight all bones fully and unknown bones in BoneWeights
   nodes are ignored, so the rest of the network still plays. Missing referenced networks, and referenced networks
   with errors, play the rest pose too.
-* If the skeleton is missing, the network can't be evaluated or edited: fix the skeleton reference in the
-  **Properties** panel (with no node selected) first. The preview shows the preview mesh in its rest pose.
+* If the skeleton the network references is missing, the network can't be evaluated or edited: fix the skeleton
+  reference in the **Properties** panel (with no node selected) first, or clear it for a network without a skeleton.
+  The preview shows the preview mesh in its rest pose.
 
 **File > Reload Assets** reads all referenced files again, for example after they were exported again.
 
