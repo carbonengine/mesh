@@ -2,6 +2,17 @@
 
 set(CMF_TEST_SOURCES
     animation.cpp
+    animationadditiveblend.cpp
+    animationblend1d.cpp
+    animationblendshapes.cpp
+    animationblend2d.cpp
+    animationnetwork.cpp
+    animationnetworkbuilder.cpp
+    animationnetworkinstance.cpp
+    animationnetworkreference.cpp
+    animationstatemachine.cpp
+    animationsyncgroup.cpp
+    networktestutils.h
     main.cpp
     transforms.cpp
     writer.cpp
