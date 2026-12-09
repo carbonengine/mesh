@@ -18,6 +18,7 @@ TEST( Settings, RoundTripThroughJson )
 	settings.recentFiles = { "a.cane", "b.cane" };
 	settings.uiScale = SCALE;
 	settings.leftPanelWidth = WIDTH;
+	settings.markerEventsHeight = WIDTH;
 
 	canedit::EditorSettings loaded;
 	std::string error;
@@ -26,6 +27,7 @@ TEST( Settings, RoundTripThroughJson )
 	EXPECT_EQ( loaded.recentFiles, settings.recentFiles );
 	EXPECT_EQ( loaded.uiScale, SCALE );
 	EXPECT_EQ( loaded.leftPanelWidth, WIDTH );
+	EXPECT_EQ( loaded.markerEventsHeight, WIDTH );
 	EXPECT_EQ( loaded.rightPanelWidth, canedit::EditorSettings::DEFAULT_RIGHT_PANEL_WIDTH );
 }
 

@@ -90,6 +90,7 @@ std::string SettingsToJson( const EditorSettings& settings )
 	json["previewHeight"] = settings.previewHeight;
 	json["parametersHeight"] = settings.parametersHeight;
 	json["paletteHeight"] = settings.paletteHeight;
+	json["markerEventsHeight"] = settings.markerEventsHeight;
 	return json.dump( 1, '\t' );
 }
 
@@ -130,6 +131,7 @@ bool SettingsFromJson( const std::string& text, EditorSettings& settings, std::s
 	ReadFloat( json, "previewHeight", result.previewHeight );
 	ReadFloat( json, "parametersHeight", result.parametersHeight );
 	ReadFloat( json, "paletteHeight", result.paletteHeight );
+	ReadFloat( json, "markerEventsHeight", result.markerEventsHeight );
 	settings = std::move( result );
 	return true;
 }

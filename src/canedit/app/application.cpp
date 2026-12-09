@@ -967,17 +967,21 @@ void Application::DrawLayout()
 	}
 	ImGui::SameLine();
 
-	// Right column: preview, parameters and problems
+	// Right column: preview, parameters, marker events (while the preview plays animations with markers) and problems
 	ImGui::BeginChild( "##right", { rightWidth, mainHeight } );
 	{
-		const auto height = ImGui::GetContentRegionAvail().y - 4.f * spacing.y;
-		const auto maxPreview = ( height - 2.f * splitter ) / scale - settings.parametersHeight - MIN_PANEL_SIZE;
+		const bool events = m_preview->HasMarkers();
+		// Each splitter has item spacing above and below it
+		const auto splitterCount = events ? 3.f : 2.f;
+		const auto height = ( ImGui::GetContentRegionAvail().y - 2.f * splitterCount * spacing.y - splitterCount * splitter ) / scale;
+		const auto eventsHeight = events ? settings.markerEventsHeight : 0.f;
+		const auto maxPreview = height - settings.parametersHeight - eventsHeight - MIN_PANEL_SIZE;
 		settings.previewHeight = std::clamp( settings.previewHeight, MIN_PANEL_SIZE, std::max( MIN_PANEL_SIZE, maxPreview ) );
 		ImGui::BeginChild( "Preview", { 0.f, settings.previewHeight * scale }, panelFlags, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse );
 		m_preview->DrawViewport();
 		ImGui::EndChild();
 		Splitter( "##previewSplitter", false, rightWidth, settings.previewHeight, MIN_PANEL_SIZE, maxPreview );
-		const auto maxParameters = ( height - 2.f * splitter ) / scale - settings.previewHeight - MIN_PANEL_SIZE;
+		const auto maxParameters = height - settings.previewHeight - eventsHeight - MIN_PANEL_SIZE;
 		settings.parametersHeight = std::clamp( settings.parametersHeight, MIN_PANEL_SIZE, std::max( MIN_PANEL_SIZE, maxParameters ) );
 		ImGui::BeginChild( "Parameters", { 0.f, settings.parametersHeight * scale }, panelFlags );
 		ImGui::SeparatorText( "Parameters" );
@@ -987,13 +991,18 @@ void Application::DrawLayout()
 			ImGui::SeparatorText( "Blend Shapes" );
 			m_preview->DrawBlendShapes();
 		}
-		if( m_preview->HasMarkers() )
-		{
-			ImGui::SeparatorText( "Marker Events" );
-			m_preview->DrawEventLog();
-		}
 		ImGui::EndChild();
 		Splitter( "##parametersSplitter", false, rightWidth, settings.parametersHeight, MIN_PANEL_SIZE, maxParameters );
+		if( events )
+		{
+			const auto maxEvents = height - settings.previewHeight - settings.parametersHeight - MIN_PANEL_SIZE;
+			settings.markerEventsHeight = std::clamp( settings.markerEventsHeight, MIN_PANEL_SIZE, std::max( MIN_PANEL_SIZE, maxEvents ) );
+			ImGui::BeginChild( "Marker Events", { 0.f, settings.markerEventsHeight * scale }, panelFlags, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse );
+			ImGui::SeparatorText( "Marker Events" );
+			m_preview->DrawEventLog();
+			ImGui::EndChild();
+			Splitter( "##markerEventsSplitter", false, rightWidth, settings.markerEventsHeight, MIN_PANEL_SIZE, maxEvents );
+		}
 		ImGui::BeginChild( "Problems", { 0.f, 0.f }, panelFlags );
 		ImGui::SeparatorText( "Problems and Assets" );
 		AssetsPanel::Draw( m_context );

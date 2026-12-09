@@ -78,8 +78,8 @@ public:
 	[[nodiscard]] bool GetSampleState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkInstance::SampleState& state ) const;
 	/** Returns true if the network plays animations with markers, or the preview reported marker events. */
 	[[nodiscard]] bool HasMarkers() const;
-	/** Draws the marker and range events reported by the preview while it played: the latest last, with filters and a
-	* button that clears them. Seeking and rebuilding the network don't report events. */
+	/** Draws the marker and range events reported by the preview while it played, filling the available space: the
+	* latest last, with filters and a button that clears them. Seeking and rebuilding the network don't report events. */
 	void DrawEventLog();
 	/** Problems of the preview itself, such as preview meshes that failed to load. */
 	[[nodiscard]] const std::vector<std::string>& GetModelErrors() const;

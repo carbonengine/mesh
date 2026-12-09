@@ -20,6 +20,7 @@ struct EditorSettings
 	static constexpr float DEFAULT_PREVIEW_HEIGHT = 380.f;
 	static constexpr float DEFAULT_PARAMETERS_HEIGHT = 260.f;
 	static constexpr float DEFAULT_PALETTE_HEIGHT = 280.f;
+	static constexpr float DEFAULT_MARKER_EVENTS_HEIGHT = 200.f;
 
 	std::vector<PathPrefix> prefixes;
 	std::vector<std::string> recentFiles;
@@ -31,6 +32,8 @@ struct EditorSettings
 	float previewHeight = DEFAULT_PREVIEW_HEIGHT;
 	float parametersHeight = DEFAULT_PARAMETERS_HEIGHT;
 	float paletteHeight = DEFAULT_PALETTE_HEIGHT;
+	/** Height of the Marker Events panel, shown while the preview plays animations with markers. */
+	float markerEventsHeight = DEFAULT_MARKER_EVENTS_HEIGHT;
 
 	/** Moves a file to the front of the recent files. */
 	void AddRecentFile( const std::string& path );

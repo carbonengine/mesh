@@ -35,8 +35,6 @@ constexpr float MIN_RADIUS = 1e-3f;
 constexpr size_t WEIGHT_TEXT_SIZE = 32;
 /** Number of events kept in the event log. */
 constexpr size_t MAX_LOGGED_EVENTS = 500;
-/** Height of the event log, in text lines. */
-constexpr float EVENT_LOG_LINES = 10.f;
 /** Size of the text buffer of a logged event time. */
 constexpr size_t TIME_TEXT_SIZE = 32;
 
@@ -592,7 +590,8 @@ void PreviewController::DrawEventLog()
 	{
 		m_events.clear();
 	}
-	if( !ImGui::BeginChild( "##events", { 0.f, ImGui::GetTextLineHeightWithSpacing() * EVENT_LOG_LINES }, ImGuiChildFlags_Borders ) )
+	// The list fills the rest of the panel
+	if( !ImGui::BeginChild( "##events", { 0.f, 0.f }, ImGuiChildFlags_Borders ) )
 	{
 		ImGui::EndChild();
 		return;

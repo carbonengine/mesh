@@ -326,10 +326,11 @@ red, because networks clamp them there. The white line is the time of the node i
 inside are highlighted; the line is gray while the node doesn't contribute to the pose, which is when it reports
 nothing.
 
-While the preview plays, the **Marker Events** list under the parameters shows the markers and the range begins and
-ends the network reports, with the time of the preview, the animation and track, the arguments and, for markers, the
-weight (see :ref:`animation-markers` for when they are reported). The check boxes filter the kinds of events and
-**Clear** empties the list. The list follows new events while it is scrolled to the end. Moving the time with the time
+While the preview plays, the **Marker Events** panel below the **Parameters** panel shows the markers and the range
+begins and ends the network reports, with the time of the preview, the animation and track, the arguments and, for
+markers, the weight (see :ref:`animation-markers` for when they are reported). The panel appears once the network plays
+animations with markers, and the bar above the **Problems and Assets** panel resizes it. The check boxes filter the
+kinds of events and **Clear** empties the list. The list follows new events while it is scrolled to the end. Moving the time with the time
 line and rebuilding the network after a change replay the network silently, so the list only shows events of playback.
 
 Missing Assets
