@@ -61,6 +61,10 @@ const char* GetEventLabel( char kind )
 }
 
 constexpr float HALF = 0.5f;
+/** Distance in pixels within which hovering the time slider shows an event tick. */
+constexpr float TICK_HOVER_DISTANCE = 3.f;
+/** Number of events listed in the tooltip of the time slider. */
+constexpr size_t MAX_TOOLTIP_EVENTS = 10;
 constexpr ImU32 MARKER_COLOR = IM_COL32( 250, 190, 80, 255 );
 constexpr ImU32 RANGE_BEGIN_COLOR = IM_COL32( 110, 200, 110, 255 );
 constexpr ImU32 RANGE_END_COLOR = IM_COL32( 230, 110, 100, 255 );
@@ -550,6 +554,9 @@ void PreviewController::DrawEventTicks( const ImVec2& min, const ImVec2& max, fl
 	const float left = min.x + inset;
 	const float width = std::max( max.x - min.x - inset * 2.f, 1.f );
 	auto& drawList = *ImGui::GetWindowDrawList();
+	const bool hovered = ImGui::IsItemHovered();
+	const float mouseX = ImGui::GetIO().MousePos.x;
+	size_t hoveredCount = 0;
 	for( const auto& event : m_events )
 	{
 		if( !IsShown( event.kind ) || event.time > maxTime )
@@ -558,6 +565,32 @@ void PreviewController::DrawEventTicks( const ImVec2& min, const ImVec2& max, fl
 		}
 		const float x = left + event.time / maxTime * width;
 		drawList.AddLine( { x, min.y }, { x, max.y }, GetEventColor( event.kind ) );
+		if( !hovered || std::abs( mouseX - x ) > TICK_HOVER_DISTANCE )
+		{
+			continue;
+		}
+		// Events close to the mouse are listed in one tooltip; several often happen at the same time
+		if( hoveredCount == 0 )
+		{
+			ImGui::BeginTooltip();
+		}
+		if( hoveredCount < MAX_TOOLTIP_EVENTS )
+		{
+			ImGui::Text( "%.3f s ", static_cast<double>( event.time ) ); // NOLINT(cppcoreguidelines-pro-type-vararg): ImGui formats text
+			ImGui::SameLine( 0.f, 0.f );
+			ImGui::TextColored( ImGui::ColorConvertU32ToFloat4( GetEventColor( event.kind ) ), " %s ", GetEventLabel( event.kind ) ); // NOLINT(cppcoreguidelines-pro-type-vararg): ImGui formats text
+			ImGui::SameLine( 0.f, 0.f );
+			ImGui::Text( " %s", event.text.c_str() ); // NOLINT(cppcoreguidelines-pro-type-vararg): ImGui formats text
+		}
+		++hoveredCount;
+	}
+	if( hoveredCount > 0 )
+	{
+		if( hoveredCount > MAX_TOOLTIP_EVENTS )
+		{
+			ImGui::TextDisabled( "and %zu more", hoveredCount - MAX_TOOLTIP_EVENTS ); // NOLINT(cppcoreguidelines-pro-type-vararg): ImGui formats text
+		}
+		ImGui::EndTooltip();
 	}
 }
 

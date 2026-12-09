@@ -331,7 +331,8 @@ begins and ends the network reports, with the time of the preview, the animation
 markers, the weight (see :ref:`animation-markers` for when they are reported). The panel appears once the network plays
 animations with markers, and the bar above the **Problems and Assets** panel resizes it. The check boxes filter the
 kinds of events and **Clear** empties the list. The listed events are also drawn as ticks on the time slider at the
-time they were reported, in the color of their kind: yellow for markers, green for range begins and red for range ends. The list follows new events while it is scrolled to the end. Moving the time with the time
+time they were reported, in the color of their kind: yellow for markers, green for range begins and red for range ends.
+Hovering a tick shows the events at that time with their animation, track and arguments. The list follows new events while it is scrolled to the end. Moving the time with the time
 line and rebuilding the network after a change replay the network silently, so the list only shows events of playback.
 
 Missing Assets
