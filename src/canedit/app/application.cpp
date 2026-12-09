@@ -987,6 +987,11 @@ void Application::DrawLayout()
 			ImGui::SeparatorText( "Blend Shapes" );
 			m_preview->DrawBlendShapes();
 		}
+		if( m_preview->HasMarkers() )
+		{
+			ImGui::SeparatorText( "Marker Events" );
+			m_preview->DrawEventLog();
+		}
 		ImGui::EndChild();
 		Splitter( "##parametersSplitter", false, rightWidth, settings.parametersHeight, MIN_PANEL_SIZE, maxParameters );
 		ImGui::BeginChild( "Problems", { 0.f, 0.f }, panelFlags );

@@ -18,12 +18,6 @@ using Type = cmf::AnimationNodeType;
 
 constexpr size_t SUMMARY_BUFFER_SIZE = 32;
 
-const cmf::Animation* FindAnimation( const cmf::Data& data, const std::string& name )
-{
-	const auto* it = std::find_if( data.animations.begin(), data.animations.end(), [&name]( const cmf::Animation& animation ) { return name.empty() || cmf::ToStdString( animation.name ) == name; } );
-	return it == data.animations.end() ? nullptr : &*it;
-}
-
 bool HasBoneMask( const cmf::Skeleton& skeleton, const std::string& name )
 {
 	return std::any_of( skeleton.boneMasks.begin(), skeleton.boneMasks.end(), [&name]( const cmf::BoneMask& mask ) { return cmf::ToStdString( mask.name ) == name; } );
@@ -55,9 +49,12 @@ void DiagnoseAnimation( const cmf::AnimationNetworkBuilder& network, const std::
 			issues.warnings.push_back( prefix + "'" + assetPath + "' failed to load; " + fallback );
 		}
 	}
-	else if( FindAnimation( *data, animationName ) == nullptr )
+	else if( network.GetAnimation( assetPath, animationName ) == nullptr )
 	{
-		issues.warnings.push_back( prefix + "Animation '" + animationName + "' not found; " + fallback );
+		// A CAM file names the animation itself
+		const auto* markers = network.GetAssetMarkers( assetPath );
+		const auto name = markers ? cmf::ToStdString( markers->animationName ) : animationName;
+		issues.warnings.push_back( prefix + "Animation '" + name + "' not found; " + fallback );
 	}
 }
 
@@ -79,8 +76,7 @@ void DiagnoseBase( const cmf::AnimationNetworkBuilder& network, const Entry& ent
 	{
 		return;
 	}
-	const auto* data = network.GetAssetData( entry.assetPath );
-	const auto* animation = data ? FindAnimation( *data, entry.animationName ) : nullptr;
+	const auto* animation = network.GetAnimation( entry.assetPath, entry.animationName );
 	if( animation != nullptr && ( entry.baseTime < 0.f || entry.baseTime > animation->duration ) )
 	{
 		issues.warnings.push_back( prefix + "The base time is outside the animation; the base pose uses its closest frame" );

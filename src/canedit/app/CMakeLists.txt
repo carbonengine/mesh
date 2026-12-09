@@ -20,6 +20,8 @@ set(CANEDIT_SOURCES
     graphCanvas.cpp
     graphCanvas.h
     main.cpp
+    markerTimeline.cpp
+    markerTimeline.h
     nodeInfo.cpp
     nodeInfo.h
     panels.cpp

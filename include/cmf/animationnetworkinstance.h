@@ -233,6 +233,22 @@ public:
 	*/
 	[[nodiscard]] CARBON_MESH_EXPORT bool GetBlend2DInput( uint32_t graphIndex, uint32_t nodeIndex, Blend2DInput& input ) const;
 
+	/** @brief Playback state of an AnimationSample node, see GetSampleState. */
+	struct SampleState
+	{
+		/** Local time in the animation. */
+		float time = 0.f;
+		/** Weight of the animation in the pose; markers and ranges are reported while it is above 0. */
+		float weight = 0.f;
+	};
+
+	/** @brief Returns the playback state of an AnimationSample node decided by the last Update, for example to show its
+	* markers in an editor. Nodes are identified like in GetBlend1DInput, and nodes of referenced networks can't be
+	* queried.
+	* @return false if the node is not an AnimationSample node with an animation or Update hasn't been called yet.
+	*/
+	[[nodiscard]] CARBON_MESH_EXPORT bool GetSampleState( uint32_t graphIndex, uint32_t nodeIndex, SampleState& state ) const;
+
 	/** Identifies a listener added with AddMarkerListener, AddRangeBeginListener or AddRangeEndListener. */
 	using ListenerId = uint32_t;
 

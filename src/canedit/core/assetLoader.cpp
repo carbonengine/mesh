@@ -2,6 +2,7 @@
 
 #include "assetLoader.h"
 
+#include <cmf/animationmarkers.h>
 #include <cmf/utils.h>
 
 #include <fstream>
@@ -114,12 +115,12 @@ void FileAssetLoader::ReleaseCmf( std::string_view path )
 	}
 }
 
-void FileAssetLoader::RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded )
+FileAssetLoader::FileEntry& FileAssetLoader::RequestFile( FileEntries& entries, std::string_view path, Validate validate, const char* kind ) const
 {
-	auto it = m_networkEntries.find( path );
-	if( it == m_networkEntries.end() )
+	auto it = entries.find( path );
+	if( it == entries.end() )
 	{
-		it = m_networkEntries.emplace( std::string( path ), NetworkEntry{} ).first;
+		it = entries.emplace( std::string( path ), FileEntry{} ).first;
 	}
 	auto& entry = it->second;
 	if( !entry.loaded && entry.references == 0 )
@@ -129,28 +130,50 @@ void FileAssetLoader::RequestLoadNetwork( std::string_view path, NetworkCallback
 		entry.loaded = physical && ReadFile( *physical, entry.bytes, error );
 		if( entry.loaded )
 		{
-			const auto result = cmf::can::ValidateFile( entry.bytes.data(), entry.bytes.size() );
+			const auto result = validate( entry.bytes.data(), entry.bytes.size() );
 			entry.loaded = result.valid;
-			error = "'" + physical->u8string() + "': invalid CAN file: " + result.error;
+			error = "'" + physical->u8string() + "': invalid " + kind + " file: " + result.error;
 		}
 		entry.error = entry.loaded ? std::string() : error;
 	}
 	++entry.references;
-	onLoaded( entry.loaded ? &cmf::can::GetNetworks( entry.bytes.data() ) : nullptr );
+	return entry;
 }
 
-void FileAssetLoader::ReleaseNetwork( std::string_view path )
+void FileAssetLoader::ReleaseFile( FileEntries& entries, std::string_view path )
 {
-	auto it = m_networkEntries.find( path );
-	if( it == m_networkEntries.end() || it->second.references == 0 )
+	auto it = entries.find( path );
+	if( it == entries.end() || it->second.references == 0 )
 	{
 		return;
 	}
 	if( --it->second.references == 0 && !it->second.loaded )
 	{
-		// Failed loads are retried when the network is requested again
-		m_networkEntries.erase( it );
+		// Failed loads are retried when the file is requested again
+		entries.erase( it );
 	}
+}
+
+void FileAssetLoader::RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded )
+{
+	const auto& entry = RequestFile( m_networkEntries, path, &cmf::can::ValidateFile, "CAN" );
+	onLoaded( entry.loaded ? &cmf::can::GetNetworks( entry.bytes.data() ) : nullptr );
+}
+
+void FileAssetLoader::ReleaseNetwork( std::string_view path )
+{
+	ReleaseFile( m_networkEntries, path );
+}
+
+void FileAssetLoader::RequestLoadCam( std::string_view path, CamCallback onLoaded )
+{
+	const auto& entry = RequestFile( m_camEntries, path, &cmf::cam::ValidateFile, "CAM" );
+	onLoaded( entry.loaded ? &cmf::cam::GetMarkerFile( entry.bytes.data() ) : nullptr );
+}
+
+void FileAssetLoader::ReleaseCam( std::string_view path )
+{
+	ReleaseFile( m_camEntries, path );
 }
 
 const std::string* FileAssetLoader::GetError( std::string_view path ) const
@@ -160,10 +183,13 @@ const std::string* FileAssetLoader::GetError( std::string_view path ) const
 	{
 		return &it->second.error;
 	}
-	const auto network = m_networkEntries.find( path );
-	if( network != m_networkEntries.end() && network->second.references > 0 && !network->second.loaded )
+	for( const auto* files : { &m_networkEntries, &m_camEntries } )
 	{
-		return &network->second.error;
+		const auto file = files->find( path );
+		if( file != files->end() && file->second.references > 0 && !file->second.loaded )
+		{
+			return &file->second.error;
+		}
 	}
 	return nullptr;
 }
@@ -178,11 +204,14 @@ std::vector<std::pair<std::string, std::string>> FileAssetLoader::GetErrors() co
 			errors.emplace_back( path, entry.error );
 		}
 	}
-	for( const auto& [path, entry] : m_networkEntries )
+	for( const auto* files : { &m_networkEntries, &m_camEntries } )
 	{
-		if( entry.references > 0 && !entry.loaded )
+		for( const auto& [path, entry] : *files )
 		{
-			errors.emplace_back( path, entry.error );
+			if( entry.references > 0 && !entry.loaded )
+			{
+				errors.emplace_back( path, entry.error );
+			}
 		}
 	}
 	return errors;
@@ -192,7 +221,8 @@ bool FileAssetLoader::IsLoaded( std::string_view path ) const
 {
 	const auto it = m_entries.find( path );
 	const auto network = m_networkEntries.find( path );
-	return ( it != m_entries.end() && it->second.file != nullptr ) || ( network != m_networkEntries.end() && network->second.loaded );
+	const auto cam = m_camEntries.find( path );
+	return ( it != m_entries.end() && it->second.file != nullptr ) || ( network != m_networkEntries.end() && network->second.loaded ) || ( cam != m_camEntries.end() && cam->second.loaded );
 }
 
 std::shared_ptr<const CmfFile> FileAssetLoader::LoadUnmanaged( std::string_view path, std::string& error ) const
@@ -211,9 +241,12 @@ void FileAssetLoader::Flush()
 	{
 		it = it->second.references == 0 ? m_entries.erase( it ) : std::next( it );
 	}
-	for( auto it = m_networkEntries.begin(); it != m_networkEntries.end(); )
+	for( auto* files : { &m_networkEntries, &m_camEntries } )
 	{
-		it = it->second.references == 0 ? m_networkEntries.erase( it ) : std::next( it );
+		for( auto it = files->begin(); it != files->end(); )
+		{
+			it = it->second.references == 0 ? files->erase( it ) : std::next( it );
+		}
 	}
 }
 
@@ -221,7 +254,8 @@ uint32_t FileAssetLoader::GetReferenceCount( std::string_view path ) const
 {
 	const auto it = m_entries.find( path );
 	const auto network = m_networkEntries.find( path );
-	return ( it == m_entries.end() ? 0 : it->second.references ) + ( network == m_networkEntries.end() ? 0 : network->second.references );
+	const auto cam = m_camEntries.find( path );
+	return ( it == m_entries.end() ? 0 : it->second.references ) + ( network == m_networkEntries.end() ? 0 : network->second.references ) + ( cam == m_camEntries.end() ? 0 : cam->second.references );
 }
 
 }

@@ -36,7 +36,8 @@ private:
 };
 
 /** Loads network assets from files, resolving references with a PathResolver: CMF files with skeletons and
-* animations, and CAN files with referenced networks. Both are validated when they are read.
+* animations, CAM files with the markers of animations, and CAN files with referenced networks. All are validated when
+* they are read.
 *
 * Loading is synchronous. Files are cached while they are referenced, so that the network being edited and its
 * preview share them. Failures are remembered per reference until the reference is no longer used or Reload is
@@ -51,6 +52,8 @@ public:
 	void ReleaseCmf( std::string_view path ) override;
 	void RequestLoadNetwork( std::string_view path, NetworkCallback onLoaded ) override;
 	void ReleaseNetwork( std::string_view path ) override;
+	void RequestLoadCam( std::string_view path, CamCallback onLoaded ) override;
+	void ReleaseCam( std::string_view path ) override;
 
 	/** Returns the load error of a referenced asset, or nullptr if it loaded (or isn't referenced). */
 	[[nodiscard]] const std::string* GetError( std::string_view path ) const;
@@ -76,19 +79,27 @@ private:
 		uint32_t references = 0;
 	};
 
-	struct NetworkEntry
+	/** A CAN or CAM file, used in place. */
+	struct FileEntry
 	{
-		/** Contents of the CAN file; empty if it couldn't be read. */
+		/** Contents of the file; empty if it couldn't be read. */
 		std::vector<uint8_t> bytes;
 		/** The file was read and is valid. */
 		bool loaded = false;
 		std::string error;
 		uint32_t references = 0;
 	};
+	using FileEntries = std::map<std::string, FileEntry, std::less<>>;
+	using Validate = cmf::ValidationResult ( * )( const void* data, size_t size );
+
+	/** Adds a reference to a CAN or CAM file, reading and validating it unless it is loaded already. */
+	FileEntry& RequestFile( FileEntries& entries, std::string_view path, Validate validate, const char* kind ) const;
+	static void ReleaseFile( FileEntries& entries, std::string_view path );
 
 	const PathResolver* m_resolver;
 	std::map<std::string, Entry, std::less<>> m_entries;
-	std::map<std::string, NetworkEntry, std::less<>> m_networkEntries;
+	FileEntries m_networkEntries;
+	FileEntries m_camEntries;
 };
 
 }

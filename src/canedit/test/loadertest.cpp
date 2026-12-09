@@ -93,5 +93,65 @@ TEST_F( EditorFixture, LoaderReportsInvalidFiles )
 	loader.ReleaseCmf( "res:/broken.cmf" );
 }
 
+/** Returns a CAM file with a marker for the Move animation of the character file. */
+std::vector<uint8_t> MakeCamFile()
+{
+	cmf::MemoryAllocator allocator;
+	cmf::cam::MarkerFile markers;
+	markers.cmfPath = allocator.AllocateString( CHARACTER_REFERENCE );
+	markers.animationName = allocator.AllocateString( networktest::MOVE_ANIMATION );
+	cmf::cam::Track track;
+	track.name = allocator.AllocateString( "Feet" );
+	cmf::cam::Marker marker;
+	marker.name = allocator.AllocateString( "Step" );
+	marker.time = 1.f;
+	cmf::Modify( track.markers, allocator ).push_back( marker );
+	cmf::Modify( markers.tracks, allocator ).push_back( track );
+	std::vector<uint8_t> file;
+	EXPECT_TRUE( cmf::SaveAnimationMarkers( markers, file ) );
+	return file;
+}
+
+constexpr const char* CAM_REFERENCE = "res:/markers/move.cam";
+
+TEST_F( EditorFixture, LoaderLoadsCamFiles )
+{
+	WriteFile( directory.GetPath() / "markers" / "move.cam", MakeCamFile() );
+	const cmf::cam::MarkerFile* loaded = nullptr;
+	loader.RequestLoadCam( CAM_REFERENCE, [&loaded]( const cmf::cam::MarkerFile* markers ) { loaded = markers; } );
+	ASSERT_NE( loaded, nullptr );
+	EXPECT_EQ( cmf::ToStdStringView( loaded->animationName ), networktest::MOVE_ANIMATION );
+	EXPECT_TRUE( loader.IsLoaded( CAM_REFERENCE ) );
+	EXPECT_EQ( loader.GetReferenceCount( CAM_REFERENCE ), 1u );
+	loader.ReleaseCam( CAM_REFERENCE );
+	EXPECT_EQ( loader.GetReferenceCount( CAM_REFERENCE ), 0u );
+}
+
+TEST_F( EditorFixture, NetworksLoadAnimationsThroughCamFiles )
+{
+	WriteFile( directory.GetPath() / "markers" / "move.cam", MakeCamFile() );
+	auto& graph = Root();
+	const auto sample = graph.AddNode( cmf::AnimationNodeType::AnimationSample );
+	EXPECT_TRUE( graph.SetAnimation( sample, CAM_REFERENCE, "" ) );
+	const auto& network = document.GetNetwork();
+	EXPECT_NE( network.GetAssetMarkers( CAM_REFERENCE ), nullptr );
+	const auto* animation = network.GetAnimation( CAM_REFERENCE, "" );
+	ASSERT_NE( animation, nullptr );
+	EXPECT_EQ( cmf::ToStdStringView( animation->name ), networktest::MOVE_ANIMATION );
+	EXPECT_EQ( loader.GetReferenceCount( CAM_REFERENCE ), 1u );
+}
+
+TEST_F( EditorFixture, LoaderReportsInvalidCamFiles )
+{
+	WriteFile( directory.GetPath() / "broken.cam", { 1, 2, 3 } );
+	const cmf::cam::MarkerFile* loaded = nullptr;
+	loader.RequestLoadCam( "res:/broken.cam", [&loaded]( const cmf::cam::MarkerFile* markers ) { loaded = markers; } );
+	EXPECT_EQ( loaded, nullptr );
+	ASSERT_NE( loader.GetError( "res:/broken.cam" ), nullptr );
+	EXPECT_NE( loader.GetError( "res:/broken.cam" )->find( "invalid CAM file" ), std::string::npos );
+	EXPECT_EQ( loader.GetErrors().size(), 1u );
+	loader.ReleaseCam( "res:/broken.cam" );
+	EXPECT_TRUE( loader.GetErrors().empty() );
+}
 }
 }

@@ -1623,6 +1623,26 @@ void AnimationNetworkInstance::FollowLeader( uint32_t sampleIndex, float phase, 
 	playhead.time = ended ? sample.duration : phase * sample.duration;
 }
 
+bool AnimationNetworkInstance::GetSampleState( uint32_t graphIndex, uint32_t nodeIndex, SampleState& state ) const
+{
+	if( !IsValid() || !m_updated )
+	{
+		return false;
+	}
+	const auto& compiled = *m_compiled;
+	for( uint32_t i = 0; i < compiled.sampleCount; ++i )
+	{
+		const auto& sample = compiled.samples[i];
+		if( sample.graph == graphIndex && sample.node == nodeIndex )
+		{
+			state.time = GetSampleTime( i );
+			state.weight = m_opWeights[sample.poseOp];
+			return true;
+		}
+	}
+	return false;
+}
+
 bool AnimationNetworkInstance::IsSyncLeader( uint32_t graphIndex, uint32_t nodeIndex ) const
 {
 	if( !IsValid() )

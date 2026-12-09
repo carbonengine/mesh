@@ -425,6 +425,22 @@ TEST_F( EventFixture, ListenersCanBeRemovedWhileTheyAreCalled )
 	EXPECT_TRUE( instance->RemoveRangeEndListener( rangeId ) );
 }
 
+TEST_F( EventFixture, SampleStatesCanBeQueried )
+{
+	SetMarkers( { { "Step", 0.5f } } );
+	const auto rest = graph.AddNode( cmf::AnimationNodeType::RestPose );
+	Start( AddBlend( rest, AddSample(), 0.25f ) );
+	const auto& nodes = network.GetData()->graphs[0].nodes;
+	const auto sample = static_cast<uint32_t>( std::find_if( nodes.begin(), nodes.end(), []( const cmf::can::Node& node ) { return node.type == cmf::AnimationNodeType::AnimationSample; } ) - nodes.begin() );
+	cmf::AnimationNetworkInstance::SampleState state;
+	EXPECT_FALSE( instance->GetSampleState( 0, sample, state ) ) << "no state before the first update";
+	Update( 0.75f );
+	ASSERT_TRUE( instance->GetSampleState( 0, sample, state ) );
+	EXPECT_NEAR( state.time, 0.75f, EPSILON );
+	EXPECT_NEAR( state.weight, 0.25f, EPSILON );
+	EXPECT_FALSE( instance->GetSampleState( 0, sample == 0 ? 1 : 0, state ) ) << "not an AnimationSample node";
+}
+
 TEST_F( EventFixture, NetworksWithoutMarkersReportNothing )
 {
 	const auto sample = graph.AddNode( cmf::AnimationNodeType::AnimationSample );

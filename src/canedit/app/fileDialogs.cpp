@@ -72,6 +72,12 @@ std::optional<std::string> OpenCmf( const char* title )
 	return ToOptional( tinyfd_openFileDialog( title, nullptr, static_cast<int>( filter.size() ), filter.data(), "CMF Files (*.cmf)", 0 ) );
 }
 
+std::optional<std::string> OpenAnimation( const char* title )
+{
+	const std::array<const char*, 2> filter = { "*.cmf", "*.cam" };
+	return ToOptional( tinyfd_openFileDialog( title, nullptr, static_cast<int>( filter.size() ), filter.data(), "Animations (*.cmf, *.cam)", 0 ) );
+}
+
 std::vector<std::string> OpenCmfFiles( const char* title )
 {
 	const std::array<const char*, 1> filter = { "*.cmf" };

@@ -33,6 +33,43 @@ constexpr float CLEAR_COLOR = 0.16f;
 constexpr float MIN_RADIUS = 1e-3f;
 /** Size of the text buffer of a blend shape weight. */
 constexpr size_t WEIGHT_TEXT_SIZE = 32;
+/** Number of events kept in the event log. */
+constexpr size_t MAX_LOGGED_EVENTS = 500;
+/** Height of the event log, in text lines. */
+constexpr float EVENT_LOG_LINES = 10.f;
+/** Size of the text buffer of a logged event time. */
+constexpr size_t TIME_TEXT_SIZE = 32;
+
+/** Formats a number for the event log. */
+std::string FormatNumber( float value )
+{
+	std::array<char, TIME_TEXT_SIZE> text = {};
+	std::snprintf( text.data(), text.size(), "%g", static_cast<double>( value ) ); // NOLINT(cppcoreguidelines-pro-type-vararg): formatting a number
+	return text.data();
+}
+
+/** Returns the label of a kind of logged event, padded to the same width. */
+const char* GetEventLabel( char kind )
+{
+	switch( kind )
+	{
+	case 'M':
+		return "marker";
+	case 'B':
+		return "begin ";
+	default:
+		return "end   ";
+	}
+}
+
+/** Describes the arguments, track and animation of a marker or range for the event log. */
+std::string DescribeEvent( std::string_view name, std::string_view stringArgument, float numericArgument, std::string_view track, std::string_view animation )
+{
+	std::string text( name );
+	text += " (" + std::string( stringArgument ) + ", " + FormatNumber( numericArgument ) + ")";
+	text += "  " + std::string( animation ) + " / " + std::string( track );
+	return text;
+}
 
 std::shared_ptr<CmfContent> MakeContent( const std::vector<uint8_t>& bytes, const std::string& reference )
 {
@@ -187,6 +224,19 @@ void PreviewController::StartInstance()
 		return;
 	}
 	m_instance = std::make_unique<cmf::AnimationNetworkInstance>( m_network );
+	m_instance->AddMarkerListener( [this]( const cmf::AnimationMarkerEvent& event ) {
+		LogEvent( 'M', DescribeEvent( event.name, event.stringArgument, event.numericArgument, event.track, event.animation ) + "  weight " + FormatNumber( event.weight ) );
+	} );
+	m_instance->AddRangeBeginListener( [this]( const cmf::AnimationMarkerRangeEvent& event ) { LogEvent( 'B', DescribeEvent( event.name, event.stringArgument, event.numericArgument, event.track, event.animation ) ); } );
+	m_instance->AddRangeEndListener( [this]( const cmf::AnimationMarkerRangeEvent& event ) { LogEvent( 'E', DescribeEvent( event.name, event.stringArgument, event.numericArgument, event.track, event.animation ) ); } );
+	m_hasMarkers = false;
+	if( const auto* data = m_network.GetData() )
+	{
+		for( uint32_t i = 0; i < data->assets.size() && !m_hasMarkers; ++i )
+		{
+			m_hasMarkers = m_network.GetAssetMarkers( i ) != nullptr;
+		}
+	}
 	m_blendShapeNames.clear();
 	for( uint32_t i = 0; i < m_network.GetBlendShapeCount(); ++i )
 	{
@@ -214,12 +264,29 @@ void PreviewController::SeekTo( float time )
 		m_time = time;
 		return;
 	}
+	// Seeking replays the network; the events it reports were not played
+	m_muteEvents = true;
 	while( m_time < time )
 	{
 		const auto step = std::min( SEEK_STEP, time - m_time );
 		m_instance->Update( step );
 		m_time += step;
 	}
+	m_muteEvents = false;
+}
+
+void PreviewController::LogEvent( char kind, std::string text )
+{
+	if( m_muteEvents )
+	{
+		return;
+	}
+	m_hasMarkers = true;
+	if( m_events.size() == MAX_LOGGED_EVENTS )
+	{
+		m_events.erase( m_events.begin() );
+	}
+	m_events.push_back( { m_time, kind, std::move( text ) } );
 }
 
 void PreviewController::UpdateNetwork( Document& document )
@@ -298,8 +365,9 @@ void PreviewController::Update( float deltaTime, Document& document )
 	if( m_playing && m_instance )
 	{
 		const auto step = deltaTime * m_speed;
-		m_instance->Update( step );
+		// Events are logged at the time they are reported
 		m_time += step;
+		m_instance->Update( step );
 		m_timelineLength = std::max( m_timelineLength, m_time );
 	}
 	else if( m_instance )
@@ -487,6 +555,56 @@ bool PreviewController::GetBlend2DInput( const cmf::AnimationNetworkBuilder& bui
 		return false;
 	}
 	return m_instance->GetBlend2DInput( location.graph, location.node, input );
+}
+
+bool PreviewController::GetSampleState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkInstance::SampleState& state ) const
+{
+	// Locations of a network that changed since the preview was built may refer to other nodes
+	if( !m_instance || builder.GetGeneration() != m_builtGeneration )
+	{
+		return false;
+	}
+	return m_instance->GetSampleState( location.graph, location.node, state );
+}
+
+bool PreviewController::HasMarkers() const
+{
+	return m_hasMarkers;
+}
+
+void PreviewController::DrawEventLog()
+{
+	ImGui::Checkbox( "Markers", &m_showMarkers );
+	ImGui::SameLine();
+	ImGui::Checkbox( "Range begins", &m_showRangeBegins );
+	ImGui::SameLine();
+	ImGui::Checkbox( "Range ends", &m_showRangeEnds );
+	ImGui::SameLine();
+	if( ImGui::Button( "Clear" ) )
+	{
+		m_events.clear();
+	}
+	if( !ImGui::BeginChild( "##events", { 0.f, ImGui::GetTextLineHeightWithSpacing() * EVENT_LOG_LINES }, ImGuiChildFlags_Borders ) )
+	{
+		ImGui::EndChild();
+		return;
+	}
+	for( const auto& event : m_events )
+	{
+		const bool shown = ( event.kind == 'M' && m_showMarkers ) || ( event.kind == 'B' && m_showRangeBegins ) || ( event.kind == 'E' && m_showRangeEnds );
+		if( !shown )
+		{
+			continue;
+		}
+		ImGui::Text( "%8.3f s  %s  %s", static_cast<double>( event.time ), GetEventLabel( event.kind ), event.text.c_str() ); // NOLINT(cppcoreguidelines-pro-type-vararg): ImGui formats text
+	}
+	// Follow new events while the log is scrolled to the end
+	if( m_followEvents )
+	{
+		ImGui::SetScrollHereY( 1.f );
+	}
+	m_followEvents = ImGui::GetScrollY() >= ImGui::GetScrollMaxY();
+	ImGui::EndChild();
 }
 
 const std::vector<std::string>& PreviewController::GetModelErrors() const

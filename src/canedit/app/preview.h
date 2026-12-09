@@ -73,6 +73,14 @@ public:
 	/** Gets the smoothed values of the inputs of a Blend2D or AdditiveBlend2D node in the preview and the values they move towards. The
 	* node is identified like in GetCurrentState. Returns false if the preview has no values for the node. */
 	[[nodiscard]] bool GetBlend2DInput( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkInstance::Blend2DInput& input ) const;
+	/** Gets the playback state of an AnimationSample node in the preview. The node is identified like in
+	* GetCurrentState. Returns false if the preview has no state for the node. */
+	[[nodiscard]] bool GetSampleState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkInstance::SampleState& state ) const;
+	/** Returns true if the network plays animations with markers, or the preview reported marker events. */
+	[[nodiscard]] bool HasMarkers() const;
+	/** Draws the marker and range events reported by the preview while it played: the latest last, with filters and a
+	* button that clears them. Seeking and rebuilding the network don't report events. */
+	void DrawEventLog();
 	/** Problems of the preview itself, such as preview meshes that failed to load. */
 	[[nodiscard]] const std::vector<std::string>& GetModelErrors() const;
 	/** Names of the blend shapes animated by the network, sorted. They are kept from the last network that could be
@@ -93,6 +101,18 @@ private:
 	void StartInstance();
 	void ApplyPose( const cmf::AnimationNetworkBuilder& builder );
 	void SeekTo( float time );
+	/** Adds an event to the event log unless events are muted. */
+	void LogEvent( char kind, std::string text );
+
+	/** An event in the event log. */
+	struct LoggedEvent
+	{
+		/** Preview time of the update that reported the event. */
+		float time = 0.f;
+		/** 'M' for markers, 'B' for range begins, 'E' for range ends. */
+		char kind = 'M';
+		std::string text;
+	};
 
 	std::shared_ptr<Renderer> m_renderer;
 	FileAssetLoader* m_loader;
@@ -131,6 +151,18 @@ private:
 	float m_speed = 1.f;
 	float m_timelineLength = DEFAULT_TIMELINE_LENGTH;
 	bool m_showSkeleton = false;
+
+	// Events
+	std::vector<LoggedEvent> m_events;
+	/** Events are not logged while seeking. */
+	bool m_muteEvents = false;
+	/** The root network has CAM assets. */
+	bool m_hasMarkers = false;
+	bool m_showMarkers = true;
+	bool m_showRangeBegins = true;
+	bool m_showRangeEnds = true;
+	/** The log is scrolled to its end, so that it follows new events. */
+	bool m_followEvents = true;
 };
 
 }
