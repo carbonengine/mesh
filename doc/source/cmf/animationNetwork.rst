@@ -363,11 +363,49 @@ at 0 and 1 and ``x`` at 0.5, the node adds half of each difference.
 * The node finishes an animation cycle when ``pose`` does, like an AdditiveBlend node, so a state whose Output node
   is connected to it never finishes by **Animation finished**.
 
+.. _animation-markers:
+
+Animation Markers
+^^^^^^^^^^^^^^^^^
+
+An animation can be played with **markers**: named points in time, for example footsteps, and **marker ranges**:
+named intervals, for example the window in which an attack can be chained into a combo. They are stored in a CAM file
+(see :doc:`animationMarkersFormat`), which names a CMF file and one of its animations. An AnimationSample node or an
+animation of a blend space node whose asset is a CAM file (a path ending in ``.cam``, in any case) plays the animation
+the CAM file names; the animation name of the node is not used.
+
+Markers and ranges only matter while the animation contributes to the pose, that is while its weight is above 0 (see
+`Sync Groups`_ for how weights are shared). Instances report them to listeners (see `Marker Events`_):
+
+* **Markers** are reported when playback crosses them. Playback moving forward crosses the markers after its previous
+  time up to and including its new time; moving backward, the markers before its previous time down to and including
+  its new time. A looping animation crosses its markers again in every cycle, also several times in one update, up to
+  64 cycles. An animation that starts, or restarts because its state is entered, crosses the markers at its start,
+  including those at time 0. An animation that starts to contribute to the pose in the middle crosses no markers in
+  that update.
+* **Ranges** begin and end. A range is active while an animation that contributes to the pose is inside it; it
+  includes both ends. It begins when playback enters it, when the animation starts to contribute to the pose while
+  inside it, or when the animation restarts inside it. It ends when playback leaves it, when the animation stops
+  contributing to the pose, or when the animation restarts. A non-looping animation that stopped at the end of a range
+  stays inside it, a range covering a whole looping animation doesn't end when the animation loops, and a range of no
+  length begins and ends when playback crosses it.
+
+The playback of sync group followers and synchronized blend spaces crosses the markers on the way to their new time,
+and so does an animation driven by its ``time`` input; a jump by more than half of a looping animation is taken as a
+wrap. Animations in the base input of an AdditiveBlend node report nothing, because that input has weight 0.
+
+Several animations can play the same CAM file, for example in a blend of two copies or in a crossfade. A marker that
+several of them cross in the same update is reported once, with the sum of their weights. A range begins when the first
+of them enters it and ends when the last of them leaves it, so the begin and end events of a range always alternate.
+
+Times past the end of the animation are clamped to its end.
+
 Assets
 ^^^^^^
 
 The network references a CMF file with the skeleton it animates (optional, see `Blend Shapes`_), and AnimationSample nodes and blend space nodes
-reference CMF files with animations. NetworkReference nodes reference CAN files. Files are referenced by asset path. Paths are resolved by an
+reference CMF files with animations, or CAM files that name an animation of a CMF file (see `Animation Markers`_). The
+skeleton can't come from a CAM file. NetworkReference nodes reference CAN files. Files are referenced by asset path. Paths are resolved by an
 asset loader that the application provides (see `The Asset Loader`_), unless a file with the same path is embedded in
 the network (see `Embedding Assets`_).
 
@@ -400,7 +438,7 @@ Node Reference
     * - AnimationSample
       - time, loop (Boolean, default 1), speed (default 1) (Float)
       - Pose
-      - Asset path, animation name, sync group, sync role
+      - Asset path (CMF or CAM file), animation name, sync group, sync role
     * - RestPose
       - \-
       - Pose
@@ -468,7 +506,7 @@ The nodes behave as follows:
 * **AnimationSample** samples an animation. Each AnimationSample node has a playhead that advances by the elapsed
   time multiplied by the ``speed`` input. With ``loop`` set to a non-zero value the animation repeats, otherwise it
   stops at its end. When the ``time`` input is connected, the node samples the animation at that time instead of
-  using its playhead.
+  using its playhead. A CAM file plays the animation it names, with its markers (see `Animation Markers`_).
 * **Blend** interpolates between ``poseA`` (alpha 0) and ``poseB`` (alpha 1), see ``cmf::BlendPoses``. Alpha is
   clamped to [0, 1]. With bone weights, the alpha of each bone and blend shape is multiplied by its weight.
 * **AdditiveBlend** adds the difference between ``additive`` and ``base`` to ``pose``, scaled by alpha, see
@@ -840,6 +878,13 @@ stored. Embedded CAN files with identical contents are stored once:
     // Also embed the networks locomotion.can references, so that the saved file is self-contained
     builder.EmbedAsset( "characters/turns.can", ReadFile( "characters/turns.can" ) );
 
+CAM files can't be embedded: ``EmbedAsset`` rejects them, and animations played with markers always load their CAM
+file and the CMF file it names through the asset loader. Embedding the CMF file a CAM file names doesn't change that.
+
+``GetAssetMarkers`` returns the contents of a loaded CAM file the network references, and ``GetAnimation`` the
+animation an AnimationSample node or blend space animation plays, also when it plays a CAM file. Editors use them to
+show the markers of a node.
+
 Metadata
 ^^^^^^^^
 
@@ -936,7 +981,46 @@ file (the indices of ``GetSaveLayout``), for example to show it in an editor. ``
 whether an AnimationSample node leads its sync group in the last update. ``GetBlend1DInput`` returns the x value a
 Blend1D or AdditiveBlend1D node used in the last update, after smoothing, and the input value it moves towards; pass
 the first to ``cmf::GetBlend1DWeights`` to get the weights of its animations. ``GetBlend2DInput`` does the same for the
-x and y values of a Blend2D or AdditiveBlend2D node, for ``cmf::GetBlend2DWeights``.
+x and y values of a Blend2D or AdditiveBlend2D node, for ``cmf::GetBlend2DWeights``. ``GetSampleState`` returns the
+local time and the weight of an AnimationSample node, for example to draw its markers with a playhead.
+
+Marker Events
+^^^^^^^^^^^^^
+
+Instances report the markers and ranges of animations played with CAM files (see `Animation Markers`_) to listeners.
+There are three kinds of listeners, for markers, range begins and range ends; adding one returns an identifier that
+removes it again:
+
+.. code-block:: cpp
+
+    instance.AddMarkerListener( []( const cmf::AnimationMarkerEvent& event ) {
+        if( event.name == "Footstep" )
+        {
+            PlayFootstepSound( event.stringArgument, event.weight );
+        }
+    } );
+    const auto beginId = instance.AddRangeBeginListener( []( const cmf::AnimationMarkerRangeEvent& event ) { OpenWindow( event.name ); } );
+    const auto endId = instance.AddRangeEndListener( []( const cmf::AnimationMarkerRangeEvent& event ) { CloseWindow( event.name ); } );
+
+    // Later
+    instance.RemoveRangeBeginListener( beginId );
+    instance.RemoveRangeEndListener( endId );
+
+Events carry the name and arguments of the marker or range, its time (or begin and end time), clamped to the
+animation, and the names of its track and animation. Marker events also carry the weight of the animations that
+crossed the marker. The strings point into the CAM file and are valid while the network is loaded; copy them to keep
+them longer.
+
+``Update`` calls the listeners after it made all decisions, in the order the events happened during the update.
+Listeners may add and remove listeners, which takes effect from the next event, but must not call ``Update`` or
+``EndAllRanges`` of the instance that calls them.
+
+Each begin of a range is followed by exactly one end, as long as the instance plays. ``EndAllRanges`` ends all active
+ranges and reports them right away, for example before an object is removed from the game; animations that still
+contribute to the pose begin their ranges again in the next ``Update``. The destructor doesn't report active ranges.
+Listeners added while a range is active only receive its end.
+
+.. _animation-asset-loader:
 
 The Asset Loader
 ----------------
@@ -976,14 +1060,38 @@ is passed to the constructors of ``AnimationNetworkBuilder`` and ``AnimationNetw
         {
             // The network no longer needs the CAN file
         }
+
+        void RequestLoadCam( std::string_view path, CamCallback onLoaded ) override
+        {
+            // Start loading a CAM file; once it is read:
+            if( cmf::cam::ValidateFile( file.data(), file.size() ) )
+            {
+                onLoaded( &cmf::cam::GetMarkerFile( file.data() ) );
+            }
+            else
+            {
+                onLoaded( nullptr );
+            }
+        }
+
+        void ReleaseCam( std::string_view path ) override
+        {
+            // The network no longer needs the CAM file
+        }
     };
 
-``RequestLoadNetwork`` and ``ReleaseNetwork`` are only needed for networks with NetworkReference nodes. Their default
-implementations report a failure, so a loader that doesn't implement them plays the rest pose for referenced
-networks.
+``RequestLoadNetwork`` and ``ReleaseNetwork`` are only needed for networks with NetworkReference nodes, and
+``RequestLoadCam`` and ``ReleaseCam`` for networks that play animations with markers. Their default implementations
+report a failure, so a loader that doesn't implement them plays the rest pose for referenced networks and for
+animations referenced through CAM files.
 
-Like CMF data, CAN files are passed parsed: the loader validates a file once with ``cmf::can::ValidateFile`` and
-passes the result of ``cmf::can::GetNetworks``, which reads the networks in place from the file contents. Networks use
+A network loads a CAM file in two steps: it requests the CAM file with ``RequestLoadCam`` and, once that is loaded,
+the CMF file the CAM file names with ``RequestLoadCmf``. The animation is loaded when both are; it fails to load if
+either fails.
+
+Like CMF data, CAN and CAM files are passed parsed: the loader validates a file once with ``cmf::can::ValidateFile``
+(``cmf::cam::ValidateFile``) and passes the result of ``cmf::can::GetNetworks`` (``cmf::cam::GetMarkerFile``), which
+reads the file in place. Networks use
 the data as given, so a loader must not pass files that failed validation; it reports why a file couldn't be loaded
 itself, if it wants to. All networks and builders that reference a file share the loaded data. The file contents must
 be aligned to 8 bytes, which ``std::vector<uint8_t>`` buffers are.
@@ -995,9 +1103,10 @@ The contract between networks and the loader is:
   or later, for example from the application's main loop when a background load completes. Networks don't use any
   synchronization.
 * **Ownership**: the loader owns the loaded data. Data passed to a callback must stay valid until ``ReleaseCmf`` (or
-  ``ReleaseNetwork`` for CAN files) is called for the path.
-* **Release**: every ``RequestLoadCmf`` is matched by exactly one ``ReleaseCmf``, and every ``RequestLoadNetwork`` by exactly
-  one ``ReleaseNetwork``, also when loading is still in progress or failed. Callbacks for released requests are
+  ``ReleaseNetwork`` for CAN files, ``ReleaseCam`` for CAM files) is called for the path.
+* **Release**: every ``RequestLoadCmf`` is matched by exactly one ``ReleaseCmf``, every ``RequestLoadNetwork`` by exactly
+  one ``ReleaseNetwork`` and every ``RequestLoadCam`` by exactly one ``ReleaseCam``, also when loading is still in
+  progress or failed. Callbacks for released requests are
   ignored, so a loader may still deliver them.
 * **Lifetime**: the loader must outlive the networks that use it.
 
@@ -1009,11 +1118,14 @@ Problems are reported in two ways:
 * **Malformed files** fail to load: files with a bad signature, version or CRC, sections or data outside the file,
   invalid indices or node types, edges between sockets of different types, inputs with more than one incoming edge,
   cycles, subgraphs that don't form a tree, or embedded networks that reference each other in a cycle.
-* **Incomplete networks** load, but aren't ready: ``GetErrors`` lists problems such as a missing skeleton, a missing
+* **Incomplete networks** load, but aren't ready: ``GetErrors`` lists problems such as a missing skeleton or one that
+  comes from a CAM file, a missing
   Output node, unconnected pose inputs, invalid expressions or random weights, and network references that form a
   cycle, also through external files.
 * **Missing assets** are worked around, so that networks can be evaluated while assets are missing or being
-  authored: an AnimationSample node whose animation is not set, failed to load or doesn't exist plays the rest pose,
+  authored: an AnimationSample node whose animation is not set, failed to load or doesn't exist plays the rest pose
+  (for a CAM file, also when the CAM file or the CMF file it names failed to load, or the animation it names doesn't
+  exist),
   a NamedBoneWeights node whose bone mask doesn't exist weights all bones fully, and BoneWeights entries of bones
   that don't exist are ignored. A NetworkReference node whose network is not set, failed to load or has errors plays
   the rest pose; the problems of the referenced network are listed with the location of the node. ``GetWarnings``
@@ -1028,6 +1140,9 @@ Memory and Threads
 * An instance makes one allocation in its constructor. ``Update`` and ``Evaluate`` don't allocate memory. The memory
   of an instance holds the parameter values, the playheads, curve evaluation caches and the intermediate poses;
   intermediate poses share memory when they are not needed at the same time.
+* Instances of networks that play animations with markers also keep an event buffer. ``Update`` grows it while it is
+  too small for the events of an update and reuses it afterwards, so it stops allocating once it has seen the busiest
+  update. Listeners are stored in the instance; adding them allocates.
 * Instances of the same network can be used on different threads at the same time. A single instance must not be
   used by several threads at once.
 * The network must outlive its instances. Loading another file into a network invalidates its instances

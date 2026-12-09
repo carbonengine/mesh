@@ -55,7 +55,8 @@ embedded in the file for NetworkReference nodes (see `Embedded Networks`_).
 ``NetworkData`` describes one network:
 
 * ``assets``: the external files the network references, loaded through the asset loader: CMF files with the skeleton
-  and animations, and CAN files referenced by NetworkReference nodes. Each asset has a path; each path appears once.
+  and animations, CAM files with the markers of animations (see :doc:`animationMarkersFormat`; paths ending in
+  ``.cam``), and CAN files referenced by NetworkReference nodes. Each asset has a path; each path appears once.
   An asset is either a CMF file or a CAN file, never both. Assets that no node uses are not loaded.
 * ``skeletonAsset`` and ``skeletonName``: the external asset containing the skeleton and its name; an empty name
   selects the first skeleton. ``skeletonAsset`` is ``NO_INDEX`` (``0xffffffff``) if the skeleton is embedded.
@@ -136,8 +137,8 @@ A ``Graph`` contains:
       - Parameter index
     * - AnimationSample
       - ``animationSampleNodes``
-      - External asset index or embedded animation index, animation name, sync group name (empty if none) and
-        ``SyncRole``
+      - External asset index or embedded animation index, animation name (empty for CAM assets, which name the
+        animation themselves), sync group name (empty if none) and ``SyncRole``
     * - Switch
       - ``switchNodes``
       - Number of pose inputs

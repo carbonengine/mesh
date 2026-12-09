@@ -310,6 +310,28 @@ values. The sliders in the **Parameters** panel change the parameter values of t
 The time line plays, pauses and steps the network. Networks only play forward, so moving the time back replays the
 network from the start. Length sets the range of the time slider.
 
+Animation Markers
+-----------------
+
+An AnimationSample node or an animation of a blend space node can play a ``.cam`` file instead of a ``.cmf`` file: a
+file with the markers and marker ranges of one animation, which names the ``.cmf`` file and the animation it plays
+(see :doc:`../cmf/animationMarkersFormat`). The browse buttons for animations accept both kinds of files. For a ``.cam``
+file, the **Properties** panel and the table of a blend space show the animation the file names instead of the
+animation list. CanEdit shows ``.cam`` files but can't create or edit them yet.
+
+The **Properties** panel of an AnimationSample node that plays a ``.cam`` file shows its **Markers** under the settings:
+one row per track, markers as ticks and ranges as bars over the length of the animation. Hovering a marker or range
+shows its name, times, track and arguments. Markers and ranges past the end of the animation are drawn at its end in
+red, because networks clamp them there. The white line is the time of the node in the preview, and the ranges it is
+inside are highlighted; the line is gray while the node doesn't contribute to the pose, which is when it reports
+nothing.
+
+While the preview plays, the **Marker Events** list under the parameters shows the markers and the range begins and
+ends the network reports, with the time of the preview, the animation and track, the arguments and, for markers, the
+weight (see :ref:`animation-markers` for when they are reported). The check boxes filter the kinds of events and
+**Clear** empties the list. The list follows new events while it is scrolled to the end. Moving the time with the time
+line and rebuilding the network after a change replay the network silently, so the list only shows events of playback.
+
 Missing Assets
 --------------
 

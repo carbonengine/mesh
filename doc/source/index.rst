@@ -12,6 +12,7 @@ carbon-mesh Documentation
     cmf/animation
     cmf/animationNetwork
     cmf/animationNetworkFormat
+    cmf/animationMarkersFormat
 
 .. toctree::
     :maxdepth: 1
