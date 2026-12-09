@@ -60,6 +60,25 @@ const char* GetEventLabel( char kind )
 	}
 }
 
+constexpr float HALF = 0.5f;
+constexpr ImU32 MARKER_COLOR = IM_COL32( 250, 190, 80, 255 );
+constexpr ImU32 RANGE_BEGIN_COLOR = IM_COL32( 110, 200, 110, 255 );
+constexpr ImU32 RANGE_END_COLOR = IM_COL32( 230, 110, 100, 255 );
+
+/** Returns the color of a kind of logged event, in the event log and on the time line. */
+ImU32 GetEventColor( char kind )
+{
+	switch( kind )
+	{
+	case 'M':
+		return MARKER_COLOR;
+	case 'B':
+		return RANGE_BEGIN_COLOR;
+	default:
+		return RANGE_END_COLOR;
+	}
+}
+
 /** Describes the arguments, track and animation of a marker or range for the event log. */
 std::string DescribeEvent( std::string_view name, std::string_view stringArgument, float numericArgument, std::string_view track, std::string_view animation )
 {
@@ -510,12 +529,41 @@ void PreviewController::DrawTimeline()
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth( -1.f );
 	float time = m_time;
-	if( ImGui::SliderFloat( "##time", &time, 0.f, std::max( m_timelineLength, m_time ), "%.2f s" ) )
+	const float maxTime = std::max( m_timelineLength, m_time );
+	if( ImGui::SliderFloat( "##time", &time, 0.f, maxTime, "%.2f s" ) )
 	{
 		m_playing = false;
 		SeekTo( std::max( 0.f, time ) );
 	}
+	DrawEventTicks( ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), maxTime );
 	ImGui::EndDisabled();
+}
+
+void PreviewController::DrawEventTicks( const ImVec2& min, const ImVec2& max, float maxTime ) const
+{
+	if( m_events.empty() || !( maxTime > 0.f ) )
+	{
+		return;
+	}
+	// The slider maps its range to the track between the centers of the grab at its ends
+	const float inset = ImGui::GetStyle().FramePadding.x + ImGui::GetStyle().GrabMinSize * HALF;
+	const float left = min.x + inset;
+	const float width = std::max( max.x - min.x - inset * 2.f, 1.f );
+	auto& drawList = *ImGui::GetWindowDrawList();
+	for( const auto& event : m_events )
+	{
+		if( !IsShown( event.kind ) || event.time > maxTime )
+		{
+			continue;
+		}
+		const float x = left + event.time / maxTime * width;
+		drawList.AddLine( { x, min.y }, { x, max.y }, GetEventColor( event.kind ) );
+	}
+}
+
+bool PreviewController::IsShown( char kind ) const
+{
+	return ( kind == 'M' && m_showMarkers ) || ( kind == 'B' && m_showRangeBegins ) || ( kind == 'E' && m_showRangeEnds );
 }
 
 bool PreviewController::IsNetworkReady() const
@@ -598,12 +646,16 @@ void PreviewController::DrawEventLog()
 	}
 	for( const auto& event : m_events )
 	{
-		const bool shown = ( event.kind == 'M' && m_showMarkers ) || ( event.kind == 'B' && m_showRangeBegins ) || ( event.kind == 'E' && m_showRangeEnds );
-		if( !shown )
+		if( !IsShown( event.kind ) )
 		{
 			continue;
 		}
-		ImGui::Text( "%8.3f s  %s  %s", static_cast<double>( event.time ), GetEventLabel( event.kind ), event.text.c_str() ); // NOLINT(cppcoreguidelines-pro-type-vararg): ImGui formats text
+		// The kind has the color of its ticks on the time line
+		ImGui::Text( "%8.3f s ", static_cast<double>( event.time ) ); // NOLINT(cppcoreguidelines-pro-type-vararg): ImGui formats text
+		ImGui::SameLine( 0.f, 0.f );
+		ImGui::TextColored( ImGui::ColorConvertU32ToFloat4( GetEventColor( event.kind ) ), " %s ", GetEventLabel( event.kind ) ); // NOLINT(cppcoreguidelines-pro-type-vararg): ImGui formats text
+		ImGui::SameLine( 0.f, 0.f );
+		ImGui::Text( " %s", event.text.c_str() ); // NOLINT(cppcoreguidelines-pro-type-vararg): ImGui formats text
 	}
 	// Follow new events while the log is scrolled to the end
 	if( m_followEvents )

@@ -103,6 +103,10 @@ private:
 	void SeekTo( float time );
 	/** Adds an event to the event log unless events are muted. */
 	void LogEvent( char kind, std::string text );
+	/** Draws the logged events as ticks on the time slider, whose rectangle is given, at their preview times. */
+	void DrawEventTicks( const ImVec2& min, const ImVec2& max, float maxTime ) const;
+	/** Returns true if the filters of the event log show a kind of event. */
+	[[nodiscard]] bool IsShown( char kind ) const;
 
 	/** An event in the event log. */
 	struct LoggedEvent
