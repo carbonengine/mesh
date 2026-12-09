@@ -1031,6 +1031,16 @@ const Animation* NetworkAccess::GetAnimation( const AnimationNetwork& network, u
 	return network.GetAnimation( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ) );
 }
 
+const cam::MarkerFile* NetworkAccess::GetMarkers( const AnimationNetwork& network, uint32_t networkIndex, uint32_t assetIndex )
+{
+	return assetIndex == can::NO_INDEX ? nullptr : network.GetAssetMarkers( networkIndex, assetIndex );
+}
+
+std::string_view NetworkAccess::GetAssetPath( const AnimationNetwork& network, uint32_t networkIndex, uint32_t assetIndex )
+{
+	return ToStdStringView( network.m_networks[networkIndex].data->assets[assetIndex].path );
+}
+
 uint32_t NetworkAccess::GetPlayedNetwork( const AnimationNetwork& network, uint32_t networkIndex, const can::NetworkReferenceNode& node )
 {
 	const auto target = network.GetReferencedNetwork( networkIndex, node );

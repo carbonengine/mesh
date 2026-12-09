@@ -14,6 +14,112 @@
 
 namespace cmf
 {
+namespace detail
+{
+
+enum class EventKind : uint8_t
+{
+	Marker,
+	/** A sample entered a range; it begins if no other sample is inside it. */
+	Enter,
+	/** A sample left a range; it ends if no other sample is inside it. */
+	Leave,
+	RangeBegin,
+	RangeEnd,
+};
+
+/** An event of an update: a marker or range, when it happened and, for markers, its weight. */
+struct EventRecord
+{
+	/** When the event happened during the update: 0 at the start, 1 at the end. */
+	float fraction = 0.f;
+	/** Marker markers: sum of the weights of the samples that crossed it. */
+	float weight = 0.f;
+	/** Index in CompiledNetwork::markers or ranges. */
+	uint32_t index = 0;
+	/** Index in CompiledNetwork::markerSets. */
+	uint32_t set = 0;
+	/** Number of times the sample crossed the marker earlier in the update; crossings of different samples with the
+	* same number are merged. */
+	uint32_t occurrence = 0;
+	EventKind kind = EventKind::Marker;
+};
+
+struct EventListener
+{
+	AnimationNetworkInstance::ListenerId id = 0;
+	/** EventKind of the events the listener receives: Marker, RangeBegin or RangeEnd. */
+	EventKind kind = EventKind::Marker;
+	bool removed = false;
+	AnimationNetworkInstance::MarkerListener onMarker;
+	AnimationNetworkInstance::RangeListener onRange;
+};
+
+/** A move of a playhead whose crossed markers are collected. Looping animations move in unwrapped time, where cycle k
+* covers [k * cycle, (k + 1) * cycle]; non-looping animations have a single cycle. */
+struct MarkerWalk
+{
+	float start = 0.f;
+	float end = 0.f;
+	/** Signed distance from start to end. */
+	float distance = 0.f;
+	/** Duration of the looping animation, or 0 for non-looping animations. */
+	float cycle = 0.f;
+	/** The cycles that overlap the walked interval. */
+	int firstCycle = 0;
+	int lastCycle = 0;
+	/** The cycle the walk starts in. */
+	int startCycle = 0;
+	bool forward = true;
+	/** Markers and range boundaries at the start are crossed too. */
+	bool closedStart = false;
+	/** Events get the fraction fractionOffset + fractionScale * (part of the distance moved). */
+	float fractionOffset = 0.f;
+	float fractionScale = 1.f;
+
+	[[nodiscard]] int GetCycleCount() const
+	{
+		return lastCycle - firstCycle + 1;
+	}
+
+	/** Returns the cycle visited in a step, in the walking direction. */
+	[[nodiscard]] int GetCycle( int step ) const
+	{
+		return forward ? firstCycle + step : lastCycle - step;
+	}
+
+	/** Returns the unwrapped position of a time in a cycle. */
+	[[nodiscard]] float GetPosition( float time, int k ) const
+	{
+		return time + static_cast<float>( k ) * cycle;
+	}
+
+	/** Returns true if the walk crosses a position of a cycle. A closed start crosses the start position only in its own
+	* cycle: the end of the previous cycle is at the same position. */
+	[[nodiscard]] bool Reaches( float position, int k ) const
+	{
+		if( position == start )
+		{
+			return closedStart && k == startCycle;
+		}
+		const bool afterStart = forward ? position > start : position < start;
+		return afterStart && ( forward ? position <= end : position >= end );
+	}
+
+	/** Returns true if the walk moves past a position, which leaves a range ending there; stopping on it stays inside. */
+	[[nodiscard]] bool PassesBeyond( float position ) const
+	{
+		return forward ? position >= start && position < end : position <= start && position > end;
+	}
+
+	[[nodiscard]] float GetFraction( float position ) const
+	{
+		return fractionOffset + ( distance == 0.f ? 0.f : fractionScale * std::abs( position - start ) / std::abs( distance ) );
+	}
+};
+
+}
+
 namespace
 {
 
@@ -140,6 +246,27 @@ int GetSyncRank( can::SyncRole role )
 	}
 	return 0;
 }
+
+/** Maximum number of animation cycles an update crosses markers in; more cycles are skipped. */
+constexpr float MAX_EVENT_CYCLES = 64.f;
+
+// Estimates the distance a playhead moved from its old to its new time; looping animations take the shorter way
+float EstimateTravel( float from, float to, float duration, bool loop )
+{
+	float distance = to - from;
+	if( loop )
+	{
+		if( distance > duration * HALF )
+		{
+			distance -= duration;
+		}
+		else if( distance < -duration * HALF )
+		{
+			distance += duration;
+		}
+	}
+	return distance;
+}
 }
 
 AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& network, uint32_t seed ) :
@@ -175,6 +302,17 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 	m_poseSlots = detail::ConstructArray<Transform>( block, layout.poseSlots, static_cast<size_t>( compiled.poseSlotCount ) * compiled.boneCount );
 	m_blendShapeSlots = detail::ConstructArray<float>( block, layout.blendShapeSlots, static_cast<size_t>( compiled.poseSlotCount ) * compiled.blendShapeCount );
 	m_arena = compiled.arenaSize > 0 ? block + layout.arena : nullptr;
+	if( compiled.markerSetCount > 0 )
+	{
+		m_sampleEvents = detail::ConstructArray<detail::SampleEventState>( block, layout.sampleEventStates, compiled.sampleCount );
+		m_rangeStates = detail::ConstructArray<uint8_t>( block, layout.rangeStates, compiled.rangeStateCount );
+		m_rangeCounts = detail::ConstructArray<uint32_t>( block, layout.rangeCounts, compiled.rangeCount );
+		// Playheads start at 0, so the first update crosses the markers at the start
+		for( uint32_t i = 0; i < compiled.sampleCount; ++i )
+		{
+			m_sampleEvents[i].flags = detail::EVENT_RESTART_PENDING;
+		}
+	}
 
 	for( uint32_t i = 0; i < compiled.parameterCount; ++i )
 	{
@@ -240,7 +378,13 @@ void AnimationNetworkInstance::Update( float deltaTime )
 	{
 		return;
 	}
+	if( m_dispatching )
+	{
+		// Listeners must not update the instance that calls them
+		return;
+	}
 	m_time += deltaTime;
+	BeginEventTracking();
 	// Parameters occupy the first float slots
 	std::copy( m_parameters, m_parameters + m_compiled->parameterCount, m_floats );
 	m_floats[m_compiled->networkTimeSlot] = m_time;
@@ -254,6 +398,9 @@ void AnimationNetworkInstance::Update( float deltaTime )
 	SynchronizeGroups();
 	PropagateCycles();
 	m_updated = true;
+	CollectEvents();
+	ApplyEvents();
+	DispatchEvents();
 }
 
 void AnimationNetworkInstance::AdvancePlayheads( float deltaTime )
@@ -280,6 +427,11 @@ void AnimationNetworkInstance::AdvancePlayhead( uint32_t sampleIndex, float time
 	if( sample.duration <= 0.f )
 	{
 		return;
+	}
+	if( auto* events = GetEventState( sampleIndex ) )
+	{
+		// The time of non-looping animations is clamped below
+		events->travel += loop ? timeDelta : std::clamp( playhead.time + timeDelta, 0.f, sample.duration ) - playhead.time;
 	}
 	const float time = playhead.time + timeDelta;
 	if( loop )
@@ -395,9 +547,13 @@ void AnimationNetworkInstance::AdvanceSynchronizedBlendSpace( uint32_t blendInde
 	}
 	const bool wasEnded = state.ended;
 	state.cycled = false;
+	const float oldPhase = state.phase;
+	// Unwrapped change of the phase of looping animations
+	float phaseTravel = 0.f;
 	if( durationSum > 0.f )
 	{
-		const float phase = state.phase + timeDelta * weightSum / durationSum;
+		phaseTravel = timeDelta * weightSum / durationSum;
+		const float phase = state.phase + phaseTravel;
 		if( loop )
 		{
 			state.cycled = phase >= 1.f || phase < 0.f;
@@ -422,6 +578,10 @@ void AnimationNetworkInstance::AdvanceSynchronizedBlendSpace( uint32_t blendInde
 		playhead.time = state.phase * entry.duration;
 		playhead.cycled = state.cycled;
 		playhead.ended = state.ended;
+		if( auto* events = GetEventState( entry.sample ) )
+		{
+			events->travel += ( loop ? phaseTravel : state.phase - oldPhase ) * entry.duration;
+		}
 	}
 }
 
@@ -837,6 +997,17 @@ void AnimationNetworkInstance::EnterState( uint32_t machineIndex, uint32_t state
 	const auto& compiled = *m_compiled;
 	const auto& machine = compiled.stateMachines[machineIndex];
 	const auto& info = compiled.states[machine.firstState + stateIndex];
+	for( uint32_t i = info.firstSample; i < info.firstSample + info.sampleCount; ++i )
+	{
+		auto* events = GetEventState( i );
+		// A state entered twice in an update restarts its samples once; the playback before the first restart counts.
+		// Samples driven by their time input don't restart.
+		if( events != nullptr && ( events->flags & detail::EVENT_RESTARTED ) == 0 && !compiled.samples[i].timeConnected )
+		{
+			events->restartTime = GetSampleTime( i );
+			events->flags |= detail::EVENT_RESTARTED;
+		}
+	}
 	std::fill( m_playheads + info.firstSample, m_playheads + info.firstSample + info.sampleCount, detail::Playhead{} );
 	for( uint32_t b = info.firstBlendSpace; b < info.firstBlendSpace + info.blendSpaceCount; ++b )
 	{
@@ -1433,6 +1604,11 @@ void AnimationNetworkInstance::FollowLeader( uint32_t sampleIndex, float phase, 
 {
 	const auto& sample = m_compiled->samples[sampleIndex];
 	auto& playhead = m_playheads[sampleIndex];
+	if( auto* events = GetEventState( sampleIndex ) )
+	{
+		// The distance to the phase of the leader is estimated from the times
+		events->flags &= static_cast<uint8_t>( ~detail::EVENT_EXACT_TRAVEL );
+	}
 	if( m_floats[sample.loopSlot] != 0.f )
 	{
 		playhead.time = ToLocalTime( phase * sample.duration, sample.duration, true );
@@ -1484,6 +1660,440 @@ void AnimationNetworkInstance::Reroll( uint32_t randomSwitchIndex )
 	const auto* thresholds = m_compiled->randomThresholds + info.firstThreshold;
 	const auto* selected = std::upper_bound( thresholds, thresholds + info.inputCount, value );
 	m_randomStates[randomSwitchIndex].selected = std::min( static_cast<uint32_t>( selected - thresholds ), info.inputCount - 1 );
+}
+
+detail::SampleEventState* AnimationNetworkInstance::GetEventState( uint32_t sampleIndex ) const
+{
+	if( m_sampleEvents == nullptr || m_compiled->samples[sampleIndex].markerSet == can::NO_INDEX )
+	{
+		return nullptr;
+	}
+	return m_sampleEvents + sampleIndex;
+}
+
+// Prepares the samples with markers for recording how far their playheads move in the update
+void AnimationNetworkInstance::BeginEventTracking()
+{
+	for( uint32_t i = 0; i < m_compiled->sampleCount; ++i )
+	{
+		if( auto* events = GetEventState( i ) )
+		{
+			events->travel = 0.f;
+			events->flags &= static_cast<uint8_t>( ~detail::EVENT_RESTARTED );
+			// The distance moved by samples driven by their time input is estimated from the times
+			if( m_compiled->samples[i].timeConnected )
+			{
+				events->flags &= static_cast<uint8_t>( ~detail::EVENT_EXACT_TRAVEL );
+			}
+			else
+			{
+				events->flags |= detail::EVENT_EXACT_TRAVEL;
+			}
+		}
+	}
+}
+
+void AnimationNetworkInstance::CollectEvents()
+{
+	m_collectedEvents.clear();
+	if( m_sampleEvents == nullptr )
+	{
+		return;
+	}
+	for( uint32_t i = 0; i < m_compiled->sampleCount; ++i )
+	{
+		if( GetEventState( i ) != nullptr )
+		{
+			CollectSampleEvents( i );
+		}
+	}
+}
+
+// Collects the markers a sample crossed and the ranges it entered and left in the update. Samples that don't
+// contribute to the pose are outside all ranges and cross no markers.
+void AnimationNetworkInstance::CollectSampleEvents( uint32_t sampleIndex )
+{
+	const auto& sample = m_compiled->samples[sampleIndex];
+	auto& events = m_sampleEvents[sampleIndex];
+	const float previous = events.time;
+	const float current = GetSampleTime( sampleIndex );
+	const bool loop = m_floats[sample.loopSlot] != 0.f && sample.duration > 0.f;
+	const bool active = m_opWeights[sample.poseOp] > 0.f;
+	const bool wasActive = ( events.flags & detail::EVENT_ACTIVE ) != 0;
+	const bool restarted = ( events.flags & detail::EVENT_RESTARTED ) != 0;
+	const bool restartPending = ( events.flags & detail::EVENT_RESTART_PENDING ) != 0;
+	// Distance moved from the previous time to a time, unless the sample restarted
+	const auto travel = [&events, previous, &sample, loop]( float to ) { return ( events.flags & detail::EVENT_EXACT_TRAVEL ) != 0 ? events.travel : EstimateTravel( previous, to, sample.duration, loop ); };
+	const auto firstEvent = m_collectedEvents.size();
+
+	if( wasActive && active )
+	{
+		// Ranges ended by EndAllRanges begin again
+		JoinRanges( sampleIndex, previous, 0.f );
+		WalkMarkers( sampleIndex, previous, travel( restarted ? events.restartTime : current ), false, 0.f, 1.f );
+		if( restarted )
+		{
+			ReleaseRanges( sampleIndex, 1.f );
+			WalkMarkers( sampleIndex, 0.f, current, true, 1.f, 0.f );
+		}
+	}
+	else if( wasActive )
+	{
+		// The sample left its ranges at its time in the last update
+		ReleaseRanges( sampleIndex, 0.f );
+	}
+	else if( active && restarted )
+	{
+		WalkMarkers( sampleIndex, 0.f, current, true, 1.f, 0.f );
+	}
+	else if( active && restartPending )
+	{
+		WalkMarkers( sampleIndex, previous, travel( current ), true, 0.f, 1.f );
+	}
+	else if( active )
+	{
+		JoinRanges( sampleIndex, current, 1.f );
+	}
+	NumberMarkerCrossings( firstEvent );
+
+	// A restart the sample doesn't play from stays pending until the sample moves
+	const bool keepPending = !active && ( restarted || ( restartPending && current == 0.f ) );
+	events.time = current;
+	events.flags = static_cast<uint8_t>( ( active ? detail::EVENT_ACTIVE : 0 ) | ( keepPending ? detail::EVENT_RESTART_PENDING : 0 ) );
+}
+
+// Numbers the crossings of each marker among the events collected for a sample, so that crossings of the same marker by
+// different samples are merged by number
+void AnimationNetworkInstance::NumberMarkerCrossings( size_t firstEvent )
+{
+	const auto first = m_collectedEvents.begin() + static_cast<std::ptrdiff_t>( firstEvent );
+	for( auto it = first; it != m_collectedEvents.end(); ++it )
+	{
+		const auto index = it->index;
+		const auto sameMarker = [index]( const detail::EventRecord& other ) { return other.kind == detail::EventKind::Marker && other.index == index; };
+		if( it->kind == detail::EventKind::Marker )
+		{
+			it->occurrence = static_cast<uint32_t>( std::count_if( first, it, sameMarker ) );
+		}
+	}
+}
+
+// Collects the markers a sample crosses when its playhead moves by a distance from a start time, and the ranges it
+// enters and leaves. Looping animations are walked in unwrapped time, where cycle k covers [k * duration, (k + 1) *
+// duration]. A closed start crosses the markers and enters the ranges at the start time. Events get the fraction
+// fractionOffset + fractionScale * (part of the distance moved).
+void AnimationNetworkInstance::WalkMarkers( uint32_t sampleIndex, float start, float distance, bool closedStart, float fractionOffset, float fractionScale )
+{
+	const auto& sample = m_compiled->samples[sampleIndex];
+	const bool loop = m_floats[sample.loopSlot] != 0.f && sample.duration > 0.f;
+	detail::MarkerWalk walk;
+	walk.start = start;
+	walk.closedStart = closedStart;
+	walk.fractionOffset = fractionOffset;
+	walk.fractionScale = fractionScale;
+	walk.distance = distance;
+	if( loop )
+	{
+		walk.cycle = sample.duration;
+		const float maxDistance = MAX_EVENT_CYCLES * walk.cycle;
+		walk.distance = std::clamp( distance, -maxDistance, maxDistance );
+	}
+	if( !std::isfinite( walk.distance ) || ( walk.distance == 0.f && !closedStart ) )
+	{
+		return;
+	}
+	walk.end = start + walk.distance;
+	walk.forward = walk.distance >= 0.f;
+	if( loop )
+	{
+		walk.firstCycle = static_cast<int>( std::floor( std::min( start, walk.end ) / walk.cycle ) ) - 1;
+		walk.lastCycle = static_cast<int>( std::floor( std::max( start, walk.end ) / walk.cycle ) );
+		walk.startCycle = static_cast<int>( std::floor( start / walk.cycle ) );
+	}
+	CollectCrossedMarkers( sampleIndex, walk );
+	CollectCrossedRanges( sampleIndex, walk );
+}
+
+void AnimationNetworkInstance::CollectCrossedMarkers( uint32_t sampleIndex, const detail::MarkerWalk& walk )
+{
+	const auto& compiled = *m_compiled;
+	const auto& sample = compiled.samples[sampleIndex];
+	const auto& set = compiled.markerSets[sample.markerSet];
+	for( int step = 0; step < walk.GetCycleCount(); ++step )
+	{
+		const int k = walk.GetCycle( step );
+		for( uint32_t m = 0; m < set.markerCount; ++m )
+		{
+			const auto index = set.firstMarker + ( walk.forward ? m : set.markerCount - 1 - m );
+			const float position = walk.GetPosition( compiled.markers[index].time, k );
+			if( walk.Reaches( position, k ) )
+			{
+				detail::EventRecord event;
+				event.kind = detail::EventKind::Marker;
+				event.index = index;
+				event.set = sample.markerSet;
+				event.fraction = walk.GetFraction( position );
+				event.weight = m_opWeights[sample.poseOp];
+				m_collectedEvents.push_back( event );
+			}
+		}
+	}
+}
+
+void AnimationNetworkInstance::CollectCrossedRanges( uint32_t sampleIndex, const detail::MarkerWalk& walk )
+{
+	const auto& compiled = *m_compiled;
+	const auto& sample = compiled.samples[sampleIndex];
+	const auto& set = compiled.markerSets[sample.markerSet];
+	for( uint32_t r = 0; r < set.rangeCount; ++r )
+	{
+		const auto& range = compiled.ranges[set.firstRange + r];
+		if( walk.cycle > 0.f && range.beginTime <= 0.f && range.endTime >= walk.cycle )
+		{
+			// A range covering the whole looping animation contains every time
+			SetRangeHeld( sampleIndex, r, true, walk.GetFraction( walk.start ) );
+			continue;
+		}
+		for( int step = 0; step < walk.GetCycleCount(); ++step )
+		{
+			const int k = walk.GetCycle( step );
+			// The boundary where playback enters the range and the one where it leaves it
+			const float entry = walk.GetPosition( walk.forward ? range.beginTime : range.endTime, k );
+			const float exit = walk.GetPosition( walk.forward ? range.endTime : range.beginTime, k );
+			if( walk.Reaches( entry, k ) )
+			{
+				SetRangeHeld( sampleIndex, r, true, walk.GetFraction( entry ) );
+			}
+			if( walk.PassesBeyond( exit ) )
+			{
+				SetRangeHeld( sampleIndex, r, false, walk.GetFraction( exit ) );
+			}
+		}
+	}
+}
+
+// Enters the ranges of a sample that contain a time
+void AnimationNetworkInstance::JoinRanges( uint32_t sampleIndex, float time, float fraction )
+{
+	const auto& compiled = *m_compiled;
+	const auto& sample = compiled.samples[sampleIndex];
+	const auto& set = compiled.markerSets[sample.markerSet];
+	for( uint32_t r = 0; r < set.rangeCount; ++r )
+	{
+		const auto& range = compiled.ranges[set.firstRange + r];
+		if( time >= range.beginTime && time <= range.endTime )
+		{
+			SetRangeHeld( sampleIndex, r, true, fraction );
+		}
+	}
+}
+
+// Leaves all ranges of a sample
+void AnimationNetworkInstance::ReleaseRanges( uint32_t sampleIndex, float fraction )
+{
+	const auto& set = m_compiled->markerSets[m_compiled->samples[sampleIndex].markerSet];
+	for( uint32_t r = 0; r < set.rangeCount; ++r )
+	{
+		SetRangeHeld( sampleIndex, r, false, fraction );
+	}
+}
+
+// Records that a sample entered or left a range of its marker set, if that changes whether it is inside
+void AnimationNetworkInstance::SetRangeHeld( uint32_t sampleIndex, uint32_t rangeIndex, bool held, float fraction )
+{
+	const auto& sample = m_compiled->samples[sampleIndex];
+	auto& state = m_rangeStates[sample.firstRangeState + rangeIndex];
+	if( ( state != 0 ) == held )
+	{
+		return;
+	}
+	state = held ? 1 : 0;
+	detail::EventRecord event;
+	event.kind = held ? detail::EventKind::Enter : detail::EventKind::Leave;
+	event.index = m_compiled->markerSets[sample.markerSet].firstRange + rangeIndex;
+	event.set = sample.markerSet;
+	event.fraction = fraction;
+	m_collectedEvents.push_back( event );
+}
+
+// Turns the collected events into the events listeners receive, in the order they happened: crossings of the same
+// marker are merged, and a range begins when the first sample enters it and ends when the last one leaves it
+void AnimationNetworkInstance::ApplyEvents()
+{
+	m_events.clear();
+	std::stable_sort( m_collectedEvents.begin(), m_collectedEvents.end(), []( const detail::EventRecord& a, const detail::EventRecord& b ) { return a.fraction < b.fraction; } );
+	for( const auto& event : m_collectedEvents )
+	{
+		switch( event.kind )
+		{
+		case detail::EventKind::Marker: {
+			auto merged = std::find_if( m_events.begin(), m_events.end(), [&event]( const detail::EventRecord& other ) { return other.kind == detail::EventKind::Marker && other.index == event.index && other.occurrence == event.occurrence; } );
+			if( merged != m_events.end() )
+			{
+				merged->weight += event.weight;
+			}
+			else
+			{
+				m_events.push_back( event );
+			}
+			break;
+		}
+		case detail::EventKind::Enter:
+			if( m_rangeCounts[event.index]++ == 0 )
+			{
+				m_events.push_back( event );
+				m_events.back().kind = detail::EventKind::RangeBegin;
+			}
+			break;
+		case detail::EventKind::Leave:
+			if( --m_rangeCounts[event.index] == 0 )
+			{
+				m_events.push_back( event );
+				m_events.back().kind = detail::EventKind::RangeEnd;
+			}
+			break;
+		case detail::EventKind::RangeBegin:
+		case detail::EventKind::RangeEnd:
+			break;
+		}
+	}
+}
+
+void AnimationNetworkInstance::DispatchEvents()
+{
+	if( m_events.empty() || m_listeners.empty() )
+	{
+		return;
+	}
+	const auto& compiled = *m_compiled;
+	m_dispatching = true;
+	for( const auto& event : m_events )
+	{
+		const auto& file = *compiled.markerSets[event.set].file;
+		AnimationMarkerEvent markerEvent;
+		AnimationMarkerRangeEvent rangeEvent;
+		if( event.kind == detail::EventKind::Marker )
+		{
+			const auto& info = compiled.markers[event.index];
+			markerEvent.name = ToStdStringView( info.marker->name );
+			markerEvent.stringArgument = ToStdStringView( info.marker->stringArgument );
+			markerEvent.numericArgument = info.marker->numericArgument;
+			markerEvent.time = info.time;
+			markerEvent.weight = event.weight;
+			markerEvent.track = ToStdStringView( file.tracks[info.track].name );
+			markerEvent.animation = ToStdStringView( file.animationName );
+		}
+		else
+		{
+			const auto& info = compiled.ranges[event.index];
+			rangeEvent.name = ToStdStringView( info.range->name );
+			rangeEvent.stringArgument = ToStdStringView( info.range->stringArgument );
+			rangeEvent.numericArgument = info.range->numericArgument;
+			rangeEvent.beginTime = info.beginTime;
+			rangeEvent.endTime = info.endTime;
+			rangeEvent.track = ToStdStringView( file.tracks[info.track].name );
+			rangeEvent.animation = ToStdStringView( file.animationName );
+		}
+		// Listeners added by listeners are called from the next event on; the vector may grow during the calls
+		const auto count = m_listeners.size();
+		for( size_t i = 0; i < count; ++i )
+		{
+			const auto* listener = m_listeners[i].get();
+			if( listener->removed || listener->kind != event.kind )
+			{
+				continue;
+			}
+			if( event.kind == detail::EventKind::Marker )
+			{
+				listener->onMarker( markerEvent );
+			}
+			else
+			{
+				listener->onRange( rangeEvent );
+			}
+		}
+	}
+	m_dispatching = false;
+	m_listeners.erase( std::remove_if( m_listeners.begin(), m_listeners.end(), []( const auto& listener ) { return listener->removed; } ), m_listeners.end() );
+}
+
+void AnimationNetworkInstance::EndAllRanges()
+{
+	if( !IsValid() || m_sampleEvents == nullptr || m_dispatching )
+	{
+		return;
+	}
+	m_collectedEvents.clear();
+	for( uint32_t i = 0; i < m_compiled->sampleCount; ++i )
+	{
+		if( GetEventState( i ) != nullptr )
+		{
+			ReleaseRanges( i, 0.f );
+		}
+	}
+	ApplyEvents();
+	DispatchEvents();
+}
+
+AnimationNetworkInstance::ListenerId AnimationNetworkInstance::AddListener( detail::EventKind kind, MarkerListener markerListener, RangeListener rangeListener )
+{
+	auto listener = std::make_unique<detail::EventListener>();
+	listener->id = m_nextListenerId++;
+	listener->kind = kind;
+	listener->onMarker = std::move( markerListener );
+	listener->onRange = std::move( rangeListener );
+	const auto id = listener->id;
+	m_listeners.push_back( std::move( listener ) );
+	return id;
+}
+
+bool AnimationNetworkInstance::RemoveListener( detail::EventKind kind, ListenerId id )
+{
+	const auto it = std::find_if( m_listeners.begin(), m_listeners.end(), [kind, id]( const auto& listener ) { return listener->id == id && listener->kind == kind && !listener->removed; } );
+	if( it == m_listeners.end() )
+	{
+		return false;
+	}
+	if( m_dispatching )
+	{
+		// Erased once the listeners are called
+		( *it )->removed = true;
+	}
+	else
+	{
+		m_listeners.erase( it );
+	}
+	return true;
+}
+
+AnimationNetworkInstance::ListenerId AnimationNetworkInstance::AddMarkerListener( MarkerListener listener )
+{
+	return AddListener( detail::EventKind::Marker, std::move( listener ), {} );
+}
+
+bool AnimationNetworkInstance::RemoveMarkerListener( ListenerId id )
+{
+	return RemoveListener( detail::EventKind::Marker, id );
+}
+
+AnimationNetworkInstance::ListenerId AnimationNetworkInstance::AddRangeBeginListener( RangeListener listener )
+{
+	return AddListener( detail::EventKind::RangeBegin, {}, std::move( listener ) );
+}
+
+bool AnimationNetworkInstance::RemoveRangeBeginListener( ListenerId id )
+{
+	return RemoveListener( detail::EventKind::RangeBegin, id );
+}
+
+AnimationNetworkInstance::ListenerId AnimationNetworkInstance::AddRangeEndListener( RangeListener listener )
+{
+	return AddListener( detail::EventKind::RangeEnd, {}, std::move( listener ) );
+}
+
+bool AnimationNetworkInstance::RemoveRangeEndListener( ListenerId id )
+{
+	return RemoveListener( detail::EventKind::RangeEnd, id );
 }
 
 uint32_t AnimationNetworkInstance::NextRandom()

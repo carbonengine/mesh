@@ -70,6 +70,14 @@ struct Source
 	bool parameter = false;
 };
 
+/** The CAM file an animation is played with. */
+struct MarkerSource
+{
+	/** Contents of the file, or nullptr if the animation isn't played with a CAM file. */
+	const cam::MarkerFile* file = nullptr;
+	std::string_view path;
+};
+
 /** Collects the operations and data of the network before they are copied into the memory block. */
 class Compiler
 {
@@ -138,6 +146,12 @@ private:
 	std::vector<CurveBinding<Vector3>> m_vectorCurves;
 	std::vector<CurveBinding<Vector4>> m_quaternionCurves;
 	std::vector<CurveBinding<float>> m_blendShapeCurves;
+	std::vector<MarkerSetInfo> m_markerSets;
+	std::vector<MarkerInfo> m_markers;
+	std::vector<RangeInfo> m_ranges;
+	/** Index in m_markerSets of the markers of each CAM file by path. */
+	std::map<std::string, uint32_t, std::less<>> m_markerSetsByPath;
+	uint32_t m_rangeStateCount = 0;
 	std::vector<RandomSwitchInfo> m_randomSwitches;
 	std::vector<float> m_randomThresholds;
 	/** Bone weight arrays, GetWeightStride() values each. */
@@ -696,14 +710,16 @@ private:
 		std::stable_sort( order.begin(), order.end(), [&data]( uint32_t a, uint32_t b ) { return data.entries[a].x < data.entries[b].x; } );
 		std::vector<const Animation*> animations;
 		std::vector<uint32_t> inverseBases;
+		std::vector<MarkerSource> markers;
 		for( const auto e : order )
 		{
 			const auto& entry = data.entries[e];
 			animations.push_back( NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry ) );
 			inverseBases.push_back( AddInverseBase( entry, animations.back() ) );
+			markers.push_back( GetMarkerSource( ref.scope, entry.assetIndex ) );
 			m_blendSpacePositions.push_back( entry.x );
 		}
-		return AddBlendSpaceOp( ref, info, animations, inverseBases );
+		return AddBlendSpaceOp( ref, info, animations, inverseBases, markers );
 	}
 
 	// Adds a Blend2D or AdditiveBlend2D node: its animations keep their order, and their scaled positions are
@@ -735,17 +751,19 @@ private:
 
 		std::vector<const Animation*> animations;
 		std::vector<uint32_t> inverseBases;
+		std::vector<MarkerSource> markers;
 		std::vector<Blend2DPoint> points;
 		for( const auto& entry : data.entries )
 		{
 			animations.push_back( NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry ) );
 			inverseBases.push_back( AddInverseBase( entry, animations.back() ) );
+			markers.push_back( GetMarkerSource( ref.scope, entry.assetIndex ) );
 			points.push_back( ScaleBlend2DPoint( entry.x, entry.y, data.minX, data.maxX, data.minY, data.maxY ) );
 			m_blendSpacePositions.push_back( 0.f );
 		}
 		info.layout = static_cast<uint32_t>( m_blend2DLayouts.size() );
 		m_blend2DLayouts.push_back( BuildBlend2DLayout( std::move( points ) ) );
-		return AddBlendSpaceOp( ref, info, animations, inverseBases );
+		return AddBlendSpaceOp( ref, info, animations, inverseBases, markers );
 	}
 
 	// Index of the pose input of an AdditiveBlend1D or AdditiveBlend2D node; the alpha and weights inputs follow it
@@ -823,8 +841,8 @@ private:
 
 	// Adds a Sample operation for each animation of a blend space, followed by the BlendSpace operation blending them.
 	// Missing animations play the rest pose. inverseBases holds the base pose of each animation of an additive blend
-	// space (see AddInverseBase).
-	uint32_t AddBlendSpaceOp( const NodeRef& ref, BlendSpaceInfo info, const std::vector<const Animation*>& animations, const std::vector<uint32_t>& inverseBases )
+	// space (see AddInverseBase), and markers the CAM file each animation is played with.
+	uint32_t AddBlendSpaceOp( const NodeRef& ref, BlendSpaceInfo info, const std::vector<const Animation*>& animations, const std::vector<uint32_t>& inverseBases, const std::vector<MarkerSource>& markers )
 	{
 		info.additive = IsAdditiveBlendSpace( GetNode( ref ).type );
 		// Nodes of referenced networks can't be identified by the graph and node index of the root network
@@ -851,7 +869,7 @@ private:
 				// The time slot is never read, because the sample uses its playhead
 				sample.timeSlot = info.speedSlot;
 				sample.blendSpace = index;
-				entryInfo.sample = AddSample( *animation, sample );
+				entryInfo.sample = AddSample( *animation, sample, markers[i] );
 				entryInfo.duration = animation->duration;
 				PoseOp op;
 				op.type = PoseOpType::Sample;
@@ -1140,14 +1158,63 @@ private:
 			sample.graph = ref.graph;
 			sample.node = ref.node;
 		}
-		return AddSample( animation, sample );
+		return AddSample( animation, sample, GetMarkerSource( ref.scope, data.assetIndex ) );
+	}
+
+	[[nodiscard]] MarkerSource GetMarkerSource( uint32_t scope, uint32_t assetIndex ) const
+	{
+		const auto network = m_scopes[scope].network;
+		const auto* file = NetworkAccess::GetMarkers( *m_network, network, assetIndex );
+		return file ? MarkerSource{ file, NetworkAccess::GetAssetPath( *m_network, network, assetIndex ) } : MarkerSource{};
+	}
+
+	// Returns the index of the marker set of a CAM file, adding it on first use. Times are clamped to the duration of the
+	// animation, which is the same for all samples playing the file.
+	uint32_t GetMarkerSet( const MarkerSource& source, float duration )
+	{
+		const auto existing = m_markerSetsByPath.find( source.path );
+		if( existing != m_markerSetsByPath.end() )
+		{
+			return existing->second;
+		}
+		const auto& file = *source.file;
+		const auto clamp = [duration]( float time ) { return std::clamp( time, 0.f, std::max( duration, 0.f ) ); };
+		MarkerSetInfo set;
+		set.file = &file;
+		set.firstMarker = static_cast<uint32_t>( m_markers.size() );
+		set.firstRange = static_cast<uint32_t>( m_ranges.size() );
+		for( uint32_t t = 0; t < file.tracks.size(); ++t )
+		{
+			for( const auto& marker : file.tracks[t].markers )
+			{
+				m_markers.push_back( { clamp( marker.time ), t, &marker } );
+			}
+			for( const auto& range : file.tracks[t].ranges )
+			{
+				m_ranges.push_back( { clamp( range.beginTime ), clamp( range.endTime ), t, &range } );
+			}
+		}
+		set.markerCount = static_cast<uint32_t>( m_markers.size() ) - set.firstMarker;
+		set.rangeCount = static_cast<uint32_t>( m_ranges.size() ) - set.firstRange;
+		// Tracks are sorted on their own; merged, markers at the same time stay in track order
+		std::stable_sort( m_markers.begin() + set.firstMarker, m_markers.end(), []( const MarkerInfo& a, const MarkerInfo& b ) { return a.time < b.time; } );
+		const auto index = static_cast<uint32_t>( m_markerSets.size() );
+		m_markerSets.push_back( set );
+		m_markerSetsByPath.emplace( std::string( source.path ), index );
+		return index;
 	}
 
 	// Binds the curves of an animation to the skeleton bones and blend shapes and adds the sample; the slots and sync
 	// settings of the sample are set by the caller
-	uint32_t AddSample( const Animation& animation, SampleInfo sample )
+	uint32_t AddSample( const Animation& animation, SampleInfo sample, const MarkerSource& markers )
 	{
 		sample.duration = animation.duration;
+		if( markers.file != nullptr )
+		{
+			sample.markerSet = GetMarkerSet( markers, animation.duration );
+			sample.firstRangeState = m_rangeStateCount;
+			m_rangeStateCount += m_markerSets[sample.markerSet].rangeCount;
+		}
 		sample.firstVectorCurve = static_cast<uint32_t>( m_vectorCurves.size() );
 		sample.firstQuaternionCurve = static_cast<uint32_t>( m_quaternionCurves.size() );
 		sample.firstBlendShapeCurve = static_cast<uint32_t>( m_blendShapeCurves.size() );
@@ -1284,6 +1351,9 @@ private:
 		const auto vectorCurves = layout.Add<CurveBinding<Vector3>>( m_vectorCurves.size() );
 		const auto quaternionCurves = layout.Add<CurveBinding<Vector4>>( m_quaternionCurves.size() );
 		const auto blendShapeCurves = layout.Add<CurveBinding<float>>( m_blendShapeCurves.size() );
+		const auto markerSets = layout.Add<MarkerSetInfo>( m_markerSets.size() );
+		const auto markers = layout.Add<MarkerInfo>( m_markers.size() );
+		const auto ranges = layout.Add<RangeInfo>( m_ranges.size() );
 		const auto restBlendShapeWeights = layout.Add<float>( m_blendShapeCount );
 		const auto randomSwitches = layout.Add<RandomSwitchInfo>( m_randomSwitches.size() );
 		const auto randomThresholds = layout.Add<float>( m_randomThresholds.size() );
@@ -1314,6 +1384,13 @@ private:
 		compiled.quaternionCurveCount = static_cast<uint32_t>( m_quaternionCurves.size() );
 		compiled.blendShapeCurves = Copy( compiled, blendShapeCurves, m_blendShapeCurves );
 		compiled.blendShapeCurveCount = static_cast<uint32_t>( m_blendShapeCurves.size() );
+		compiled.markerSets = Copy( compiled, markerSets, m_markerSets );
+		compiled.markerSetCount = static_cast<uint32_t>( m_markerSets.size() );
+		compiled.markers = Copy( compiled, markers, m_markers );
+		compiled.markerCount = static_cast<uint32_t>( m_markers.size() );
+		compiled.ranges = Copy( compiled, ranges, m_ranges );
+		compiled.rangeCount = static_cast<uint32_t>( m_ranges.size() );
+		compiled.rangeStateCount = m_rangeStateCount;
 		compiled.restBlendShapeWeights = Copy( compiled, restBlendShapeWeights, std::vector<float>( m_blendShapeCount, 0.f ) );
 		compiled.randomSwitches = Copy( compiled, randomSwitches, m_randomSwitches );
 		compiled.randomSwitchCount = static_cast<uint32_t>( m_randomSwitches.size() );
@@ -1472,6 +1549,10 @@ InstanceLayout ComputeInstanceLayout( const CompiledNetwork& compiled )
 	result.syncGroups = layout.Add<SyncGroupState>( compiled.syncGroupCount );
 	result.poseSlots = layout.Add<Transform>( static_cast<size_t>( compiled.poseSlotCount ) * compiled.boneCount );
 	result.blendShapeSlots = layout.Add<float>( static_cast<size_t>( compiled.poseSlotCount ) * compiled.blendShapeCount );
+	// Networks without markers don't track events
+	result.sampleEventStates = layout.Add<SampleEventState>( compiled.markerSetCount > 0 ? compiled.sampleCount : 0 );
+	result.rangeStates = layout.Add<uint8_t>( compiled.rangeStateCount );
+	result.rangeCounts = layout.Add<uint32_t>( compiled.rangeCount );
 	result.arena = layout.Add<std::byte>( compiled.arenaSize );
 	result.size = layout.GetSize();
 	return result;

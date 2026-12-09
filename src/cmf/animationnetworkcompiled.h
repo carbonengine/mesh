@@ -186,7 +186,71 @@ struct SampleInfo
 	/** Range in CompiledNetwork::blendShapeCurves. */
 	uint32_t firstBlendShapeCurve = 0;
 	uint32_t blendShapeCurveCount = 0;
+	/** Index in CompiledNetwork::markerSets of the markers of the animation, or NO_INDEX if it isn't played with a CAM
+	* file. */
+	uint32_t markerSet = can::NO_INDEX;
+	/** First entry of the sample in the range states of an instance: one per range of its marker set. */
+	uint32_t firstRangeState = 0;
 };
+
+/** A marker of an animation played with a CAM file. */
+struct MarkerInfo
+{
+	/** Time of the marker, clamped to the duration of the animation. */
+	float time = 0.f;
+	/** Index of the track in the CAM file. */
+	uint32_t track = 0;
+	const cam::Marker* marker = nullptr;
+};
+
+/** A marker range of an animation played with a CAM file. */
+struct RangeInfo
+{
+	/** Times of the range, clamped to the duration of the animation. */
+	float beginTime = 0.f;
+	float endTime = 0.f;
+	/** Index of the track in the CAM file. */
+	uint32_t track = 0;
+	const cam::MarkerRange* range = nullptr;
+};
+
+/** The markers and ranges of a CAM file. Samples playing the same CAM file share its marker set, so the index of a
+* marker or range in CompiledNetwork::markers or ranges identifies it in the whole network. */
+struct MarkerSetInfo
+{
+	const cam::MarkerFile* file = nullptr;
+	/** Range in CompiledNetwork::markers, sorted by time; markers at the same time are in track order and then in file
+	* order. */
+	uint32_t firstMarker = 0;
+	uint32_t markerCount = 0;
+	/** Range in CompiledNetwork::ranges, in track order and then in file order. */
+	uint32_t firstRange = 0;
+	uint32_t rangeCount = 0;
+};
+
+/** Event tracking state of a sample with markers. */
+struct SampleEventState
+{
+	/** Local time of the sample at the end of the last update. */
+	float time = 0.f;
+	/** Distance the playhead moved in the current update, unwrapped; valid if EVENT_EXACT_TRAVEL is set. For a
+	* restarted sample, the distance it moved before the restart. */
+	float travel = 0.f;
+	/** Local time at which the sample restarted in the current update. */
+	float restartTime = 0.f;
+	/** EVENT_* flags. */
+	uint8_t flags = 0;
+};
+
+/** The sample contributed to the pose in the last update. */
+constexpr uint8_t EVENT_ACTIVE = 1;
+/** SampleEventState::travel holds the exact distance the playhead moved; otherwise it is estimated from the times. */
+constexpr uint8_t EVENT_EXACT_TRAVEL = 2;
+/** The playhead restarted at 0 in the current update. */
+constexpr uint8_t EVENT_RESTARTED = 4;
+/** The playhead restarted while the sample didn't contribute to the pose and hasn't moved since; the markers at its
+* start fire when it becomes active. */
+constexpr uint8_t EVENT_RESTART_PENDING = 8;
 
 struct RandomSwitchInfo
 {
@@ -403,6 +467,9 @@ struct InstanceLayout
 	size_t syncGroups = 0;
 	size_t poseSlots = 0;
 	size_t blendShapeSlots = 0;
+	size_t sampleEventStates = 0;
+	size_t rangeStates = 0;
+	size_t rangeCounts = 0;
 	size_t arena = 0;
 };
 
@@ -454,6 +521,15 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	uint32_t quaternionCurveCount = 0;
 	const CurveBinding<float>* blendShapeCurves = nullptr;
 	uint32_t blendShapeCurveCount = 0;
+
+	const MarkerSetInfo* markerSets = nullptr;
+	uint32_t markerSetCount = 0;
+	const MarkerInfo* markers = nullptr;
+	uint32_t markerCount = 0;
+	const RangeInfo* ranges = nullptr;
+	uint32_t rangeCount = 0;
+	/** Number of range states of an instance: the sum of the range counts of the marker sets of all samples. */
+	uint32_t rangeStateCount = 0;
 
 	const RandomSwitchInfo* randomSwitches = nullptr;
 	uint32_t randomSwitchCount = 0;
@@ -543,6 +619,10 @@ struct NetworkAccess
 	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AdditiveBlend1DEntry& entry );
 	/** Returns the animation of an AdditiveBlend2D entry of a network, or nullptr. */
 	static const Animation* GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AdditiveBlend2DEntry& entry );
+	/** Returns the contents of an asset of a network if it is a loaded CAM file, otherwise nullptr. */
+	static const cam::MarkerFile* GetMarkers( const AnimationNetwork& network, uint32_t networkIndex, uint32_t assetIndex );
+	/** Returns the path of an asset of a network. */
+	static std::string_view GetAssetPath( const AnimationNetwork& network, uint32_t networkIndex, uint32_t assetIndex );
 	/** Returns the network played by a NetworkReference node, or can::NO_INDEX if it is not set, not loaded or can't be
 	* played because it has errors. */
 	static uint32_t GetPlayedNetwork( const AnimationNetwork& network, uint32_t networkIndex, const can::NetworkReferenceNode& node );

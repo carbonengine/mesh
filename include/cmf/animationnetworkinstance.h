@@ -7,8 +7,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 namespace cmf
 {
@@ -16,6 +18,11 @@ namespace cmf
 namespace detail
 {
 struct CompiledNetwork;
+struct EventListener;
+enum class EventKind : uint8_t;
+struct EventRecord;
+struct MarkerWalk;
+struct SampleEventState;
 struct Playhead;
 struct RandomSwitchState;
 struct StateMachineState;
@@ -24,6 +31,46 @@ struct SyncGroupState;
 struct BlendSpaceState;
 enum class PoseOpType : uint8_t;
 }
+
+/** @brief A marker crossed by an animation played with a CAM file; see AnimationNetworkInstance::AddMarkerListener.
+*
+* The strings point into the CAM file and stay valid while the AnimationNetwork is loaded; copy them to keep them
+* longer. */
+struct AnimationMarkerEvent
+{
+	std::string_view name;
+	/** String argument of the marker; it has no meaning to the library. */
+	std::string_view stringArgument;
+	/** Numeric argument of the marker; it has no meaning to the library. */
+	float numericArgument = 0.f;
+	/** Time of the marker in the animation, clamped to the duration of the animation. */
+	float time = 0.f;
+	/** Sum of the weights in the pose of the animations that crossed the marker in the update; in (0, 1] unless the
+	* network uses an animation several times. */
+	float weight = 0.f;
+	/** Name of the track of the marker. */
+	std::string_view track;
+	/** Name of the animation, as the CAM file names it. */
+	std::string_view animation;
+};
+
+/** @brief The begin or end of a marker range of an animation played with a CAM file; see
+* AnimationNetworkInstance::AddRangeBeginListener. The strings are valid like those of AnimationMarkerEvent. */
+struct AnimationMarkerRangeEvent
+{
+	std::string_view name;
+	/** String argument of the range; it has no meaning to the library. */
+	std::string_view stringArgument;
+	/** Numeric argument of the range; it has no meaning to the library. */
+	float numericArgument = 0.f;
+	/** Times of the range in the animation, clamped to the duration of the animation. */
+	float beginTime = 0.f;
+	float endTime = 0.f;
+	/** Name of the track of the range. */
+	std::string_view track;
+	/** Name of the animation, as the CAM file names it. */
+	std::string_view animation;
+};
 
 /** @brief Evaluates an AnimationNetwork for one animated object.
 *
@@ -38,9 +85,13 @@ enum class PoseOpType : uint8_t;
 * by the last Update and changes no state, so it can be skipped, for example for objects that are not visible, or
 * called several times. Parameters set after Update take effect at the next Update.
 *
+* Animations played with CAM files report their markers and marker ranges to listeners: see AddMarkerListener,
+* AddRangeBeginListener and AddRangeEndListener.
+*
 * All instance data is stored in a single memory allocation made by the constructor; Update and Evaluate don't
-* allocate memory. Instances of the same network can be used on different threads at the same time; a single
-* instance must not be used by several threads at once.
+* allocate memory. The exception is the event buffer of networks with markers: Update grows it while it is too small
+* for the events of an update and reuses it afterwards. Instances of the same network can be used on different threads
+* at the same time; a single instance must not be used by several threads at once.
 *
 * The network must be ready (AnimationNetwork::IsReady) when the instance is created, must outlive the instance and
 * must not be loaded again while the instance exists.
@@ -182,6 +233,79 @@ public:
 	*/
 	[[nodiscard]] CARBON_MESH_EXPORT bool GetBlend2DInput( uint32_t graphIndex, uint32_t nodeIndex, Blend2DInput& input ) const;
 
+	/** Identifies a listener added with AddMarkerListener, AddRangeBeginListener or AddRangeEndListener. */
+	using ListenerId = uint32_t;
+
+	/** Callback receiving a marker event. */
+	using MarkerListener = std::function<void( const AnimationMarkerEvent& )>;
+	/** Callback receiving the begin or end of a marker range. */
+	using RangeListener = std::function<void( const AnimationMarkerRangeEvent& )>;
+
+	/** @brief Adds a listener called for every marker that an animation played with a CAM file crosses while it
+	* contributes to the pose (it has a weight above 0).
+	*
+	* Playback moving forward crosses the markers after the previous time up to and including the new time, and moving
+	* backward the markers before the previous time down to and including the new time. Looping animations cross their
+	* markers again in every cycle; an update crosses at most 64 cycles. An animation that starts or restarts (when its
+	* state is entered) crosses the markers at its start, including those at time 0. An animation that starts to
+	* contribute to the pose in the middle crosses no markers in that update. Sync group followers and synchronized blend
+	* spaces cross the markers on the way to their new time, and so do animations driven by their time input; a jump by
+	* more than half the duration of a looping animation is taken as a wrap.
+	*
+	* Several animations crossing the same marker of the same CAM file in an update are reported once, with the sum of
+	* their weights.
+	*
+	* Listeners are called by Update after it made all decisions, in the order the events happened during the update.
+	* Listeners may add and remove listeners, which takes effect for the next event, but must not call Update or
+	* EndAllRanges.
+	* @return Identifier for RemoveMarkerListener.
+	*/
+	CARBON_MESH_EXPORT ListenerId AddMarkerListener( MarkerListener listener );
+
+	/** @brief Removes a listener added with AddMarkerListener.
+	* @return false if there is no such listener.
+	*/
+	CARBON_MESH_EXPORT bool RemoveMarkerListener( ListenerId id );
+
+	/** @brief Adds a listener called when a marker range of an animation played with a CAM file begins.
+	*
+	* A range is active while an animation that contributes to the pose plays inside it; it includes both ends. It
+	* begins when playback enters it, when an animation that is inside it starts to contribute to the pose, or when an
+	* animation restarts inside it. It ends when playback leaves it, when the animation stops contributing to the pose,
+	* restarts or EndAllRanges is called. A non-looping animation that stopped at the end of a range stays inside it,
+	* and a range covering a whole looping animation doesn't end when the animation loops.
+	*
+	* Several animations can play the same range of the same CAM file; the range begins when the first of them enters it
+	* and ends when the last of them leaves it. So each begin is followed by exactly one end, and listeners can rely on
+	* the begin and end events of a range to alternate. Ranges that are active when listeners are added or removed are
+	* not reported again.
+	*
+	* Listeners are called like those added with AddMarkerListener, together with them in event order.
+	* @return Identifier for RemoveRangeBeginListener.
+	*/
+	CARBON_MESH_EXPORT ListenerId AddRangeBeginListener( RangeListener listener );
+
+	/** @brief Removes a listener added with AddRangeBeginListener.
+	* @return false if there is no such listener.
+	*/
+	CARBON_MESH_EXPORT bool RemoveRangeBeginListener( ListenerId id );
+
+	/** @brief Adds a listener called when a marker range of an animation played with a CAM file ends; see
+	* AddRangeBeginListener.
+	* @return Identifier for RemoveRangeEndListener.
+	*/
+	CARBON_MESH_EXPORT ListenerId AddRangeEndListener( RangeListener listener );
+
+	/** @brief Removes a listener added with AddRangeEndListener.
+	* @return false if there is no such listener.
+	*/
+	CARBON_MESH_EXPORT bool RemoveRangeEndListener( ListenerId id );
+
+	/** @brief Ends all active marker ranges and reports them to the range end listeners now, for example before the
+	* instance is destroyed. Animations that contribute to the pose begin their ranges again in the next Update. The
+	* destructor doesn't report active ranges. */
+	CARBON_MESH_EXPORT void EndAllRanges();
+
 private:
 	void EvaluateFloats();
 	/** Functions implementing one pose operation type. */
@@ -260,6 +384,21 @@ private:
 	[[nodiscard]] bool IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex );
 	void EnterState( uint32_t machineIndex, uint32_t state, float duration );
 	void SampleAnimation( uint32_t sampleIndex, Transform* output, float* blendShapes );
+	[[nodiscard]] detail::SampleEventState* GetEventState( uint32_t sampleIndex ) const;
+	void BeginEventTracking();
+	void CollectEvents();
+	void CollectSampleEvents( uint32_t sampleIndex );
+	void NumberMarkerCrossings( size_t firstEvent );
+	void WalkMarkers( uint32_t sampleIndex, float start, float distance, bool closedStart, float fractionOffset, float fractionScale );
+	void CollectCrossedMarkers( uint32_t sampleIndex, const detail::MarkerWalk& walk );
+	void CollectCrossedRanges( uint32_t sampleIndex, const detail::MarkerWalk& walk );
+	void JoinRanges( uint32_t sampleIndex, float time, float fraction );
+	void ReleaseRanges( uint32_t sampleIndex, float fraction );
+	void SetRangeHeld( uint32_t sampleIndex, uint32_t rangeIndex, bool held, float fraction );
+	void ApplyEvents();
+	void DispatchEvents();
+	ListenerId AddListener( detail::EventKind kind, MarkerListener markerListener, RangeListener rangeListener );
+	bool RemoveListener( detail::EventKind kind, ListenerId id );
 	[[nodiscard]] float GetSampleTime( uint32_t sampleIndex ) const;
 	[[nodiscard]] uint32_t GetSwitchSelection( uint32_t opIndex ) const;
 	void Reroll( uint32_t randomSwitchIndex );
@@ -291,6 +430,20 @@ private:
 	Transform* m_poseSlots = nullptr;
 	float* m_blendShapeSlots = nullptr;
 	CurveEvaluationCache<float>* m_blendShapeCaches = nullptr;
+	/** Event tracking state of each sample, or nullptr if the network has no markers. */
+	detail::SampleEventState* m_sampleEvents = nullptr;
+	/** For each range of the marker set of each sample (see detail::SampleInfo::firstRangeState), 1 if the sample is
+	* inside the range. */
+	uint8_t* m_rangeStates = nullptr;
+	/** For each range of the network, the number of samples inside it. */
+	uint32_t* m_rangeCounts = nullptr;
+	/** Events of the current update: collected per sample, then sorted and turned into the events listeners receive. */
+	std::vector<detail::EventRecord> m_collectedEvents;
+	std::vector<detail::EventRecord> m_events;
+	std::vector<std::unique_ptr<detail::EventListener>> m_listeners;
+	ListenerId m_nextListenerId = 1;
+	/** Listeners are being called; removed listeners are erased afterwards. */
+	bool m_dispatching = false;
 	void* m_arena = nullptr;
 	/** Pose slot of the output computed by the last Evaluate call, or can::NO_INDEX before the first one. */
 	uint32_t m_output = can::NO_INDEX;
