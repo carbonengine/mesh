@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -1230,6 +1231,17 @@ const cmf::Animation* FindAnimation( const cmf::Data& data, std::string_view nam
 {
 	const auto* it = std::find_if( data.animations.begin(), data.animations.end(), [name]( const cmf::Animation& animation ) { return name.empty() || ToStdStringView( animation.name ) == name; } );
 	return it == data.animations.end() ? nullptr : &*it;
+}
+
+bool IsCamPath( std::string_view path )
+{
+	constexpr std::string_view extension = ".cam";
+	if( path.size() < extension.size() )
+	{
+		return false;
+	}
+	const auto suffix = path.substr( path.size() - extension.size() );
+	return std::equal( suffix.begin(), suffix.end(), extension.begin(), []( char a, char b ) { return std::tolower( static_cast<unsigned char>( a ) ) == b; } );
 }
 
 uint32_t FindBone( const cmf::Skeleton& skeleton, std::string_view name )

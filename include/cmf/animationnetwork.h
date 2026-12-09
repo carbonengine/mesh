@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "cam.h"
 #include "can.h"
 #include "cmf.h"
 #include "utils.h"
@@ -164,7 +165,12 @@ struct AnimationNodeTypeInfo
 [[nodiscard]] CARBON_MESH_EXPORT std::vector<std::array<uint32_t, 3>> GetBlend2DTriangles( const std::vector<Vector2>& positions, const AnimationBlend2DRange& range );
 
 /** @brief Resolves asset paths referenced by an animation network to loaded data: CMF files with skeletons and
-* animations, and CAN files with the networks referenced by NetworkReference nodes.
+* animations, CAM files with the markers of animations, and CAN files with the networks referenced by NetworkReference
+* nodes.
+*
+* Animation asset paths with the extension ".cam" (in any case) are CAM files. The network requests them with
+* RequestLoadCam and then requests the CMF file they reference with RequestLoadCmf; the node plays the animation the CAM
+* file names.
 *
 * Threading contract: networks call the request and release functions from a single thread, and the loader must invoke
 * the onLoaded callbacks on that same thread. A callback may be invoked before the request returns (for example, when
@@ -181,6 +187,9 @@ public:
 	/** Callback receiving the networks of a loaded CAN file, or nullptr if loading failed. The loader validates the
 	* file with can::ValidateFile before passing its networks (see can::GetNetworks). */
 	using NetworkCallback = std::function<void( const can::Networks* )>;
+	/** Callback receiving the contents of a loaded CAM file, or nullptr if loading failed. The loader validates the
+	* file with cam::ValidateFile before passing its contents (see cam::GetMarkerFile). */
+	using CamCallback = std::function<void( const cam::MarkerFile* )>;
 
 	AnimationAssetLoader() = default;
 	AnimationAssetLoader( const AnimationAssetLoader& ) = default;
@@ -222,6 +231,29 @@ public:
 	* @param path Asset path previously passed to RequestLoadNetwork.
 	*/
 	virtual void ReleaseNetwork( std::string_view path )
+	{
+		static_cast<void>( path );
+	}
+
+	/** @brief Starts loading a CAM file referenced as the animation of an AnimationSample node or a blend space entry.
+	*
+	* The default implementation reports a failure, so loaders that don't support markers play the rest pose for such
+	* animations. The loader must validate the file (see cam::ValidateFile); the network uses the data as given.
+	* @param path Asset path; it does not have to be a file system path.
+	* @param onLoaded Callback invoked exactly once on the calling thread, possibly before this function returns.
+	*/
+	virtual void RequestLoadCam( std::string_view path, CamCallback onLoaded ) // NOLINT(performance-unnecessary-value-param): the signature is defined by the interface
+	{
+		static_cast<void>( path );
+		onLoaded( nullptr );
+	}
+
+	/** @brief Tells the loader that the network no longer needs the file requested with RequestLoadCam.
+	* ReleaseCam is called once for every RequestLoadCam, also when loading is still in progress or failed.
+	* The default implementation does nothing.
+	* @param path Asset path previously passed to RequestLoadCam.
+	*/
+	virtual void ReleaseCam( std::string_view path )
 	{
 		static_cast<void>( path );
 	}
@@ -283,7 +315,11 @@ public:
 	* nullptr if it isn't loaded or is a CAN file. */
 	[[nodiscard]] CARBON_MESH_EXPORT const cmf::Data* GetAssetData( uint32_t assetIndex ) const;
 
-	/** @brief Returns the skeleton: the embedded one, or the external one if it is loaded and found. Returns nullptr
+	/** @brief Returns the contents of an external CAM asset in can::NetworkData::assets of the root network, or nullptr
+	* if it isn't loaded or isn't a CAM file. GetAssetData returns the CMF file the CAM file references. */
+	[[nodiscard]] CARBON_MESH_EXPORT const cam::MarkerFile* GetAssetMarkers( uint32_t assetIndex ) const;
+
+	/** @brief Returns the skeleton:the embedded one, or the external one if it is loaded and found. Returns nullptr
 	* otherwise. Networks without a skeleton are valid; they only animate blend shapes. */
 	[[nodiscard]] CARBON_MESH_EXPORT const Skeleton* GetSkeleton() const;
 
@@ -303,7 +339,8 @@ public:
 	[[nodiscard]] CARBON_MESH_EXPORT std::string_view GetBlendShapeName( uint32_t index ) const;
 
 	/** @brief Returns the animation sampled by an AnimationSample node of the root network: the embedded one, or the
-	* external one if its asset is loaded and the animation is found. Returns nullptr otherwise. */
+	* external one if its asset is loaded and the animation is found. Returns nullptr otherwise. For a CAM asset, the
+	* animation is the one the CAM file names, and the animation name of the node is ignored. */
 	[[nodiscard]] CARBON_MESH_EXPORT const Animation* GetAnimation( const can::AnimationSampleNode& node ) const;
 
 	/** @brief Returns true if some assets are still loading. */
@@ -335,8 +372,11 @@ private:
 	void AddFileNetworks( uint32_t fileIndex, const can::Networks& networks );
 	void RequestAssets( uint32_t networkIndex );
 	void OnAssetLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cmf::Data* data );
+	void OnMarkersLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cam::MarkerFile* markers );
+	void RequestCmf( uint32_t networkIndex, uint32_t assetIndex, std::string_view path );
 	void OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, const can::Networks* networks );
 	[[nodiscard]] const cmf::Data* GetAssetData( uint32_t networkIndex, uint32_t assetIndex ) const;
+	[[nodiscard]] const cam::MarkerFile* GetAssetMarkers( uint32_t networkIndex, uint32_t assetIndex ) const;
 	[[nodiscard]] const Animation* GetAnimation( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName ) const;
 	[[nodiscard]] uint32_t GetReferencedNetwork( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;
 	[[nodiscard]] std::string GetReferencedNetworkName( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;

@@ -506,9 +506,13 @@ struct LoadedNetwork
 	const can::NetworkData* data = nullptr;
 	/** Index in AnimationNetwork::m_files of the file containing the network. */
 	uint32_t file = 0;
-	/** Loaded CMF data and state of each entry in NetworkData::assets; CAN files have the Unused state. */
+	/** Loaded CMF data and state of each entry in NetworkData::assets; CAN files have the Unused state. For a CAM file,
+	* the data is the CMF file it references, and the asset is loaded when both files are. */
 	std::vector<const cmf::Data*> assetData;
 	std::vector<LoadState> assetStates;
+	/** Contents of each entry in NetworkData::assets that is a loaded CAM file, otherwise nullptr. The CMF file it
+	* references is requested once the CAM file is loaded, so it must be released if this is set. */
+	std::vector<const cam::MarkerFile*> assetMarkers;
 	/** For each entry in NetworkData::assets that is a CAN file, its index in AnimationNetwork::m_files, otherwise
 	* can::NO_INDEX. */
 	std::vector<uint32_t> assetFiles;

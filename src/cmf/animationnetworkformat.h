@@ -327,6 +327,9 @@ const cmf::Skeleton* FindSkeleton( const cmf::Data& data, std::string_view name 
 /** Returns the animation with the given name, or the first animation if the name is empty. */
 const cmf::Animation* FindAnimation( const cmf::Data& data, std::string_view name );
 
+/** Returns true if an animation asset path refers to a CAM file: its extension is ".cam" in any case. */
+bool IsCamPath( std::string_view path );
+
 /** Returns the index of the bone with the given name, or can::NO_INDEX. */
 uint32_t FindBone( const cmf::Skeleton& skeleton, std::string_view name );
 

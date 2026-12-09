@@ -769,7 +769,7 @@ public:
 	* the other skeletons and animations are left out. For CAN files, Save stores the networks of the file. References
 	* of embedded networks to other CAN files are embedded too if those files are embedded under their path.
 	* @param assetPath Path under which the asset is referenced.
-	* @param file Contents of a CMF or CAN file. The file is validated.
+	* @param file Contents of a CMF or CAN file. The file is validated. CAM files can't be embedded.
 	*/
 	CARBON_MESH_EXPORT ValidationResult EmbedAsset( std::string_view assetPath, std::vector<uint8_t> file );
 	/** @brief Removes an embedded asset; references to its path go through the asset loader afterwards.
@@ -829,8 +829,18 @@ public:
 	/** @brief Returns true if all assets are loaded and the network has no errors. It may have warnings. */
 	[[nodiscard]] CARBON_MESH_EXPORT bool IsReady() const;
 
-	/** @brief Returns the loaded data of a referenced asset, or nullptr if it isn't referenced, loaded or failed. */
+	/** @brief Returns the loaded data of a referenced asset, or nullptr if it isn't referenced, loaded or failed. For a
+	* CAM asset, it is the CMF file the CAM file references. */
 	[[nodiscard]] CARBON_MESH_EXPORT const cmf::Data* GetAssetData( std::string_view assetPath ) const;
+
+	/** @brief Returns the contents of a referenced CAM asset, or nullptr if it isn't referenced, loaded, failed or isn't
+	* a CAM file. */
+	[[nodiscard]] CARBON_MESH_EXPORT const cam::MarkerFile* GetAssetMarkers( std::string_view assetPath ) const;
+
+	/** @brief Returns the animation an AnimationSample node or a blend space entry with the given asset and animation
+	* name plays, or nullptr if the asset isn't referenced, loaded or failed, or the animation isn't found. For a CAM
+	* asset, the animation is the one the CAM file names, and animationName is ignored. */
+	[[nodiscard]] CARBON_MESH_EXPORT const Animation* GetAnimation( std::string_view assetPath, std::string_view animationName ) const;
 
 	/** @brief Returns the root network of a CAN file referenced by a NetworkReference node (directly or through other
 	* referenced networks), or nullptr if it isn't referenced, loaded or failed to load. */
@@ -883,6 +893,8 @@ private:
 	{
 		AssetState state = AssetState::Pending;
 		const cmf::Data* data = nullptr;
+		/** Contents of a loaded CAM file, or nullptr. Once it is set, the CMF file it references is requested too. */
+		const cam::MarkerFile* markers = nullptr;
 		uint32_t referenceCount = 0;
 		uint32_t requestId = 0;
 		bool embedded = false;
@@ -918,6 +930,10 @@ private:
 	void AcquireAsset( const std::string& assetPath );
 	void ReleaseAsset( const std::string& assetPath );
 	void RequestFromLoader( const std::string& assetPath, AssetEntry& entry );
+	void ReleaseFromLoader( const std::string& assetPath, const AssetEntry& entry );
+	void RequestCmf( std::string_view path, uint32_t requestId );
+	[[nodiscard]] AssetEntry* FindRequest( uint32_t requestId );
+	void OnMarkersLoaded( uint32_t requestId, const cam::MarkerFile* markers );
 	void OnAssetLoaded( uint32_t requestId, const cmf::Data* data );
 	ValidationResult EmbedNetwork( const std::string& assetPath, std::vector<uint8_t> file );
 	void AcquireNetwork( const std::string& networkPath );

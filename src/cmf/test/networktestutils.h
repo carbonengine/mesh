@@ -4,6 +4,7 @@
 
 #include "gtest/gtest.h"
 
+#include "cmf/animationmarkers.h"
 #include "cmf/animationnetworkbuilder.h"
 #include "cmf/memallocator.h"
 #include "cmf/writer.h"
@@ -206,6 +207,42 @@ public:
 		return m_networkRequests;
 	}
 
+	/** Registers the contents of a CAM file. */
+	void AddCam( const std::string& path, std::vector<uint8_t> file )
+	{
+		m_cams[path] = std::move( file );
+	}
+
+	void RequestLoadCam( std::string_view path, CamCallback onLoaded ) override
+	{
+		m_camRequests.emplace_back( path );
+		if( m_deferred )
+		{
+			m_pendingCams.emplace_back( std::string( path ), std::move( onLoaded ) );
+		}
+		else
+		{
+			CallCamCallback( path, onLoaded );
+		}
+	}
+
+	void ReleaseCam( std::string_view path ) override
+	{
+		m_camReleases.emplace_back( path );
+	}
+
+	/** Paths passed to RequestLoadCam, in call order. */
+	[[nodiscard]] const std::vector<std::string>& GetCamRequests() const
+	{
+		return m_camRequests;
+	}
+
+	/** Returns the number of times a CAM file was requested minus the number of times it was released. */
+	[[nodiscard]] int64_t GetCamReferenceBalance( const std::string& path ) const
+	{
+		return std::count( m_camRequests.begin(), m_camRequests.end(), path ) - std::count( m_camReleases.begin(), m_camReleases.end(), path );
+	}
+
 	/** Completes all deferred requests. */
 	void Complete()
 	{
@@ -220,6 +257,12 @@ public:
 		for( auto& [path, callback] : pendingNetworks )
 		{
 			CallNetworkCallback( path, callback );
+		}
+		auto pendingCams = std::move( m_pendingCams );
+		m_pendingCams.clear();
+		for( auto& [path, callback] : pendingCams )
+		{
+			CallCamCallback( path, callback );
 		}
 	}
 
@@ -256,7 +299,24 @@ private:
 		}
 	}
 
+	void CallCamCallback( std::string_view path, const CamCallback& callback ) const
+	{
+		auto it = m_cams.find( std::string( path ) );
+		if( it == m_cams.end() || !cmf::cam::ValidateFile( it->second.data(), it->second.size() ) )
+		{
+			callback( nullptr );
+		}
+		else
+		{
+			callback( &cmf::cam::GetMarkerFile( it->second.data() ) );
+		}
+	}
+
 	bool m_deferred = false;
+	std::vector<std::string> m_camRequests;
+	std::vector<std::string> m_camReleases;
+	std::map<std::string, std::vector<uint8_t>> m_cams;
+	std::vector<std::pair<std::string, CamCallback>> m_pendingCams;
 	std::vector<std::string> m_requests;
 	std::vector<std::string> m_releases;
 	std::vector<std::string> m_networkRequests;

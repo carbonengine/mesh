@@ -72,21 +72,34 @@ enum class AssetUse : uint8_t
 {
 	Unused,
 	Cmf,
+	/** A CAM file, loaded together with the CMF file it references. */
+	Cam,
 	Network,
 };
 
-// Marks the assets of the animations of blend space nodes as CMF files
+bool IsCamAsset( const can::NetworkData& data, uint32_t assetIndex )
+{
+	return detail::IsCamPath( ToStdStringView( data.assets[assetIndex].path ) );
+}
+
+// Marks the asset of an animation as a CMF or CAM file
+void MarkAnimationAsset( const can::NetworkData& data, uint32_t assetIndex, std::vector<AssetUse>& uses )
+{
+	if( assetIndex != can::NO_INDEX )
+	{
+		uses[assetIndex] = IsCamAsset( data, assetIndex ) ? AssetUse::Cam : AssetUse::Cmf;
+	}
+}
+
+// Marks the assets of the animations of blend space nodes as CMF or CAM files
 template <typename Node>
-void MarkBlendSpaceAssets( const Span<Node>& nodes, std::vector<AssetUse>& uses )
+void MarkBlendSpaceAssets( const can::NetworkData& data, const Span<Node>& nodes, std::vector<AssetUse>& uses )
 {
 	for( const auto& blend : nodes )
 	{
 		for( const auto& entry : blend.entries )
 		{
-			if( entry.assetIndex != can::NO_INDEX )
-			{
-				uses[entry.assetIndex] = AssetUse::Cmf;
-			}
+			MarkAnimationAsset( data, entry.assetIndex, uses );
 		}
 	}
 }
@@ -130,7 +143,8 @@ detail::Blend2DValues GetBlend2DValues( const Node& node )
 std::vector<AssetUse> GetAssetUses( const can::NetworkData& data, bool root )
 {
 	std::vector<AssetUse> uses( data.assets.size(), AssetUse::Unused );
-	if( root && data.skeletonAsset != can::NO_INDEX )
+	// A CAM file can't hold the skeleton, which is reported as an error
+	if( root && data.skeletonAsset != can::NO_INDEX && !IsCamAsset( data, data.skeletonAsset ) )
 	{
 		uses[data.skeletonAsset] = AssetUse::Cmf;
 	}
@@ -138,15 +152,12 @@ std::vector<AssetUse> GetAssetUses( const can::NetworkData& data, bool root )
 	{
 		for( const auto& sample : graph.animationSampleNodes )
 		{
-			if( sample.assetIndex != can::NO_INDEX )
-			{
-				uses[sample.assetIndex] = AssetUse::Cmf;
-			}
+			MarkAnimationAsset( data, sample.assetIndex, uses );
 		}
-		MarkBlendSpaceAssets( graph.blend1DNodes, uses );
-		MarkBlendSpaceAssets( graph.blend2DNodes, uses );
-		MarkBlendSpaceAssets( graph.additiveBlend1DNodes, uses );
-		MarkBlendSpaceAssets( graph.additiveBlend2DNodes, uses );
+		MarkBlendSpaceAssets( data, graph.blend1DNodes, uses );
+		MarkBlendSpaceAssets( data, graph.blend2DNodes, uses );
+		MarkBlendSpaceAssets( data, graph.additiveBlend1DNodes, uses );
+		MarkBlendSpaceAssets( data, graph.additiveBlend2DNodes, uses );
 		for( const auto& reference : graph.networkReferenceNodes )
 		{
 			if( reference.assetIndex != can::NO_INDEX )
@@ -260,6 +271,7 @@ void AnimationNetwork::AddFileNetworks( uint32_t fileIndex, const can::Networks&
 		network.file = fileIndex;
 		network.assetData.assign( data.assets.size(), nullptr );
 		network.assetStates.assign( data.assets.size(), detail::LoadState::Unused );
+		network.assetMarkers.assign( data.assets.size(), nullptr );
 		network.assetFiles.assign( data.assets.size(), can::NO_INDEX );
 		m_networks.push_back( std::move( network ) );
 	}
@@ -281,7 +293,7 @@ void AnimationNetwork::RequestAssets( uint32_t networkIndex )
 	const auto uses = GetAssetUses( data, networkIndex == 0 );
 	for( uint32_t i = 0; i < assetCount; ++i )
 	{
-		if( uses[i] == AssetUse::Cmf )
+		if( uses[i] == AssetUse::Cmf || uses[i] == AssetUse::Cam )
 		{
 			m_networks[networkIndex].assetStates[i] = detail::LoadState::Pending;
 		}
@@ -310,17 +322,51 @@ void AnimationNetwork::RequestAssets( uint32_t networkIndex )
 				}
 			} );
 		}
-		else if( m_networks[networkIndex].assetStates[i] == detail::LoadState::Pending )
+		else if( uses[i] == AssetUse::Cam )
 		{
-			// The callback may run before RequestLoadCmf returns
-			m_loader->RequestLoadCmf( path, [this, alive = std::move( alive ), loadId, networkIndex, i]( const cmf::Data* loaded ) {
+			// The callback may run before RequestLoadCam returns
+			m_loader->RequestLoadCam( path, [this, alive = std::move( alive ), loadId, networkIndex, i]( const cam::MarkerFile* markers ) {
 				if( !alive.expired() )
 				{
-					OnAssetLoaded( loadId, networkIndex, i, loaded );
+					OnMarkersLoaded( loadId, networkIndex, i, markers );
 				}
 			} );
 		}
+		else if( uses[i] == AssetUse::Cmf )
+		{
+			RequestCmf( networkIndex, i, path );
+		}
 	}
+}
+
+void AnimationNetwork::RequestCmf( uint32_t networkIndex, uint32_t assetIndex, std::string_view path )
+{
+	std::weak_ptr<bool> alive = m_aliveToken;
+	const auto loadId = m_loadId;
+	// The callback may run before RequestLoadCmf returns
+	m_loader->RequestLoadCmf( path, [this, alive = std::move( alive ), loadId, networkIndex, assetIndex]( const cmf::Data* loaded ) {
+		if( !alive.expired() )
+		{
+			OnAssetLoaded( loadId, networkIndex, assetIndex, loaded );
+		}
+	} );
+}
+
+void AnimationNetwork::OnMarkersLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cam::MarkerFile* markers )
+{
+	if( loadId != m_loadId )
+	{
+		return;
+	}
+	if( markers == nullptr )
+	{
+		m_networks[networkIndex].assetStates[assetIndex] = detail::LoadState::Failed;
+		CompileIfReady();
+		return;
+	}
+	// The asset stays pending until the CMF file is loaded
+	m_networks[networkIndex].assetMarkers[assetIndex] = markers;
+	RequestCmf( networkIndex, assetIndex, ToStdStringView( markers->cmfPath ) );
 }
 
 void AnimationNetwork::Unload()
@@ -335,10 +381,22 @@ void AnimationNetwork::Unload()
 	{
 		for( uint32_t i = 0; i < network.assetStates.size(); ++i )
 		{
-			if( network.assetStates[i] != detail::LoadState::Unused )
+			if( network.assetStates[i] == detail::LoadState::Unused )
 			{
-				m_loader->ReleaseCmf( ToStdStringView( network.data->assets[i].path ) );
+				continue;
 			}
+			const auto path = ToStdStringView( network.data->assets[i].path );
+			if( !IsCamAsset( *network.data, i ) )
+			{
+				m_loader->ReleaseCmf( path );
+				continue;
+			}
+			// The CMF path is read before the CAM file is released
+			if( network.assetMarkers[i] != nullptr )
+			{
+				m_loader->ReleaseCmf( ToStdStringView( network.assetMarkers[i]->cmfPath ) );
+			}
+			m_loader->ReleaseCam( path );
 		}
 	}
 	// The first file is the loaded one; the others were requested from the loader
@@ -423,6 +481,21 @@ const cmf::Data* AnimationNetwork::GetAssetData( uint32_t networkIndex, uint32_t
 	return network.assetData[assetIndex];
 }
 
+const cam::MarkerFile* AnimationNetwork::GetAssetMarkers( uint32_t assetIndex ) const
+{
+	return m_data ? GetAssetMarkers( 0, assetIndex ) : nullptr;
+}
+
+const cam::MarkerFile* AnimationNetwork::GetAssetMarkers( uint32_t networkIndex, uint32_t assetIndex ) const
+{
+	const auto& network = m_networks[networkIndex];
+	if( assetIndex >= network.assetStates.size() || network.assetStates[assetIndex] != detail::LoadState::Loaded )
+	{
+		return nullptr;
+	}
+	return network.assetMarkers[assetIndex];
+}
+
 const Skeleton* AnimationNetwork::GetSkeleton() const
 {
 	if( !m_data )
@@ -432,6 +505,10 @@ const Skeleton* AnimationNetwork::GetSkeleton() const
 	if( !m_data->skeleton.empty() )
 	{
 		return m_data->skeleton.data();
+	}
+	if( m_data->skeletonAsset != can::NO_INDEX && IsCamAsset( *m_data, m_data->skeletonAsset ) )
+	{
+		return nullptr;
 	}
 	const auto* data = GetAssetData( m_data->skeletonAsset );
 	return data ? detail::FindSkeleton( *data, ToStdStringView( m_data->skeletonName ) ) : nullptr;
@@ -463,7 +540,13 @@ const Animation* AnimationNetwork::GetAnimation( uint32_t networkIndex, uint32_t
 		return &m_networks[networkIndex].data->animations[embeddedAnimation];
 	}
 	const auto* data = GetAssetData( networkIndex, assetIndex );
-	return data ? detail::FindAnimation( *data, animationName ) : nullptr;
+	if( data == nullptr )
+	{
+		return nullptr;
+	}
+	// A CAM file names the animation itself
+	const auto* markers = m_networks[networkIndex].assetMarkers[assetIndex];
+	return detail::FindAnimation( *data, markers ? ToStdStringView( markers->animationName ) : animationName );
 }
 
 uint32_t AnimationNetwork::GetReferencedNetwork( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const
@@ -534,7 +617,11 @@ void AnimationNetwork::CollectProblems( std::vector<std::string>* errorsOut, std
 	auto& errors = problems.errors;
 	// Networks without a skeleton only animate blend shapes; an embedded skeleton is always available
 	const auto skeletonState = data.skeletonAsset == can::NO_INDEX ? detail::LoadState::Unused : m_networks[0].assetStates[data.skeletonAsset];
-	if( skeletonState == detail::LoadState::Failed )
+	if( data.skeletonAsset != can::NO_INDEX && IsCamAsset( data, data.skeletonAsset ) )
+	{
+		errors.push_back( "Skeleton asset '" + ToStdString( data.assets[data.skeletonAsset].path ) + "' is a CAM file; the skeleton must come from a CMF file" );
+	}
+	else if( skeletonState == detail::LoadState::Failed )
 	{
 		errors.push_back( "Failed to load skeleton asset '" + ToStdString( data.assets[data.skeletonAsset].path ) + "'" );
 	}
@@ -667,11 +754,21 @@ void AnimationNetwork::ValidateAnimationReference( uint32_t networkIndex, uint32
 	const auto path = ToStdString( network.data->assets[assetIndex].path );
 	if( state == detail::LoadState::Failed )
 	{
-		warnings.push_back( prefix + "failed to load animation asset '" + path + "'" );
+		const auto* markers = network.assetMarkers[assetIndex];
+		const auto cmfNote = markers ? " (CMF file '" + ToStdString( markers->cmfPath ) + "')" : std::string();
+		warnings.push_back( prefix + "failed to load animation asset '" + path + "'" + cmfNote );
 	}
-	else if( state == detail::LoadState::Loaded && !detail::FindAnimation( *network.assetData[assetIndex], animationName ) )
+	else if( state == detail::LoadState::Loaded && !GetAnimation( networkIndex, assetIndex, embeddedAnimation, animationName ) )
 	{
-		warnings.push_back( prefix + "animation '" + std::string( animationName ) + "' not found in '" + path + "'" );
+		const auto* markers = network.assetMarkers[assetIndex];
+		if( markers )
+		{
+			warnings.push_back( prefix + "animation '" + ToStdString( markers->animationName ) + "' of '" + path + "' not found in '" + ToStdString( markers->cmfPath ) + "'" );
+		}
+		else
+		{
+			warnings.push_back( prefix + "animation '" + std::string( animationName ) + "' not found in '" + path + "'" );
+		}
 	}
 }
 

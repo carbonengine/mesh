@@ -109,8 +109,8 @@ detail::NodeShape GetShape( const AnimationNode& node )
 	return shape;
 }
 
-// True if the file starts with the CAN file signature
-bool IsCanFile( const std::vector<uint8_t>& file )
+// True if the file starts with the given signature
+bool HasSignature( const std::vector<uint8_t>& file, uint32_t expected )
 {
 	uint32_t signature = 0;
 	if( file.size() < sizeof( signature ) )
@@ -118,7 +118,13 @@ bool IsCanFile( const std::vector<uint8_t>& file )
 		return false;
 	}
 	std::memcpy( &signature, file.data(), sizeof( signature ) );
-	return signature == can::FILE_SIGNATURE;
+	return signature == expected;
+}
+
+// True if the file starts with the CAN file signature
+bool IsCanFile( const std::vector<uint8_t>& file )
+{
+	return HasSignature( file, can::FILE_SIGNATURE );
 }
 
 // Returns the paths of the external CAN files referenced by the networks of a file
@@ -1637,7 +1643,7 @@ AnimationNetworkBuilder::~AnimationNetworkBuilder()
 	{
 		if( !entry.embedded )
 		{
-			m_loader->ReleaseCmf( path );
+			ReleaseFromLoader( path, entry );
 		}
 	}
 	for( const auto& [path, entry] : m_networks )
@@ -1680,6 +1686,10 @@ const std::string& AnimationNetworkBuilder::GetSkeletonName() const
 
 const Skeleton* AnimationNetworkBuilder::GetSkeleton() const
 {
+	if( detail::IsCamPath( m_skeletonPath ) )
+	{
+		return nullptr;
+	}
 	const auto* data = GetAssetData( m_skeletonPath );
 	return data ? detail::FindSkeleton( *data, m_skeletonName ) : nullptr;
 }
@@ -1693,6 +1703,10 @@ ValidationResult AnimationNetworkBuilder::EmbedAsset( std::string_view assetPath
 	if( IsCanFile( cmfFile ) )
 	{
 		return EmbedNetwork( std::string( assetPath ), std::move( cmfFile ) );
+	}
+	if( HasSignature( cmfFile, cam::FILE_SIGNATURE ) )
+	{
+		return Error( "CAM files can't be embedded" );
 	}
 	ValidationOptions options;
 	options.validateCrc = true;
@@ -1721,13 +1735,14 @@ ValidationResult AnimationNetworkBuilder::EmbedAsset( std::string_view assetPath
 		auto& entry = it->second;
 		if( !entry.embedded )
 		{
-			m_loader->ReleaseCmf( path );
+			ReleaseFromLoader( path, entry );
 			entry.embedded = true;
 		}
 		// Invalidates callbacks of a loader request that may still be in flight
 		entry.requestId = m_nextRequestId++;
 		entry.state = AssetState::Loaded;
 		entry.data = m_embeddedAssets[path].data;
+		entry.markers = nullptr;
 	}
 	auto network = m_networks.find( path );
 	if( network != m_networks.end() )
@@ -1768,12 +1783,13 @@ ValidationResult AnimationNetworkBuilder::EmbedNetwork( const std::string& asset
 		auto& entry = it->second;
 		if( !entry.embedded )
 		{
-			m_loader->ReleaseCmf( assetPath );
+			ReleaseFromLoader( assetPath, entry );
 			entry.embedded = true;
 		}
 		entry.requestId = m_nextRequestId++;
 		entry.state = AssetState::Failed;
 		entry.data = nullptr;
+		entry.markers = nullptr;
 	}
 	auto network = m_networks.find( assetPath );
 	if( network != m_networks.end() )
@@ -1984,7 +2000,11 @@ void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsO
 	std::vector<std::string> errors;
 	std::vector<std::string> warnings;
 	// Networks without a skeleton only animate blend shapes
-	if( !m_skeletonPath.empty() )
+	if( detail::IsCamPath( m_skeletonPath ) )
+	{
+		errors.push_back( "Skeleton asset '" + m_skeletonPath + "' is a CAM file; the skeleton must come from a CMF file" );
+	}
+	else if( !m_skeletonPath.empty() )
 	{
 		const auto& entry = m_assets.find( m_skeletonPath )->second;
 		if( entry.state == AssetState::Failed )
@@ -2077,6 +2097,28 @@ const cmf::Data* AnimationNetworkBuilder::GetAssetData( std::string_view assetPa
 		return nullptr;
 	}
 	return it->second.data;
+}
+
+const cam::MarkerFile* AnimationNetworkBuilder::GetAssetMarkers( std::string_view assetPath ) const
+{
+	auto it = m_assets.find( assetPath );
+	if( it == m_assets.end() || it->second.state != AssetState::Loaded )
+	{
+		return nullptr;
+	}
+	return it->second.markers;
+}
+
+const Animation* AnimationNetworkBuilder::GetAnimation( std::string_view assetPath, std::string_view animationName ) const
+{
+	const auto* data = GetAssetData( assetPath );
+	if( data == nullptr )
+	{
+		return nullptr;
+	}
+	// A CAM file names the animation itself
+	const auto* markers = GetAssetMarkers( assetPath );
+	return detail::FindAnimation( *data, markers ? ToStdStringView( markers->animationName ) : animationName );
 }
 
 const can::NetworkData* AnimationNetworkBuilder::GetReferencedNetwork( std::string_view networkPath ) const
@@ -2306,23 +2348,55 @@ void AnimationNetworkBuilder::ReleaseAsset( const std::string& assetPath )
 	{
 		return;
 	}
-	const bool embedded = it->second.embedded;
+	if( !it->second.embedded )
+	{
+		ReleaseFromLoader( assetPath, it->second );
+	}
 	m_assets.erase( it );
-	if( !embedded )
+}
+
+void AnimationNetworkBuilder::ReleaseFromLoader( const std::string& assetPath, const AssetEntry& entry )
+{
+	if( !detail::IsCamPath( assetPath ) )
 	{
 		m_loader->ReleaseCmf( assetPath );
+		return;
 	}
+	// The CMF file was requested once the CAM file was loaded; its path is read before the CAM file is released
+	if( entry.markers != nullptr )
+	{
+		m_loader->ReleaseCmf( ToStdStringView( entry.markers->cmfPath ) );
+	}
+	m_loader->ReleaseCam( assetPath );
 }
 
 void AnimationNetworkBuilder::RequestFromLoader( const std::string& assetPath, AssetEntry& entry )
 {
 	entry.state = AssetState::Pending;
 	entry.data = nullptr;
+	entry.markers = nullptr;
 	entry.requestId = m_nextRequestId++;
-	std::weak_ptr<bool> alive = m_aliveToken;
 	const auto requestId = entry.requestId;
-	// The callback may run before RequestLoadCmf returns, so the entry must be fully set up at this point
-	m_loader->RequestLoadCmf( assetPath, [this, alive = std::move( alive ), requestId]( const cmf::Data* data ) {
+	if( !detail::IsCamPath( assetPath ) )
+	{
+		RequestCmf( assetPath, requestId );
+		return;
+	}
+	std::weak_ptr<bool> alive = m_aliveToken;
+	// The callback may run before RequestLoadCam returns, so the entry must be fully set up at this point
+	m_loader->RequestLoadCam( assetPath, [this, alive = std::move( alive ), requestId]( const cam::MarkerFile* markers ) {
+		if( !alive.expired() )
+		{
+			OnMarkersLoaded( requestId, markers );
+		}
+	} );
+}
+
+void AnimationNetworkBuilder::RequestCmf( std::string_view path, uint32_t requestId )
+{
+	std::weak_ptr<bool> alive = m_aliveToken;
+	// The callback may run before RequestLoadCmf returns
+	m_loader->RequestLoadCmf( path, [this, alive = std::move( alive ), requestId]( const cmf::Data* data ) {
 		if( !alive.expired() )
 		{
 			OnAssetLoaded( requestId, data );
@@ -2330,16 +2404,40 @@ void AnimationNetworkBuilder::RequestFromLoader( const std::string& assetPath, A
 	} );
 }
 
-void AnimationNetworkBuilder::OnAssetLoaded( uint32_t requestId, const cmf::Data* data )
+AnimationNetworkBuilder::AssetEntry* AnimationNetworkBuilder::FindRequest( uint32_t requestId )
 {
 	auto it = std::find_if( m_assets.begin(), m_assets.end(), [requestId]( const auto& asset ) { return asset.second.requestId == requestId; } );
-	if( it == m_assets.end() || it->second.embedded )
+	// Requests of released, superseded or embedded assets are ignored
+	return it == m_assets.end() || it->second.embedded ? nullptr : &it->second;
+}
+
+void AnimationNetworkBuilder::OnMarkersLoaded( uint32_t requestId, const cam::MarkerFile* markers )
+{
+	auto* entry = FindRequest( requestId );
+	if( entry == nullptr )
 	{
-		// The request was released or superseded
 		return;
 	}
-	it->second.state = data ? AssetState::Loaded : AssetState::Failed;
-	it->second.data = data;
+	if( markers == nullptr )
+	{
+		entry->state = AssetState::Failed;
+		MarkModified();
+		return;
+	}
+	// The asset stays pending until the CMF file is loaded
+	entry->markers = markers;
+	RequestCmf( ToStdStringView( markers->cmfPath ), requestId );
+}
+
+void AnimationNetworkBuilder::OnAssetLoaded( uint32_t requestId, const cmf::Data* data )
+{
+	auto* entry = FindRequest( requestId );
+	if( entry == nullptr )
+	{
+		return;
+	}
+	entry->state = data ? AssetState::Loaded : AssetState::Failed;
+	entry->data = data;
 	MarkModified();
 }
 
@@ -2526,11 +2624,19 @@ void AnimationNetworkBuilder::ValidateAnimationAsset( const std::string& assetPa
 	const auto& entry = m_assets.find( assetPath )->second;
 	if( entry.state == AssetState::Failed || ( entry.state == AssetState::Loaded && entry.data == nullptr ) )
 	{
-		warnings.push_back( prefix + "failed to load animation asset '" + assetPath + "'" );
+		const auto cmfNote = entry.markers ? " (CMF file '" + ToStdString( entry.markers->cmfPath ) + "')" : std::string();
+		warnings.push_back( prefix + "failed to load animation asset '" + assetPath + "'" + cmfNote );
 	}
-	else if( entry.state == AssetState::Loaded && !detail::FindAnimation( *entry.data, animationName ) )
+	else if( entry.state == AssetState::Loaded && !GetAnimation( assetPath, animationName ) )
 	{
-		warnings.push_back( prefix + "animation '" + animationName + "' not found in '" + assetPath + "'" );
+		if( entry.markers )
+		{
+			warnings.push_back( prefix + "animation '" + ToStdString( entry.markers->animationName ) + "' of '" + assetPath + "' not found in '" + ToStdString( entry.markers->cmfPath ) + "'" );
+		}
+		else
+		{
+			warnings.push_back( prefix + "animation '" + animationName + "' not found in '" + assetPath + "'" );
+		}
 	}
 }
 
@@ -2544,8 +2650,7 @@ void AnimationNetworkBuilder::ValidateBlendEntries( const std::vector<Entry>& en
 		ValidateAnimationAsset( entry.assetPath, entry.animationName, entryPrefix, warnings );
 		if constexpr( std::is_same_v<Entry, AnimationAdditiveBlend1DEntry> || std::is_same_v<Entry, AnimationAdditiveBlend2DEntry> )
 		{
-			const auto* data = entry.assetPath.empty() ? nullptr : GetAssetData( entry.assetPath );
-			const auto* animation = data ? detail::FindAnimation( *data, entry.animationName ) : nullptr;
+			const auto* animation = entry.assetPath.empty() ? nullptr : GetAnimation( entry.assetPath, entry.animationName );
 			detail::ValidateAdditiveBase( entry.basePose, entry.baseTime, animation, entryPrefix, errors, warnings );
 		}
 	}
@@ -2786,6 +2891,13 @@ private:
 		Modify( m_data.skeleton, m_allocator ).push_back( *skeleton );
 	}
 
+	// Returns the animation name stored for an animation reference; a CAM file names the animation itself, so the
+	// name isn't stored for it
+	static std::string_view GetStoredAnimationName( std::string_view assetPath, std::string_view animationName )
+	{
+		return detail::IsCamPath( assetPath ) ? std::string_view() : animationName;
+	}
+
 	// Returns the index in m_animations of an animation of an embedded asset, adding it on first use
 	uint32_t GetEmbeddedAnimationIndex( const std::string& path, const EmbeddedAsset& asset, const std::string& name )
 	{
@@ -2947,7 +3059,7 @@ private:
 	uint32_t WriteSettings( const AnimationSampleSettings& settings, can::Graph& graph )
 	{
 		can::AnimationSampleNode data;
-		data.animationName = m_allocator.AllocateString( settings.animationName );
+		data.animationName = m_allocator.AllocateString( GetStoredAnimationName( settings.assetPath, settings.animationName ) );
 		data.syncGroup = m_allocator.AllocateString( settings.syncGroup );
 		data.syncRole = settings.syncRole;
 		const auto embedded = m_builder->m_embeddedAssets.find( settings.assetPath );
@@ -2978,7 +3090,7 @@ private:
 			target.basePose = entry.basePose;
 			target.baseTime = entry.baseTime;
 		}
-		target.animationName = m_allocator.AllocateString( entry.animationName );
+		target.animationName = m_allocator.AllocateString( GetStoredAnimationName( entry.assetPath, entry.animationName ) );
 		const auto embedded = m_builder->m_embeddedAssets.find( entry.assetPath );
 		if( embedded == m_builder->m_embeddedAssets.end() )
 		{
