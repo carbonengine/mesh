@@ -66,8 +66,16 @@ const char* GetEventLabel( char kind )
 std::string DescribeEvent( std::string_view name, std::string_view stringArgument, float numericArgument, std::string_view track, std::string_view animation )
 {
 	std::string text( name );
-	text += " (" + std::string( stringArgument ) + ", " + FormatNumber( numericArgument ) + ")";
-	text += "  " + std::string( animation ) + " / " + std::string( track );
+	text += "  [" + std::string( animation ) + " / " + std::string( track ) + "]";
+	// Arguments are only shown when they are set
+	if( !stringArgument.empty() )
+	{
+		text += "  \"" + std::string( stringArgument ) + "\"";
+	}
+	if( numericArgument != 0.f )
+	{
+		text += "  " + FormatNumber( numericArgument );
+	}
 	return text;
 }
 
@@ -225,7 +233,7 @@ void PreviewController::StartInstance()
 	}
 	m_instance = std::make_unique<cmf::AnimationNetworkInstance>( m_network );
 	m_instance->AddMarkerListener( [this]( const cmf::AnimationMarkerEvent& event ) {
-		LogEvent( 'M', DescribeEvent( event.name, event.stringArgument, event.numericArgument, event.track, event.animation ) + "  weight " + FormatNumber( event.weight ) );
+		LogEvent( 'M', DescribeEvent( event.name, event.stringArgument, event.numericArgument, event.track, event.animation ) + "  (weight " + FormatNumber( event.weight ) + ")" );
 	} );
 	m_instance->AddRangeBeginListener( [this]( const cmf::AnimationMarkerRangeEvent& event ) { LogEvent( 'B', DescribeEvent( event.name, event.stringArgument, event.numericArgument, event.track, event.animation ) ); } );
 	m_instance->AddRangeEndListener( [this]( const cmf::AnimationMarkerRangeEvent& event ) { LogEvent( 'E', DescribeEvent( event.name, event.stringArgument, event.numericArgument, event.track, event.animation ) ); } );

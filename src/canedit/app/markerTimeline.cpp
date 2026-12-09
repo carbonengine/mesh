@@ -34,6 +34,7 @@ constexpr float RANGE_INSET = 0.25f;
 constexpr float MARKER_WIDTH = 2.f;
 /** Width of zero length ranges in pixels, so that they can be seen. */
 constexpr float MIN_RANGE_WIDTH = 2.f;
+constexpr float HALF = 0.5f;
 /** Size of the text buffer of a formatted time. */
 constexpr size_t TIME_TEXT_SIZE = 32;
 
@@ -101,7 +102,6 @@ void DrawTrack( ImDrawList& drawList, const cmf::cam::Track& track, const TimeAx
 			tooltip = true;
 		}
 	}
-	drawList.AddText( { axis.left + ImGui::GetStyle().FramePadding.x, top }, TRACK_NAME, track.name.data(), track.name.data() + track.name.size() );
 }
 
 }
@@ -116,28 +116,41 @@ void DrawMarkerTimeline( const cmf::cam::MarkerFile& markers, float duration, co
 	ImGui::InvisibleButton( "##markerTimeline", { width, height } );
 	const bool hovered = ImGui::IsItemHovered();
 
+	// Track names go in a column left of the time axis, so that they don't hide markers at the start
+	const auto padding = ImGui::GetStyle().FramePadding.x;
+	float labelWidth = 0.f;
+	for( const auto& track : markers.tracks )
+	{
+		labelWidth = std::max( labelWidth, ImGui::CalcTextSize( track.name.data(), track.name.data() + track.name.size() ).x );
+	}
+	// Padding on both sides of the names
+	labelWidth = std::min( labelWidth + padding + padding, width * HALF );
+
 	auto& drawList = *ImGui::GetWindowDrawList();
-	drawList.AddRectFilled( origin, { origin.x + width, origin.y + height }, BACKGROUND );
+	drawList.AddRectFilled( { origin.x + labelWidth, origin.y }, { origin.x + width, origin.y + height }, BACKGROUND );
 	// Animations without a duration have all markers at the start
-	const TimeAxis axis = { origin.x, width, duration > 0.f ? duration : 1.f };
+	const TimeAxis axis = { origin.x + labelWidth, std::max( width - labelWidth, 1.f ), duration > 0.f ? duration : 1.f };
 	const auto mouseY = ImGui::GetIO().MousePos.y;
 	for( size_t t = 0; t < markers.tracks.size(); ++t )
 	{
+		const auto& track = markers.tracks[t];
 		const float top = origin.y + rowHeight * static_cast<float>( t );
 		if( t > 0 )
 		{
-			drawList.AddLine( { origin.x, top }, { origin.x + width, top }, ROW_SEPARATOR );
+			drawList.AddLine( { axis.left, top }, { origin.x + width, top }, ROW_SEPARATOR );
 		}
-		DrawTrack( drawList, markers.tracks[t], axis, top, rowHeight, state, hovered && mouseY >= top && mouseY < top + rowHeight );
+		drawList.AddText( { origin.x, top + ImGui::GetStyle().FramePadding.y }, TRACK_NAME, track.name.data(), track.name.data() + track.name.size() );
+		DrawTrack( drawList, track, axis, top, rowHeight, state, hovered && mouseY >= top && mouseY < top + rowHeight );
 	}
 	if( state )
 	{
 		const float x = axis.ToX( state->time );
 		drawList.AddLine( { x, origin.y }, { x, origin.y + height }, state->weight > 0.f ? PLAYHEAD : INACTIVE_PLAYHEAD, MARKER_WIDTH );
 	}
+	ImGui::SetCursorScreenPos( { axis.left, ImGui::GetCursorScreenPos().y } );
 	ImGui::TextDisabled( "0 s" );
 	const auto end = FormatTime( duration );
-	ImGui::SameLine( std::max( ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize( end.c_str() ).x, 0.f ) );
+	ImGui::SameLine( std::max( width - ImGui::CalcTextSize( end.c_str() ).x, 0.f ) );
 	ImGui::TextDisabled( "%s", end.c_str() );
 }
 
