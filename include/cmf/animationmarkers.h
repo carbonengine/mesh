@@ -1,0 +1,47 @@
+// Copyright © 2026 CCP ehf.
+
+#pragma once
+
+#include "cam.h"
+#include "cmf.h"
+#include "utils.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace cmf
+{
+
+/** @brief Writes markers in the CAM format.
+*
+* The markers can be built with MemoryAllocator, like CMF data. Their spans must hold pointers, so markers read in place
+* from a file (see cam::GetMarkerFile) can't be saved directly. They don't have to be sorted: the file stores markers
+* sorted by time and ranges sorted by begin time within each track, and elements with equal times keep their order.
+* Track order is kept.
+* @param markers Markers to write.
+* @param file Receives the file contents; unchanged if the markers are invalid.
+* @param metadata Optional metadata to store in the file. If null, the file has no Metadata section.
+* @return An error if the CMF path or the animation name is empty, a time is negative or not finite, a range ends
+* before it begins or a metadata key is empty or repeated.
+*/
+[[nodiscard]] CARBON_MESH_EXPORT ValidationResult SaveAnimationMarkers( const cam::MarkerFile& markers, std::vector<uint8_t>& file, const cmf::Metadata* metadata = nullptr );
+
+namespace cam
+{
+/** @brief Checks that the contents of a CAM file are well formed: header, sections, CRC, span bounds, metadata,
+* non-empty CMF path and animation name, valid times and sorted markers and ranges. The CMF file is not checked.
+*
+* The data must be aligned to 8 bytes.
+*/
+[[nodiscard]] CARBON_MESH_EXPORT ValidationResult ValidateFile( const void* data, size_t size );
+
+/** @brief Returns the contents of a CAM file that passed ValidateFile. The contents are read in place, so the file
+* data must stay valid while they are used. */
+[[nodiscard]] CARBON_MESH_EXPORT const MarkerFile& GetMarkerFile( const void* file );
+
+/** @brief Returns the metadata of a CAM file that passed ValidateFile, or nullptr if the file has none. */
+[[nodiscard]] CARBON_MESH_EXPORT const cmf::Metadata* GetMetadata( const void* file );
+}
+
+}

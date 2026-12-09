@@ -30,12 +30,14 @@ include(GenerateExportHeader)
 
 set(PUBLIC_HEADER_FILES
     include/cmf/animation.h
+    include/cmf/animationmarkers.h
     include/cmf/animationnetwork.h
     include/cmf/animationnetworkbuilder.h
     include/cmf/animationnetworkinstance.h
     include/cmf/bounds.h
     include/cmf/bufferstreams.h
     include/cmf/bufferutils.h
+    include/cmf/cam.h
     include/cmf/can.h
     include/cmf/cmf.h
     include/cmf/compression.h
@@ -54,6 +56,7 @@ set(PUBLIC_HEADER_FILES
 set(CARBON_MESH_SOURCE_FILES
     ${PUBLIC_HEADER_FILES}
     src/cmf/animation.cpp
+    src/cmf/animationmarkers.cpp
     src/cmf/animationnetwork.cpp
     src/cmf/animationnetworkbuilder.cpp
     src/cmf/animationnetworkcompiler.cpp
