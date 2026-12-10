@@ -1,0 +1,273 @@
+// Copyright © 2026 CCP ehf.
+
+#include "session.h"
+#include "testutils.h"
+
+namespace animmarkuptest
+{
+namespace
+{
+
+using animmarkup::EditorSession;
+using animmarkup::ItemKind;
+using animmarkup::ItemRef;
+using animmarkup::ScopedEdit;
+
+constexpr float HALF_SECOND = 0.5f;
+constexpr float ONE_SECOND = 1.f;
+constexpr float TWO_SECONDS = 2.f;
+constexpr float THREE_SECONDS = 3.f;
+constexpr float SMALL_STEP = 0.1f;
+constexpr float DRAG_DISTANCE = 0.3f;
+
+/** A session with one track holding a marker at 0.5 s and a range from 1 s to 2 s. */
+struct SessionFixture : public ::testing::Test
+{
+	EditorSession session;
+	ItemRef marker;
+	ItemRef range;
+
+	SessionFixture()
+	{
+		session.New();
+		session.SetCmfPath( CHARACTER_REFERENCE );
+		session.SetAnimationName( networktest::MOVE_ANIMATION );
+		const auto track = session.AddTrack();
+		marker = session.AddMarker( track, HALF_SECOND );
+		range = session.AddRange( track, TWO_SECONDS, ONE_SECOND );
+	}
+};
+
+TEST( Session, NewDocumentsAreEmptyAndUnmodified )
+{
+	EditorSession session;
+	session.New();
+	EXPECT_TRUE( session.GetData().tracks.empty() );
+	EXPECT_FALSE( session.IsModified() );
+	EXPECT_TRUE( session.GetFilePath().empty() );
+	EXPECT_FALSE( session.CanUndo() );
+}
+
+TEST_F( SessionFixture, ItemsAreAddedToTracksAndSelected )
+{
+	const auto& track = session.GetData().tracks.at( 0 );
+	EXPECT_EQ( track.name, EditorSession::NEW_TRACK_NAME );
+	ASSERT_EQ( track.markers.size(), 1u );
+	EXPECT_EQ( track.markers[0].time, HALF_SECOND );
+	EXPECT_EQ( track.markers[0].name, EditorSession::NEW_MARKER_NAME );
+	ASSERT_EQ( track.ranges.size(), 1u );
+	EXPECT_EQ( track.ranges[0].beginTime, ONE_SECOND ) << "range times are ordered";
+	EXPECT_EQ( track.ranges[0].endTime, TWO_SECONDS );
+	EXPECT_EQ( session.GetSelection().items, std::vector<ItemRef>{ range } );
+	EXPECT_EQ( session.GetSelection().track, 0u );
+	EXPECT_TRUE( session.IsModified() );
+}
+
+TEST_F( SessionFixture, NewMarkersTakeTheNameOfTheSelectedMarker )
+{
+	auto edited = *session.GetMarker( marker );
+	edited.name = "Footstep";
+	session.SetMarker( marker, edited );
+	session.Select( marker, false );
+	const auto added = session.AddMarker( 0, TWO_SECONDS );
+	EXPECT_EQ( session.GetMarker( added )->name, "Footstep" );
+}
+
+TEST_F( SessionFixture, EditsAreUndoneAndRedone )
+{
+	const auto before = session.GetData();
+	session.DeleteSelection();
+	EXPECT_TRUE( session.GetData().tracks[0].ranges.empty() );
+	ASSERT_TRUE( session.Undo() );
+	EXPECT_EQ( session.GetData(), before );
+	EXPECT_EQ( session.GetSelection().items, std::vector<ItemRef>{ range } ) << "undo restores the selection";
+	ASSERT_TRUE( session.Redo() );
+	EXPECT_TRUE( session.GetData().tracks[0].ranges.empty() );
+	EXPECT_FALSE( session.Redo() );
+}
+
+TEST_F( SessionFixture, SelectionChangesAreNotUndoSteps )
+{
+	session.Select( marker, false );
+	session.SelectAll();
+	ASSERT_TRUE( session.Undo() );
+	EXPECT_EQ( session.GetData().tracks[0].ranges.size(), 0u ) << "the last edit added the range";
+}
+
+TEST_F( SessionFixture, DragsAreOneUndoStep )
+{
+	session.Select( marker, false );
+	session.Select( range, true );
+	{
+		const ScopedEdit edit( session );
+		session.MoveSelection( SMALL_STEP );
+		session.MoveSelection( DRAG_DISTANCE );
+	}
+	EXPECT_FLOAT_EQ( session.GetMarker( marker )->time, HALF_SECOND + DRAG_DISTANCE ) << "moves are relative to the start of the drag";
+	EXPECT_FLOAT_EQ( session.GetRange( range )->beginTime, ONE_SECOND + DRAG_DISTANCE );
+	EXPECT_FLOAT_EQ( session.GetRange( range )->endTime, TWO_SECONDS + DRAG_DISTANCE );
+	ASSERT_TRUE( session.Undo() );
+	EXPECT_EQ( session.GetMarker( marker )->time, HALF_SECOND );
+}
+
+TEST_F( SessionFixture, ItemsDontMoveBeforeTheStart )
+{
+	session.Select( marker, false );
+	session.Select( range, true );
+	session.MoveSelection( -TWO_SECONDS );
+	EXPECT_EQ( session.GetMarker( marker )->time, 0.f );
+	EXPECT_FLOAT_EQ( session.GetRange( range )->beginTime, ONE_SECOND - HALF_SECOND ) << "the items keep their distance";
+}
+
+TEST_F( SessionFixture, RangeEndsPushEachOther )
+{
+	session.SetRangeTime( range, false, THREE_SECONDS );
+	EXPECT_EQ( session.GetRange( range )->beginTime, THREE_SECONDS );
+	EXPECT_EQ( session.GetRange( range )->endTime, THREE_SECONDS );
+	session.SetRangeTime( range, true, HALF_SECOND );
+	EXPECT_EQ( session.GetRange( range )->beginTime, HALF_SECOND );
+	EXPECT_EQ( session.GetRange( range )->endTime, HALF_SECOND );
+}
+
+TEST_F( SessionFixture, InvalidValuesAreCleaned )
+{
+	auto edited = *session.GetMarker( marker );
+	edited.time = -1.f;
+	edited.numericArgument = std::numeric_limits<float>::quiet_NaN();
+	session.SetMarker( marker, edited );
+	EXPECT_EQ( session.GetMarker( marker )->time, 0.f );
+	EXPECT_EQ( session.GetMarker( marker )->numericArgument, 0.f );
+
+	auto editedRange = *session.GetRange( range );
+	editedRange.endTime = 0.f;
+	session.SetRange( range, editedRange );
+	EXPECT_EQ( session.GetRange( range )->endTime, ONE_SECOND ) << "ranges don't end before they begin";
+}
+
+TEST_F( SessionFixture, TracksAreAddedMovedAndRemoved )
+{
+	session.SelectTrack( 0 );
+	const auto second = session.AddTrack();
+	EXPECT_EQ( second, 1u );
+	EXPECT_EQ( session.GetData().tracks[1].name, "Track 2" );
+	session.RenameTrack( 1, "Sounds" );
+	session.Select( marker, false );
+	session.MoveTrack( 0, 1 );
+	EXPECT_EQ( session.GetData().tracks[0].name, "Sounds" );
+	EXPECT_EQ( session.GetSelection().items, ( std::vector<ItemRef>{ { 1, ItemKind::Marker, 0 } } ) ) << "the selection follows the track";
+	EXPECT_EQ( session.GetSelection().track, 1u );
+	session.RemoveTrack( 1 );
+	ASSERT_EQ( session.GetData().tracks.size(), 1u );
+	EXPECT_TRUE( session.GetSelection().items.empty() );
+	EXPECT_EQ( session.GetSelection().track, 0u );
+}
+
+TEST_F( SessionFixture, NewTracksGoAfterTheSelectedTrack )
+{
+	session.RenameTrack( 0, "First" );
+	session.AddTrack();
+	session.RenameTrack( 1, "Last" );
+	session.SelectTrack( 0 );
+	EXPECT_EQ( session.AddTrack(), 1u );
+	EXPECT_EQ( session.GetData().tracks[2].name, "Last" );
+}
+
+TEST_F( SessionFixture, ItemsAreCopiedAndPasted )
+{
+	session.AddTrack();
+	session.Select( marker, false );
+	session.Select( range, true );
+	const auto text = session.CopySelection();
+	ASSERT_FALSE( text.empty() );
+	session.SelectTrack( 1 );
+	std::string error;
+	ASSERT_TRUE( session.Paste( text, TWO_SECONDS, error ) ) << error;
+	const auto& pasted = session.GetData().tracks[1];
+	ASSERT_EQ( pasted.markers.size(), 1u );
+	ASSERT_EQ( pasted.ranges.size(), 1u );
+	EXPECT_EQ( pasted.markers[0].time, TWO_SECONDS ) << "the earliest item goes to the paste time";
+	EXPECT_FLOAT_EQ( pasted.ranges[0].beginTime, TWO_SECONDS + HALF_SECOND );
+	EXPECT_EQ( session.GetSelection().items.size(), 2u );
+	EXPECT_EQ( session.GetSelection().items.front().track, 1u );
+
+	// One undo step
+	ASSERT_TRUE( session.Undo() );
+	EXPECT_TRUE( session.GetData().tracks[1].markers.empty() );
+}
+
+TEST_F( SessionFixture, PastingTextThatIsNotMarkersFails )
+{
+	std::string error;
+	EXPECT_FALSE( session.Paste( "hello", 0.f, error ) );
+	EXPECT_FALSE( error.empty() );
+	EXPECT_FALSE( session.Paste( R"({ "format": "something else", "items": [ {} ] })", 0.f, error ) );
+}
+
+TEST( Session, PastingIntoAnEmptyDocumentAddsATrack )
+{
+	EditorSession source;
+	source.New();
+	source.AddMarker( source.AddTrack(), 1.f );
+	const auto text = source.CopySelection();
+
+	EditorSession session;
+	session.New();
+	std::string error;
+	ASSERT_TRUE( session.Paste( text, 0.f, error ) ) << error;
+	ASSERT_EQ( session.GetData().tracks.size(), 1u );
+	EXPECT_EQ( session.GetData().tracks[0].markers.size(), 1u );
+}
+
+TEST_F( SessionFixture, PreviewMeshesSkipEmptyAndRepeatedReferences )
+{
+	session.SetPreviewMeshes( { "", "body.cmf", "head.cmf", "body.cmf" } );
+	EXPECT_EQ( session.GetData().previewMeshes, ( std::vector<std::string>{ "body.cmf", "head.cmf" } ) );
+	session.AddPreviewMesh( "head.cmf" );
+	EXPECT_EQ( session.GetData().previewMeshes.size(), 2u );
+}
+
+TEST_F( SessionFixture, DocumentsAreSavedAndOpened )
+{
+	const TemporaryDirectory directory;
+	const auto path = directory.GetPath() / "walk.cam";
+	session.SetPreviewMeshes( { "res:/body.cmf" } );
+	std::string error;
+	ASSERT_TRUE( session.Save( path, error ) ) << error;
+	EXPECT_FALSE( session.IsModified() );
+	EXPECT_EQ( session.GetFilePath(), path );
+
+	// Undoing past the save modifies the document, redoing returns to the saved state
+	ASSERT_TRUE( session.Undo() );
+	EXPECT_TRUE( session.IsModified() );
+	ASSERT_TRUE( session.Redo() );
+	EXPECT_FALSE( session.IsModified() );
+
+	EditorSession opened;
+	ASSERT_TRUE( opened.Load( path, error ) ) << error;
+	EXPECT_EQ( opened.GetData(), session.GetData() );
+	EXPECT_FALSE( opened.IsModified() );
+	EXPECT_FALSE( opened.CanUndo() );
+	EXPECT_EQ( opened.GetSelection().track, 0u );
+}
+
+TEST_F( SessionFixture, IncompleteDocumentsAreNotSaved )
+{
+	const TemporaryDirectory directory;
+	session.SetCmfPath( "" );
+	std::string error;
+	EXPECT_FALSE( session.Save( directory.GetPath() / "walk.cam", error ) );
+	EXPECT_TRUE( session.GetFilePath().empty() );
+	EXPECT_TRUE( session.IsModified() );
+}
+
+TEST_F( SessionFixture, FailedOpensKeepTheDocument )
+{
+	const auto before = session.GetData();
+	std::string error;
+	EXPECT_FALSE( session.Load( "missing.cam", error ) );
+	EXPECT_EQ( session.GetData(), before );
+	EXPECT_TRUE( session.CanUndo() );
+}
+
+}
+}

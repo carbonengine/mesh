@@ -1,0 +1,113 @@
+// Copyright © 2026 CCP ehf.
+
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace animmarkup
+{
+
+/** Metadata key of the preview meshes: a JSON array of asset references. */
+constexpr const char* PREVIEW_MESHES_KEY = "previewMeshes";
+/** Extension of CAM files. */
+constexpr const char* FILE_EXTENSION = ".cam";
+
+/** A named event at a point in time of the animation. */
+struct Marker
+{
+	/** Seconds from the start of the animation. Never negative. */
+	float time = 0.f;
+	std::string name;
+	std::string stringArgument;
+	float numericArgument = 0.f;
+
+	bool operator==( const Marker& other ) const;
+	bool operator!=( const Marker& other ) const;
+};
+
+/** A named time interval of the animation, including both ends. */
+struct Range
+{
+	float beginTime = 0.f;
+	/** Not less than beginTime. */
+	float endTime = 0.f;
+	std::string name;
+	std::string stringArgument;
+	float numericArgument = 0.f;
+
+	bool operator==( const Range& other ) const;
+	bool operator!=( const Range& other ) const;
+};
+
+/** A named group of markers and ranges. */
+struct Track
+{
+	std::string name;
+	/** Markers in authored order; files store them sorted by time. */
+	std::vector<Marker> markers;
+	/** Ranges in authored order; files store them sorted by begin time. */
+	std::vector<Range> ranges;
+
+	bool operator==( const Track& other ) const;
+	bool operator!=( const Track& other ) const;
+};
+
+/** The contents of a CAM file in an editable form. */
+struct MarkerData
+{
+	/** Asset reference of the CMF file with the animation. Required to save. */
+	std::string cmfPath;
+	/** Name of the animation in the CMF file. Required to save. */
+	std::string animationName;
+	std::vector<Track> tracks;
+
+	/** Asset references of the meshes shown in the preview, stored in the metadata. */
+	std::vector<std::string> previewMeshes;
+	/** The text of a preview meshes metadata entry that is not a JSON array of strings. It is saved back unchanged
+	* until the preview meshes are set. */
+	std::optional<std::string> invalidPreviewMeshes;
+	/** Metadata entries other than the preview meshes, in file order. They are saved back unchanged. */
+	std::vector<std::pair<std::string, std::string>> otherMetadata;
+
+	bool operator==( const MarkerData& other ) const;
+	bool operator!=( const MarkerData& other ) const;
+};
+
+/** Converts markers to the contents of a CAM file. Returns false with an error if they can't be saved, for example
+* because the CMF path or the animation name is empty. */
+bool SaveMarkerData( const MarkerData& data, std::vector<uint8_t>& file, std::string& error );
+/** Reads the contents of a CAM file. Returns false with an error if the file is not valid. Problems that don't prevent
+* editing, such as invalid preview meshes, are added to warnings. */
+bool LoadMarkerData( const void* file, size_t size, MarkerData& data, std::string& error, std::vector<std::string>* warnings = nullptr );
+
+/** Writes markers to a CAM file. */
+bool SaveMarkerFile( const std::filesystem::path& path, const MarkerData& data, std::string& error );
+/** Reads markers from a CAM file. */
+bool LoadMarkerFile( const std::filesystem::path& path, MarkerData& data, std::string& error, std::vector<std::string>* warnings = nullptr );
+
+/** Returns the distinct marker names of all tracks, sorted, for suggestions. */
+[[nodiscard]] std::vector<std::string> CollectMarkerNames( const MarkerData& data );
+/** Returns the distinct range names of all tracks, sorted, for suggestions. */
+[[nodiscard]] std::vector<std::string> CollectRangeNames( const MarkerData& data );
+/** Returns the distinct non-empty string arguments of the markers and ranges of all tracks, sorted, for
+* suggestions. */
+[[nodiscard]] std::vector<std::string> CollectStringArguments( const MarkerData& data );
+
+/** Returns a track name that no track has yet: base, or base followed by a number. */
+[[nodiscard]] std::string MakeUniqueTrackName( const MarkerData& data, const std::string& base );
+
+/** Assigns the ranges of a track to rows, so that ranges that overlap are in different rows: each range takes the
+* first row that is free at its begin time. Returns the row of every range and sets rowCount. */
+[[nodiscard]] std::vector<uint32_t> AssignRangeRows( const std::vector<Range>& ranges, uint32_t& rowCount );
+
+/** Snaps a time while it is dragged: to the closest target, such as the playhead or another marker, within
+* threshold seconds; otherwise to the closest multiple of gridStep. A gridStep of 0 or less doesn't snap to a grid.
+* The result is never negative. */
+[[nodiscard]] float SnapTime( float time, float gridStep, const std::vector<float>& targets, float threshold );
+
+}
