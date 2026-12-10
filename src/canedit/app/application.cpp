@@ -4,12 +4,12 @@
 
 #include "blendSpaces.h"
 #include "networkDialogs.h"
+#include "userSettings.h"
 #include "nodeInfo.h"
 
 #include "rendering/vulkan/shadercache.h"
 
 #include <imgui_internal.h>
-#include <imgui_stdlib.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -39,12 +39,6 @@ constexpr float CLEAR_COLOR = 0.08f;
 constexpr float FRAME_ROUNDING = 3.f;
 /** Padding of the host window around the panels, unscaled. */
 constexpr float HOST_PADDING = 4.f;
-constexpr float SETTINGS_WINDOW_WIDTH = 640.f;
-constexpr float SETTINGS_WINDOW_HEIGHT = 320.f;
-/** Width of the directory column of the prefix table relative to the prefix column. */
-constexpr float DIRECTORY_COLUMN_WEIGHT = 4.f;
-/** Frame padding is applied on both sides of a widget. */
-constexpr float TWO_SIDES = 2.f;
 constexpr ImVec4 ERROR_TEXT_COLOR = { 1.f, 0.45f, 0.4f, 1.f };
 /** Extension of exported animation networks. */
 constexpr const char* CAN_EXTENSION = ".can";
@@ -99,7 +93,13 @@ bool Application::Initialize()
 	{
 		Log::Warning( "%s", error.c_str() );
 	}
-	m_resolver.SetPrefixes( m_settings.prefixes );
+	std::vector<std::string> prefixErrors;
+	m_prefixes = editorcommon::LoadSharedPrefixes( editorcommon::GetSharedPrefixesPath(), m_settings.legacyPrefixes, prefixErrors );
+	for( const auto& prefixError : prefixErrors )
+	{
+		Log::Warning( "%s", prefixError.c_str() );
+	}
+	m_resolver.SetPrefixes( m_prefixes );
 
 	if( !glfwInit() )
 	{
@@ -572,7 +572,10 @@ void Application::DrawUi()
 	HandleGlobalShortcuts();
 	DrawMenuBar();
 	DrawLayout();
-	DrawSettingsWindow();
+	if( m_prefixesWindow.Draw( m_uiScale, m_prefixes ) )
+	{
+		ApplyPrefixes();
+	}
 }
 
 void Application::DrawMenuBar()
@@ -588,8 +591,9 @@ void Application::DrawMenuBar()
 	{
 		if( ImGui::MenuItem( "Path Prefixes..." ) )
 		{
-			m_editedPrefixes = m_settings.prefixes;
-			m_showSettings = true;
+			// Another editor may have changed the shared prefixes
+			std::vector<std::string> errors;
+			m_prefixesWindow.Open( editorcommon::LoadSharedPrefixes( editorcommon::GetSharedPrefixesPath(), m_prefixes, errors ) );
 		}
 		ImGui::EndMenu();
 	}
@@ -1020,110 +1024,17 @@ void Application::DrawLayout()
 	ImGui::End();
 }
 
-void Application::DrawSettingsWindow()
+void Application::ApplyPrefixes()
 {
-	if( !m_showSettings )
-	{
-		return;
-	}
-	ImGui::SetNextWindowSize( { SETTINGS_WINDOW_WIDTH * m_uiScale, SETTINGS_WINDOW_HEIGHT * m_uiScale }, ImGuiCond_FirstUseEver );
-	if( !ImGui::Begin( "Path Prefixes", &m_showSettings, ImGuiWindowFlags_NoCollapse ) )
-	{
-		ImGui::End();
-		return;
-	}
-	ImGui::TextWrapped( "Asset references of the form 'name:/path/file.cmf' resolve to files in the directory of the prefix. Other references are file paths." );
-	std::optional<size_t> removed;
-	std::string error;
-	if( ImGui::BeginTable( "prefixes", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg ) )
-	{
-		ImGui::TableSetupColumn( "Prefix", ImGuiTableColumnFlags_WidthStretch, 1.f );
-		ImGui::TableSetupColumn( "Directory", ImGuiTableColumnFlags_WidthStretch, DIRECTORY_COLUMN_WEIGHT );
-		ImGui::TableSetupColumn( "", ImGuiTableColumnFlags_WidthFixed );
-		ImGui::TableHeadersRow();
-		for( size_t i = 0; i < m_editedPrefixes.size(); ++i )
-		{
-			DrawPrefixRow( i, removed, error );
-		}
-		ImGui::EndTable();
-	}
-	if( removed )
-	{
-		m_editedPrefixes.erase( m_editedPrefixes.begin() + static_cast<std::ptrdiff_t>( *removed ) );
-	}
-	if( ImGui::Button( "Add Prefix" ) )
-	{
-		m_editedPrefixes.push_back( { "res", "" } );
-	}
-	if( !error.empty() )
-	{
-		ImGui::TextColored( ERROR_TEXT_COLOR, "%s", error.c_str() );
-	}
-	ImGui::Separator();
-	ImGui::BeginDisabled( !error.empty() );
-	if( ImGui::Button( "Apply" ) )
-	{
-		ApplyEditedPrefixes();
-	}
-	ImGui::EndDisabled();
-	ImGui::SameLine();
-	if( ImGui::Button( "Cancel" ) )
-	{
-		m_showSettings = false;
-	}
-	ImGui::End();
-}
-
-void Application::DrawPrefixRow( size_t index, std::optional<size_t>& removed, std::string& error )
-{
-	auto& prefix = m_editedPrefixes[index];
-	ImGui::PushID( static_cast<int>( index ) );
-	ImGui::TableNextRow();
-	ImGui::TableNextColumn();
-	ImGui::SetNextItemWidth( -1.f );
-	ImGui::InputText( "##name", &prefix.name );
-	ImGui::TableNextColumn();
-	ImGui::SetNextItemWidth( -ImGui::CalcTextSize( "Browse" ).x - ImGui::GetStyle().FramePadding.x * TWO_SIDES - ImGui::GetStyle().ItemSpacing.x );
-	ImGui::InputText( "##directory", &prefix.directory );
-	ImGui::SameLine();
-	if( ImGui::Button( "Browse" ) )
-	{
-		if( const auto directory = dialogs::SelectDirectory( "Prefix Directory", prefix.directory ) )
-		{
-			prefix.directory = *directory;
-		}
-	}
-	ImGui::TableNextColumn();
-	if( ImGui::Button( "Remove" ) )
-	{
-		removed = index;
-	}
-	const auto nameError = editorcommon::PathResolver::ValidatePrefixName( prefix.name );
-	const auto duplicates = std::count_if( m_editedPrefixes.begin(), m_editedPrefixes.end(), [&prefix]( const editorcommon::PathPrefix& other ) { return other.name == prefix.name; } );
-	if( error.empty() && !nameError.empty() )
-	{
-		error = "'" + prefix.name + "': " + nameError;
-	}
-	else if( error.empty() && duplicates > 1 )
-	{
-		error = "Prefix '" + prefix.name + "' is defined more than once";
-	}
-	ImGui::PopID();
-}
-
-void Application::ApplyEditedPrefixes()
-{
-	m_settings.prefixes = m_editedPrefixes;
-	m_resolver.SetPrefixes( m_settings.prefixes );
+	m_resolver.SetPrefixes( m_prefixes );
 	std::string saveError;
-	if( !SaveSettings( GetDefaultSettingsPath(), m_settings, saveError ) )
+	if( !editorcommon::SavePrefixes( editorcommon::GetSharedPrefixesPath(), m_prefixes, saveError ) )
 	{
 		m_context.SetStatus( saveError, true );
 	}
 	m_loader->Flush();
 	m_session->Reload();
 	m_preview->Reload();
-	m_showSettings = false;
 }
 
 }

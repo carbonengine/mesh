@@ -8,6 +8,7 @@
 #include "graphCanvas.h"
 #include "panels.h"
 #include "preview.h"
+#include "prefixesWindow.h"
 #include "stateMachineCanvas.h"
 #include "syncHighlight.h"
 
@@ -15,7 +16,6 @@
 #include "rendering/renderer.h"
 
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -75,10 +75,8 @@ private:
 	/** Fits the open graph or state machine into the view. */
 	void FrameView( bool selectionOnly );
 	void DrawStatusBar();
-	void DrawSettingsWindow();
-	/** Draws the table row of an edited prefix, recording a removal request and the first validation error. */
-	void DrawPrefixRow( size_t index, std::optional<size_t>& removed, std::string& error );
-	void ApplyEditedPrefixes();
+	/** Uses and saves the prefixes after they were edited, and reloads the assets. */
+	void ApplyPrefixes();
 	void HandleGlobalShortcuts();
 	/** A draggable bar that changes a panel size. */
 	void Splitter( const char* id, bool vertical, float length, float& size, float minSize, float maxSize ) const;
@@ -110,8 +108,9 @@ private:
 	bool m_minimized = false;
 	bool m_closeRequested = false;
 	bool m_quit = false;
-	bool m_showSettings = false;
-	std::vector<editorcommon::PathPrefix> m_editedPrefixes;
+	/** The path prefixes shared by the editors. */
+	std::vector<editorcommon::PathPrefix> m_prefixes;
+	editorcommon::PrefixesWindow m_prefixesWindow;
 	float m_uiScale = 1.f;
 	float m_pendingUiScale = 0.f;
 	std::string m_title;

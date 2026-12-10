@@ -1,6 +1,6 @@
 # Copyright © 2026 CCP ehf.
 
-# ImGui and rendering parts shared by the editors: file dialogs, plot drawing helpers and the 3D preview
+# ImGui and rendering parts shared by the editors: file dialogs, plot drawing helpers, the path prefix editor and the 3D preview
 find_package(tinyfiledialogs CONFIG REQUIRED)
 
 set(EDITOR_UI_SOURCES
@@ -8,6 +8,8 @@ set(EDITOR_UI_SOURCES
     fileDialogs.h
     plotUtils.cpp
     plotUtils.h
+    prefixesWindow.cpp
+    prefixesWindow.h
     previewScene.cpp
     previewScene.h
 )

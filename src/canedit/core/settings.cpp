@@ -2,36 +2,14 @@
 
 #include "settings.h"
 
-#include <nlohmann/json.hpp>
+#include "userSettings.h"
 
-#include <algorithm>
-#include <cstdlib>
-#include <fstream>
-#include <iterator>
-#include <sstream>
+#include <nlohmann/json.hpp>
 
 namespace canedit
 {
 namespace
 {
-
-std::filesystem::path GetEnvironmentPath( const char* name )
-{
-#ifdef _WIN32
-	char* value = nullptr;
-	size_t size = 0;
-	if( _dupenv_s( &value, &size, name ) != 0 || value == nullptr )
-	{
-		return {};
-	}
-	std::filesystem::path result = std::filesystem::u8path( value );
-	free( value ); // NOLINT(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory): _dupenv_s allocates with malloc
-	return result;
-#else
-	const char* value = std::getenv( name );
-	return value != nullptr ? std::filesystem::path( value ) : std::filesystem::path();
-#endif
-}
 
 void ReadFloat( const nlohmann::json& json, const char* key, float& value )
 {
@@ -46,43 +24,17 @@ void ReadFloat( const nlohmann::json& json, const char* key, float& value )
 
 void EditorSettings::AddRecentFile( const std::string& path )
 {
-	recentFiles.erase( std::remove( recentFiles.begin(), recentFiles.end(), path ), recentFiles.end() );
-	recentFiles.insert( recentFiles.begin(), path );
-	if( recentFiles.size() > MAX_RECENT_FILES )
-	{
-		recentFiles.resize( MAX_RECENT_FILES );
-	}
+	editorcommon::AddRecentFile( recentFiles, path, MAX_RECENT_FILES );
 }
 
 std::filesystem::path GetDefaultSettingsPath()
 {
-#ifdef _WIN32
-	auto base = GetEnvironmentPath( "APPDATA" );
-#elif defined( __APPLE__ )
-	auto base = GetEnvironmentPath( "HOME" ) / "Library" / "Application Support";
-#else
-	auto base = GetEnvironmentPath( "XDG_CONFIG_HOME" );
-	if( base.empty() )
-	{
-		base = GetEnvironmentPath( "HOME" ) / ".config";
-	}
-#endif
-	if( base.empty() )
-	{
-		base = std::filesystem::current_path();
-	}
-	return base / "CanEdit" / "settings.json";
+	return editorcommon::GetUserConfigDirectory() / "CanEdit" / "settings.json";
 }
 
 std::string SettingsToJson( const EditorSettings& settings )
 {
 	nlohmann::json json;
-	auto& prefixes = json["prefixes"];
-	prefixes = nlohmann::json::array();
-	for( const auto& prefix : settings.prefixes )
-	{
-		prefixes.push_back( { { "name", prefix.name }, { "directory", prefix.directory } } );
-	}
 	json["recentFiles"] = settings.recentFiles;
 	json["uiScale"] = settings.uiScale;
 	json["leftPanelWidth"] = settings.leftPanelWidth;
@@ -110,7 +62,7 @@ bool SettingsFromJson( const std::string& text, EditorSettings& settings, std::s
 		{
 			if( prefix.is_object() )
 			{
-				result.prefixes.push_back( { prefix.value( "name", "" ), prefix.value( "directory", "" ) } );
+				result.legacyPrefixes.push_back( { prefix.value( "name", "" ), prefix.value( "directory", "" ) } );
 			}
 		}
 	}
@@ -144,29 +96,13 @@ bool LoadSettings( const std::filesystem::path& path, EditorSettings& settings, 
 		settings = EditorSettings{};
 		return true;
 	}
-	const std::ifstream stream( path );
-	if( !stream )
-	{
-		error = "Cannot read '" + path.u8string() + "'";
-		return false;
-	}
-	std::stringstream text;
-	text << stream.rdbuf();
-	return SettingsFromJson( text.str(), settings, error );
+	std::string text;
+	return editorcommon::ReadTextFile( path, text, error ) && SettingsFromJson( text, settings, error );
 }
 
 bool SaveSettings( const std::filesystem::path& path, const EditorSettings& settings, std::string& error )
 {
-	std::error_code ec;
-	std::filesystem::create_directories( path.parent_path(), ec );
-	std::ofstream stream( path, std::ios::trunc );
-	if( !stream )
-	{
-		error = "Cannot write '" + path.u8string() + "'";
-		return false;
-	}
-	stream << SettingsToJson( settings );
-	return static_cast<bool>( stream );
+	return editorcommon::WriteTextFile( path, SettingsToJson( settings ), error );
 }
 
 }

@@ -1,6 +1,6 @@
 # Copyright © 2026 CCP ehf.
 
-# Parts of the editors that don't depend on the UI, so that they can be tested: asset references and loading
+# Parts of the editors that don't depend on the UI, so that they can be tested: asset references and loading, user settings files
 find_package(nlohmann_json CONFIG REQUIRED)
 
 set(EDITOR_COMMON_SOURCES
@@ -8,6 +8,8 @@ set(EDITOR_COMMON_SOURCES
     assetLoader.h
     pathResolver.cpp
     pathResolver.h
+    userSettings.cpp
+    userSettings.h
 )
 
 add_library(CarbonMeshEditorCommon STATIC ${EDITOR_COMMON_SOURCES})

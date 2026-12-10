@@ -22,7 +22,9 @@ struct EditorSettings
 	static constexpr float DEFAULT_PALETTE_HEIGHT = 280.f;
 	static constexpr float DEFAULT_MARKER_EVENTS_HEIGHT = 200.f;
 
-	std::vector<editorcommon::PathPrefix> prefixes;
+	/** Path prefixes of CanEdit versions that stored them here. They are only read, to copy them to the prefixes
+	* shared by the editors (see editorcommon::GetSharedPrefixesPath) when those don't exist yet. */
+	std::vector<editorcommon::PathPrefix> legacyPrefixes;
 	std::vector<std::string> recentFiles;
 	/** UI scale; 0 uses the scale of the monitor. */
 	float uiScale = 0.f;

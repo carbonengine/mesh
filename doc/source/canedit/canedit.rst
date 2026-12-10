@@ -32,9 +32,10 @@ Window Layout
    | Time line: play / pause, step, restart, speed, time             |
    +-----------------------------------------------------------------+
 
-The bars between the panels can be dragged to resize them. Panel sizes, the UI scale, recent files and path prefixes
-are stored in the user settings (``%APPDATA%/CanEdit/settings.json`` on Windows,
-``~/Library/Application Support/CanEdit/settings.json`` on macOS).
+The bars between the panels can be dragged to resize them. Panel sizes, the UI scale and recent files are stored in
+the user settings (``%APPDATA%/CanEdit/settings.json`` on Windows,
+``~/Library/Application Support/CanEdit/settings.json`` on macOS). Path prefixes are stored separately, because they
+are shared with AnimMarkup (see `Path Prefixes`_).
 
 Editing Networks
 ----------------
@@ -360,6 +361,11 @@ references that don't depend on where the content is on a computer: with the pre
 Prefixes are set in **Settings > Path Prefixes**. Prefix names have at least two characters, so that they are not
 mistaken for drive letters. Files picked with the Browse buttons are stored with a prefix when they are in the
 directory of a prefix.
+
+The prefixes are shared by CanEdit and AnimMarkup (see :doc:`../animmarkup/animmarkup`), and stored in
+``%APPDATA%/CarbonMeshTools/pathPrefixes.json`` on Windows and
+``~/Library/Application Support/CarbonMeshTools/pathPrefixes.json`` on macOS. When that file doesn't exist yet,
+CanEdit creates it with the prefixes earlier versions stored in its own settings.
 
 Embedded Assets
 ---------------
