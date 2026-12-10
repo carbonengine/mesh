@@ -2,8 +2,6 @@
 
 #include "preview.h"
 
-#include "rendering/imguiLayer.h"
-
 #include <cmf/utils.h>
 
 #include <algorithm>
@@ -28,9 +26,6 @@ constexpr float SPEED_FIELD_WIDTH = 6.f;
 constexpr float LENGTH_FIELD_WIDTH = 5.f;
 /** Largest time step used when the playhead is moved, so that sampling stays accurate. */
 constexpr float SEEK_STEP = 1.f / 60.f;
-constexpr float CLEAR_COLOR = 0.16f;
-/** Smallest radius of the model bounds used to place the camera. */
-constexpr float MIN_RADIUS = 1e-3f;
 /** Size of the text buffer of a blend shape weight. */
 constexpr size_t WEIGHT_TEXT_SIZE = 32;
 /** Number of events kept in the event log. */
@@ -100,60 +95,25 @@ std::string DescribeEvent( std::string_view name, std::string_view stringArgumen
 	return text;
 }
 
-std::shared_ptr<CmfContent> MakeContent( const std::vector<uint8_t>& bytes, const std::string& reference )
-{
-	cmf::ValidationOptions options;
-	options.validateCrc = true;
-	options.validateHeader = true;
-	options.validateMainData = true;
-	if( !cmf::ValidateFile( bytes.data(), bytes.size(), options ) )
-	{
-		return nullptr;
-	}
-	return std::make_shared<CmfContent>( bytes, reference );
-}
-
 }
 
 PreviewController::PreviewController( std::shared_ptr<Renderer> renderer, editorcommon::FileAssetLoader& loader ) :
-	m_renderer( std::move( renderer ) ),
 	m_loader( &loader ),
-	m_scene( m_renderer ),
-	m_target( m_renderer ),
+	m_scene( std::move( renderer ) ),
 	m_network( loader )
 {
-	m_scene.Initialize( 1, 1 );
-	m_scene.SetClearColor( CLEAR_COLOR, CLEAR_COLOR, CLEAR_COLOR );
-	m_scene.SetRenderTarget( &m_target );
 }
 
-PreviewController::~PreviewController()
-{
-	ImGuiLayer::RemoveTexture( m_texture );
-}
+PreviewController::~PreviewController() = default;
 
 void PreviewController::BeginFrame()
 {
-	if( m_requestedWidth == 0 || m_requestedHeight == 0 )
-	{
-		return;
-	}
-	if( m_target.Resize( m_requestedWidth, m_requestedHeight ) )
-	{
-		ImGuiLayer::RemoveTexture( m_texture );
-		m_texture = ImGuiLayer::AddTexture( m_target );
-		m_rendered = false;
-	}
-	m_scene.SetRenderSize( m_target.GetWidth(), m_target.GetHeight() );
-	m_camera.SetScreenSize( m_target.GetWidth(), m_target.GetHeight() );
+	m_scene.BeginFrame();
 }
 
 void PreviewController::Reload()
 {
-	m_scene.ClearData();
-	m_modelReferences.clear();
-	m_modelErrors.clear();
-	m_modelHasMeshes = false;
+	m_scene.Clear();
 	m_instance.reset();
 	m_network.Load( {} );
 	m_builtGeneration = 0;
@@ -170,7 +130,7 @@ void PreviewController::UpdateModel( Document& document )
 	{
 		references.push_back( builder.GetSkeletonPath() );
 	}
-	if( references == m_modelReferences && isMesh == m_modelIsMesh && ( m_scene.GetModelCount() > 0 || !m_modelErrors.empty() || references.empty() ) )
+	if( references == m_scene.GetReferences() && isMesh == m_modelIsMesh && ( m_scene.GetModelCount() > 0 || !m_scene.GetErrors().empty() || references.empty() ) )
 	{
 		return;
 	}
@@ -178,47 +138,8 @@ void PreviewController::UpdateModel( Document& document )
 	{
 		return;
 	}
-	m_modelReferences = std::move( references );
 	m_modelIsMesh = isMesh;
-	m_modelErrors.clear();
-	m_modelHasMeshes = false;
-	m_scene.ClearData();
-
-	CcpMath::Sphere bounds; // Starts empty
-	for( const auto& reference : m_modelReferences )
-	{
-		std::string error;
-		const auto content = LoadModel( builder, reference, error );
-		if( !content )
-		{
-			m_modelErrors.push_back( ( isMesh ? "Preview mesh: " : "Skeleton: " ) + error );
-			continue;
-		}
-		auto* model = m_scene.AddData( content );
-		if( model == nullptr )
-		{
-			continue;
-		}
-		// A skeleton file can contain the skinned mesh too
-		m_modelHasMeshes = m_modelHasMeshes || !content->m_cmfData->meshes.empty();
-		const auto shaders = SceneRenderer::GetAvailableShaders( *content );
-		if( const auto shader = SceneRenderer::ChooseShader( shaders, "" ) )
-		{
-			model->SetShader( shader->first, shader->second );
-		}
-		bounds.Include( content->GetBoundingSphere() );
-	}
-	if( m_scene.GetModelCount() == 0 )
-	{
-		return;
-	}
-	m_bounds = bounds;
-	if( m_bounds.radius < MIN_RADIUS )
-	{
-		// For example a skeleton whose bones are all at the origin
-		m_bounds.radius = 1.f;
-	}
-	m_camera.Reset( m_bounds );
+	m_scene.LoadModels( std::move( references ), isMesh ? "Preview mesh: " : "Skeleton: ", [this, &builder]( const std::string& reference, std::string& error ) { return LoadModel( builder, reference, error ); } );
 }
 
 std::shared_ptr<CmfContent> PreviewController::LoadModel( const cmf::AnimationNetworkBuilder& builder, const std::string& reference, std::string& error ) const
@@ -226,7 +147,7 @@ std::shared_ptr<CmfContent> PreviewController::LoadModel( const cmf::AnimationNe
 	std::shared_ptr<CmfContent> content;
 	if( const auto* embedded = builder.GetEmbeddedAsset( reference ) )
 	{
-		content = MakeContent( *embedded, reference );
+		content = editorcommon::PreviewScene::MakeContent( *embedded, reference );
 	}
 	else
 	{
@@ -235,7 +156,7 @@ std::shared_ptr<CmfContent> PreviewController::LoadModel( const cmf::AnimationNe
 		{
 			return nullptr;
 		}
-		content = MakeContent( file->GetBytes(), reference );
+		content = editorcommon::PreviewScene::MakeContent( file->GetBytes(), reference );
 	}
 	if( !content )
 	{
@@ -368,19 +289,7 @@ void PreviewController::ApplyPose( const cmf::AnimationNetworkBuilder& builder )
 	}
 	// Every model is bound to the network skeleton by bone names, so all of them take the same pose. Morph targets are
 	// bound to the blend shapes by name; the others, and all of them without an evaluated pose, have weight 0.
-	for( size_t m = 0; m < m_scene.GetModelCount(); ++m )
-	{
-		auto& model = m_scene.GetModel( m );
-		const auto& content = model.GetContent();
-		if( m_pose.skeleton != nullptr )
-		{
-			for( size_t i = 0; i < content->m_cmfData->skeletons.size(); ++i )
-			{
-				model.SetPose( static_cast<uint8_t>( i ), m_pose );
-			}
-		}
-		model.SetMorphWeights( m_blendShapeNames, blendShapeWeights );
-	}
+	m_scene.ApplyPose( m_pose, m_blendShapeNames, blendShapeWeights );
 }
 
 void PreviewController::Update( float deltaTime, Document& document )
@@ -405,8 +314,7 @@ void PreviewController::Update( float deltaTime, Document& document )
 		m_instance->Update( 0.f );
 	}
 	ApplyPose( document.GetNetwork() );
-	m_camera.Update( deltaTime );
-	m_scene.Update( m_camera );
+	m_scene.Update( deltaTime );
 }
 
 void PreviewController::PrePass()
@@ -416,87 +324,21 @@ void PreviewController::PrePass()
 
 void PreviewController::Render()
 {
-	if( !m_target.IsValid() )
-	{
-		return;
-	}
-	DebugDrawSettings settings;
-	settings.bones = m_showSkeleton || !m_modelHasMeshes;
-	settings.joints = settings.bones;
-	settings.radius = m_bounds.radius > 0.f ? m_bounds.radius : 1.f;
-	m_scene.Render( m_camera, settings );
-	m_rendered = true;
+	m_scene.Render();
 }
 
 void PreviewController::DrawViewport()
 {
-	const auto available = ImGui::GetContentRegionAvail();
-	const auto width = static_cast<uint32_t>( std::max( available.x, 1.f ) );
-	const auto height = static_cast<uint32_t>( std::max( available.y, 1.f ) );
-	m_requestedWidth = width;
-	m_requestedHeight = height;
-
-	const auto origin = ImGui::GetCursorScreenPos();
-	if( m_texture != ImTextureID{} && m_rendered && m_target.GetWidth() == width && m_target.GetHeight() == height )
-	{
-		ImGui::Image( m_texture, available );
-	}
-	else
-	{
-		ImGui::Dummy( available );
-	}
-
-	// Camera: left drag orbits, right drag pans, wheel or middle drag zooms
-	const bool hovered = ImGui::IsItemHovered();
-	const auto& io = ImGui::GetIO();
-	if( hovered && ( ImGui::IsMouseClicked( ImGuiMouseButton_Left ) || ImGui::IsMouseClicked( ImGuiMouseButton_Right ) || ImGui::IsMouseClicked( ImGuiMouseButton_Middle ) ) )
-	{
-		m_cameraDrag = true;
-	}
-	if( !ImGui::IsMouseDown( ImGuiMouseButton_Left ) && !ImGui::IsMouseDown( ImGuiMouseButton_Right ) && !ImGui::IsMouseDown( ImGuiMouseButton_Middle ) )
-	{
-		m_cameraDrag = false;
-	}
-	if( m_cameraDrag || hovered )
-	{
-		MouseState mouse;
-		mouse.position = { io.MousePos.x - origin.x, io.MousePos.y - origin.y };
-		mouse.previousPosition = { mouse.position.x - io.MouseDelta.x, mouse.position.y - io.MouseDelta.y };
-		mouse.wheelDelta = hovered ? io.MouseWheel : 0.f;
-		mouse.leftButton = m_cameraDrag && ImGui::IsMouseDown( ImGuiMouseButton_Left );
-		mouse.rightButton = m_cameraDrag && ImGui::IsMouseDown( ImGuiMouseButton_Right );
-		mouse.middleButton = m_cameraDrag && ImGui::IsMouseDown( ImGuiMouseButton_Middle );
-		m_camera.HandleMouseStateChanged( mouse );
-	}
-	if( hovered && ImGui::IsKeyPressed( ImGuiKey_F ) )
-	{
-		m_camera.HandleCameraTriggerChange( CameraTrigger::Focus, m_bounds );
-	}
-
-	// Overlay with the state of the preview
-	auto* drawList = ImGui::GetWindowDrawList();
-	const auto lineHeight = ImGui::GetTextLineHeightWithSpacing();
-	auto textPosition = ImVec2( origin.x + ImGui::GetStyle().ItemSpacing.x, origin.y + ImGui::GetStyle().ItemSpacing.y );
-	const auto overlay = [&]( ImU32 color, const std::string& text ) {
-		drawList->AddText( textPosition, color, text.c_str() );
-		textPosition.y += lineHeight;
-	};
-	for( const auto& error : m_modelErrors )
-	{
-		overlay( IM_COL32( 255, 120, 100, 255 ), error );
-	}
+	std::vector<editorcommon::OverlayMessage> messages;
 	if( !m_network.IsReady() )
 	{
-		overlay( IM_COL32( 255, 190, 90, 255 ), "Network can't be evaluated, showing the bind pose" );
+		messages.push_back( { IM_COL32( 255, 190, 90, 255 ), "Network can't be evaluated, showing the bind pose" } );
 	}
-	if( m_modelReferences.empty() )
+	if( m_scene.GetReferences().empty() )
 	{
-		overlay( IM_COL32( 200, 200, 200, 255 ), "Set a skeleton or preview mesh to see the network" );
+		messages.push_back( { IM_COL32( 200, 200, 200, 255 ), "Set a skeleton or preview mesh to see the network" } );
 	}
-
-	// The option goes in the bottom left corner, away from the messages
-	ImGui::SetCursorScreenPos( { origin.x + ImGui::GetStyle().ItemSpacing.x, origin.y + available.y - ImGui::GetFrameHeightWithSpacing() } );
-	ImGui::Checkbox( "Show skeleton", &m_showSkeleton );
+	m_scene.DrawViewport( messages );
 }
 
 void PreviewController::DrawTimeline()
@@ -701,7 +543,7 @@ void PreviewController::DrawEventLog()
 
 const std::vector<std::string>& PreviewController::GetModelErrors() const
 {
-	return m_modelErrors;
+	return m_scene.GetErrors();
 }
 
 const std::vector<std::string>& PreviewController::GetBlendShapeNames() const

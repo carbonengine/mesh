@@ -4,9 +4,7 @@
 
 #include "appContext.h"
 
-#include "rendering/camera.h"
-#include "rendering/sceneRenderer.h"
-#include "rendering/vulkan/rendertarget.h"
+#include "previewScene.h"
 
 #include <cmf/animationnetworkinstance.h>
 
@@ -118,25 +116,12 @@ private:
 		std::string text;
 	};
 
-	std::shared_ptr<Renderer> m_renderer;
 	editorcommon::FileAssetLoader* m_loader;
-	SceneRenderer m_scene;
-	RenderTarget m_target;
-	Camera m_camera;
-	ImTextureID m_texture{};
-	uint32_t m_requestedWidth = 0;
-	uint32_t m_requestedHeight = 0;
-	bool m_rendered = false;
-	bool m_cameraDrag = false;
+	editorcommon::PreviewScene m_scene;
 
 	// Model
-	/** Files shown in the preview: the preview meshes, or the skeleton file when there are none. */
-	std::vector<std::string> m_modelReferences;
+	/** The models are the preview meshes, not the skeleton file. */
 	bool m_modelIsMesh = false;
-	/** The loaded models have meshes to draw; without them the skeleton is the only thing to see. */
-	bool m_modelHasMeshes = false;
-	std::vector<std::string> m_modelErrors;
-	CcpMath::Sphere m_bounds{};
 
 	// Network
 	cmf::AnimationNetwork m_network;
@@ -154,7 +139,6 @@ private:
 	float m_time = 0.f;
 	float m_speed = 1.f;
 	float m_timelineLength = DEFAULT_TIMELINE_LENGTH;
-	bool m_showSkeleton = false;
 
 	// Events
 	std::vector<LoggedEvent> m_events;
