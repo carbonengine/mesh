@@ -20,3 +20,4 @@ carbon-mesh Documentation
 
     cmfprocessor/cmfprocessor
     canedit/canedit
+    animmarkup/animmarkup

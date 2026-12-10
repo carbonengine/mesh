@@ -318,7 +318,7 @@ An AnimationSample node or an animation of a blend space node can play a ``.cam`
 file with the markers and marker ranges of one animation, which names the ``.cmf`` file and the animation it plays
 (see :doc:`../cmf/animationMarkersFormat`). The browse buttons for animations accept both kinds of files. For a ``.cam``
 file, the **Properties** panel and the table of a blend space show the animation the file names instead of the
-animation list. CanEdit shows ``.cam`` files but can't create or edit them yet.
+animation list. CanEdit shows ``.cam`` files; create and edit them with AnimMarkup (see :doc:`../animmarkup/animmarkup`).
 
 The **Properties** panel of an AnimationSample node that plays a ``.cam`` file shows its **Markers** under the settings:
 one row per track, markers as ticks and ranges as bars over the length of the animation. Hovering a marker or range

@@ -100,6 +100,10 @@ Metadata
 The Metadata section stores key-value string pairs that describe the file, like in CAN files (see
 :doc:`animationNetworkFormat`). Keys are non-empty and unique. The section is left out when there are no entries.
 
+The library doesn't interpret the metadata. By convention, the ``previewMeshes`` entry holds a JSON array of the asset
+references of the meshes that editors show the animation on, such as ``["res:/characters/soldier.cmf"]``; AnimMarkup
+stores its preview meshes there (see :doc:`../animmarkup/animmarkup`).
+
 Writing CAM Files
 -----------------
 
