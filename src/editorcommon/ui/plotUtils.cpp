@@ -7,7 +7,7 @@
 #include <cmath>
 #include <cstdio>
 
-namespace canedit::plot
+namespace editorcommon::plot
 {
 namespace
 {

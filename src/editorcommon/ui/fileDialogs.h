@@ -7,25 +7,24 @@
 #include <string>
 #include <vector>
 
-namespace canedit::dialogs
+namespace editorcommon::dialogs
 {
 
-/** Asks for an animation network document (.cane). */
-std::optional<std::string> OpenNetwork();
-/** Asks where to save an animation network document (.cane). */
-std::optional<std::string> SaveNetwork( const std::string& defaultPath );
-/** Asks where to export an animation network in the CAN format. */
-std::optional<std::string> ExportNetwork( const std::string& defaultPath );
+/** Sets the title of message boxes, normally the name of the application. */
+void SetApplicationName( std::string name );
+
+/** Asks for a file to open. patterns are filters such as "*.cmf"; description names them in the dialog. */
+std::optional<std::string> OpenFile( const char* title, const std::vector<const char*>& patterns, const char* description );
+/** Asks for a file to write with a single extension: pattern is "*.extension", which is added to a chosen name that
+* has no extension. */
+std::optional<std::string> SaveFile( const char* title, const std::string& defaultPath, const char* pattern, const char* description );
+
 /** Asks for a CMF file, for example a skeleton, animation or preview mesh. */
 std::optional<std::string> OpenCmf( const char* title );
 /** Asks for an animation: a CMF file, or a CAM file with the markers of an animation. */
 std::optional<std::string> OpenAnimation( const char* title );
 /** Asks for one or more CMF files. Returns an empty list if the dialog was canceled. */
 std::vector<std::string> OpenCmfFiles( const char* title );
-/** Asks for an exported animation network (.can), for example for a NetworkReference node. */
-std::optional<std::string> OpenCan( const char* title );
-/** Asks for a CMF or CAN file to embed. */
-std::optional<std::string> OpenEmbeddable( const char* title );
 
 /** Asks for a directory. */
 std::optional<std::string> SelectDirectory( const char* title, const std::string& defaultPath );

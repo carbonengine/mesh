@@ -296,8 +296,8 @@ void Blend2DCanvas::HandleInput( bool hovered, const cmf::AnimationBlend2DSettin
 	float y = moveY ? m_dragStartPosition.y + now.y - start.y : m_dragStartPosition.y;
 	if( io.KeyCtrl )
 	{
-		x = moveX ? plot::SnapToGrid( x, m_gridX ) : x;
-		y = moveY ? plot::SnapToGrid( y, m_gridY ) : y;
+		x = moveX ? editorcommon::plot::SnapToGrid( x, m_gridX ) : x;
+		y = moveY ? editorcommon::plot::SnapToGrid( y, m_gridY ) : y;
 	}
 	if( !session.SetBlendSpaceEntryPosition( *m_draggedPoint, x, y ) )
 	{
@@ -359,27 +359,27 @@ void Blend2DCanvas::UpdateGrid( const cmf::AnimationBlend2DSettings& settings, c
 {
 	const auto cells = m_context->document->GetBlendGrid( m_context->session->GetGraph(), node );
 	const float labelSpacing = ImGui::GetFontSize() * GRID_SPACING;
-	m_gridX = plot::GetGridLines( m_view.fromX, m_view.toX, m_view.right - m_view.left, settings.minX, settings.maxX, cells.x, labelSpacing );
-	m_gridY = plot::GetGridLines( m_view.fromY, m_view.toY, m_view.bottom - m_view.top, settings.minY, settings.maxY, cells.y, labelSpacing );
+	m_gridX = editorcommon::plot::GetGridLines( m_view.fromX, m_view.toX, m_view.right - m_view.left, settings.minX, settings.maxX, cells.x, labelSpacing );
+	m_gridY = editorcommon::plot::GetGridLines( m_view.fromY, m_view.toY, m_view.bottom - m_view.top, settings.minY, settings.maxY, cells.y, labelSpacing );
 }
 
 void Blend2DCanvas::DrawGrid( ImDrawList& drawList, const cmf::AnimationBlend2DSettings& settings ) const
 {
 	const float fontSize = ImGui::GetFontSize();
-	plot::ForEachGridLine( m_gridX, m_view.fromX, m_view.toX, MAX_GRID_LINES, [this, &drawList, fontSize]( float value, bool labelled ) {
+	editorcommon::plot::ForEachGridLine( m_gridX, m_view.fromX, m_view.toX, MAX_GRID_LINES, [this, &drawList, fontSize]( float value, bool labelled ) {
 		const float x = m_view.ToScreen( value, 0.f ).x;
 		drawList.AddLine( { x, m_view.top }, { x, m_view.bottom }, GRID_COLOR );
 		if( labelled )
 		{
-			plot::AddCenteredText( drawList, { x, m_view.bottom + fontSize * LABEL_OFFSET }, DIM_TEXT_COLOR, plot::FormatValue( "%g", plot::CleanGridValue( value, m_gridX ) ) );
+			editorcommon::plot::AddCenteredText( drawList, { x, m_view.bottom + fontSize * LABEL_OFFSET }, DIM_TEXT_COLOR, editorcommon::plot::FormatValue( "%g", editorcommon::plot::CleanGridValue( value, m_gridX ) ) );
 		}
 	} );
-	plot::ForEachGridLine( m_gridY, m_view.fromY, m_view.toY, MAX_GRID_LINES, [this, &drawList, fontSize]( float value, bool labelled ) {
+	editorcommon::plot::ForEachGridLine( m_gridY, m_view.fromY, m_view.toY, MAX_GRID_LINES, [this, &drawList, fontSize]( float value, bool labelled ) {
 		const float y = m_view.ToScreen( 0.f, value ).y;
 		drawList.AddLine( { m_view.left, y }, { m_view.right, y }, GRID_COLOR );
 		if( labelled )
 		{
-			const auto text = plot::FormatValue( "%g", plot::CleanGridValue( value, m_gridY ) );
+			const auto text = editorcommon::plot::FormatValue( "%g", editorcommon::plot::CleanGridValue( value, m_gridY ) );
 			const auto textSize = ImGui::CalcTextSize( text.c_str() );
 			drawList.AddText( { m_view.left - textSize.x - fontSize * LABEL_OFFSET, y - textSize.y * HALF }, DIM_TEXT_COLOR, text.c_str() );
 		}
@@ -409,7 +409,7 @@ void Blend2DCanvas::DrawTriangles( ImDrawList& drawList, const cmf::AnimationBle
 			std::array<ImU32, 3> colors = {};
 			for( uint32_t i = 0; i < 3; ++i )
 			{
-				colors.at( i ) = plot::WithAlpha( color, triangle.at( i ) == *selected ? INFLUENCE_ALPHA : 0 );
+				colors.at( i ) = editorcommon::plot::WithAlpha( color, triangle.at( i ) == *selected ? INFLUENCE_ALPHA : 0 );
 			}
 			AddGradientTriangle( drawList, { toScreen( triangle[0] ), toScreen( triangle[1] ), toScreen( triangle[2] ) }, colors );
 		}
@@ -452,7 +452,7 @@ void Blend2DCanvas::DrawPoints( ImDrawList& drawList, const cmf::AnimationBlend2
 		{
 			drawList.AddCircle( point, radius, SELECTED_OUTLINE_COLOR, 0, isSelected ? SELECTED_OUTLINE_THICKNESS : 1.f );
 		}
-		plot::AddCenteredText( drawList, { point.x, point.y - radius - fontSize }, isSelected ? SELECTED_OUTLINE_COLOR : TEXT_COLOR, GetBlendEntryTitle( entry ) );
+		editorcommon::plot::AddCenteredText( drawList, { point.x, point.y - radius - fontSize }, isSelected ? SELECTED_OUTLINE_COLOR : TEXT_COLOR, GetBlendEntryTitle( entry ) );
 	}
 }
 
@@ -468,7 +468,7 @@ void Blend2DCanvas::DrawPreviewInput( ImDrawList& drawList, const cmf::Animation
 	if( smoothing )
 	{
 		const auto target = clampToPlot( m_view.ToScreen( input.targetX, input.targetY ) );
-		plot::AddDashedLine( drawList, point, target, TARGET_COLOR, PREVIEW_THICKNESS, fontSize * DASH_LENGTH );
+		editorcommon::plot::AddDashedLine( drawList, point, target, TARGET_COLOR, PREVIEW_THICKNESS, fontSize * DASH_LENGTH );
 		drawList.AddCircle( target, PREVIEW_DOT_RADIUS, TARGET_COLOR, 0, PREVIEW_THICKNESS );
 	}
 	// Lines to the animations that contribute, with their weights
@@ -478,27 +478,27 @@ void Blend2DCanvas::DrawPreviewInput( ImDrawList& drawList, const cmf::Animation
 		if( weights[i] > 0.f )
 		{
 			const auto corner = m_view.ToScreen( settings.entries[i].x, settings.entries[i].y );
-			drawList.AddLine( point, corner, plot::WithAlpha( GetBlendEntryColor( i ), CONTRIBUTION_ALPHA ), CONTRIBUTION_THICKNESS );
+			drawList.AddLine( point, corner, editorcommon::plot::WithAlpha( GetBlendEntryColor( i ), CONTRIBUTION_ALPHA ), CONTRIBUTION_THICKNESS );
 			const ImVec2 middle = { ( point.x + corner.x ) * HALF, ( point.y + corner.y ) * HALF };
-			plot::AddLabelBox( drawList, middle, 0.f, m_view.left, m_view.right, TEXT_COLOR, LABEL_BACKGROUND_COLOR, plot::FormatValue( "%.0f%%", weights[i] * PERCENT ) );
+			editorcommon::plot::AddLabelBox( drawList, middle, 0.f, m_view.left, m_view.right, TEXT_COLOR, LABEL_BACKGROUND_COLOR, editorcommon::plot::FormatValue( "%.0f%%", weights[i] * PERCENT ) );
 		}
 	}
 	drawList.AddCircleFilled( point, PREVIEW_DOT_RADIUS, PREVIEW_COLOR );
 
-	auto label = plot::FormatValue( "x = %.2f", input.x ) + plot::FormatValue( ", y = %.2f", input.y );
+	auto label = editorcommon::plot::FormatValue( "x = %.2f", input.x ) + editorcommon::plot::FormatValue( ", y = %.2f", input.y );
 	if( settings.extrapolateSpeed )
 	{
 		const float scale = cmf::GetBlend1DSpeedScale( input.x, settings.minX, settings.maxX ) * cmf::GetBlend1DSpeedScale( input.y, settings.minY, settings.maxY );
 		if( scale != 1.f )
 		{
-			label += plot::FormatValue( ", speed x%.2f", scale );
+			label += editorcommon::plot::FormatValue( ", speed x%.2f", scale );
 		}
 	}
 	if( smoothing )
 	{
-		label += plot::FormatValue( "\ntarget = %.2f", input.targetX ) + plot::FormatValue( ", %.2f", input.targetY );
+		label += editorcommon::plot::FormatValue( "\ntarget = %.2f", input.targetX ) + editorcommon::plot::FormatValue( ", %.2f", input.targetY );
 	}
-	plot::AddLabelBox( drawList, { point.x, point.y }, PREVIEW_DOT_RADIUS * TWO, m_view.left, m_view.right, PREVIEW_COLOR, LABEL_BACKGROUND_COLOR, label );
+	editorcommon::plot::AddLabelBox( drawList, { point.x, point.y }, PREVIEW_DOT_RADIUS * TWO, m_view.left, m_view.right, PREVIEW_COLOR, LABEL_BACKGROUND_COLOR, label );
 }
 
 void Blend2DCanvas::DrawTooltip( const cmf::AnimationBlend2DSettings& settings ) const

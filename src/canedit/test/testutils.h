@@ -71,8 +71,8 @@ struct EditorFixture : public ::testing::Test
 {
 	networktest::TestAsset asset;
 	TemporaryDirectory directory;
-	canedit::PathResolver resolver;
-	canedit::FileAssetLoader loader{ resolver };
+	editorcommon::PathResolver resolver;
+	editorcommon::FileAssetLoader loader{ resolver };
 	canedit::Document document{ loader, resolver };
 	canedit::EditorSession session{ document };
 

@@ -89,8 +89,8 @@ private:
 	bool m_shadersInitialized = false;
 
 	EditorSettings m_settings;
-	PathResolver m_resolver;
-	std::unique_ptr<FileAssetLoader> m_loader;
+	editorcommon::PathResolver m_resolver;
+	std::unique_ptr<editorcommon::FileAssetLoader> m_loader;
 	std::unique_ptr<Document> m_document;
 	std::unique_ptr<EditorSession> m_session;
 	std::unique_ptr<PreviewController> m_preview;
@@ -111,7 +111,7 @@ private:
 	bool m_closeRequested = false;
 	bool m_quit = false;
 	bool m_showSettings = false;
-	std::vector<PathPrefix> m_editedPrefixes;
+	std::vector<editorcommon::PathPrefix> m_editedPrefixes;
 	float m_uiScale = 1.f;
 	float m_pendingUiScale = 0.f;
 	std::string m_title;

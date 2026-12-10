@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-namespace canedit
+namespace editorcommon
 {
 
 /** A CMF file loaded into memory, with its main data ready to use. */

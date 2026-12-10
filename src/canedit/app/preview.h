@@ -31,7 +31,7 @@ constexpr float DEFAULT_TIMELINE_LENGTH = 10.f;
 class PreviewController
 {
 public:
-	PreviewController( std::shared_ptr<Renderer> renderer, FileAssetLoader& loader );
+	PreviewController( std::shared_ptr<Renderer> renderer, editorcommon::FileAssetLoader& loader );
 	~PreviewController();
 
 	PreviewController( const PreviewController& ) = delete;
@@ -119,7 +119,7 @@ private:
 	};
 
 	std::shared_ptr<Renderer> m_renderer;
-	FileAssetLoader* m_loader;
+	editorcommon::FileAssetLoader* m_loader;
 	SceneRenderer m_scene;
 	RenderTarget m_target;
 	Camera m_camera;

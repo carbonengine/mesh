@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cctype>
 
-namespace canedit
+namespace editorcommon
 {
 namespace
 {

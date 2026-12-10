@@ -8,8 +8,8 @@
 #include <cstdint>
 #include <string>
 
-/** Drawing helpers shared by the plots of the Blend1D and Blend2D views. */
-namespace canedit::plot
+/** Drawing helpers for plots and time lines: grids, labels and dashed lines. */
+namespace editorcommon::plot
 {
 
 /** Returns a color with another alpha. */

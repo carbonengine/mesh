@@ -7,7 +7,7 @@ namespace canedittest
 namespace
 {
 
-using PathResolver = canedit::PathResolver;
+using PathResolver = editorcommon::PathResolver;
 
 TEST( PathResolver, PlainPathsAreFilePaths )
 {

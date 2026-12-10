@@ -112,7 +112,7 @@ std::filesystem::path GetBaseDirectory( const std::filesystem::path& file )
 
 }
 
-Document::Document( cmf::AnimationAssetLoader& loader, const PathResolver& resolver ) :
+Document::Document( cmf::AnimationAssetLoader& loader, const editorcommon::PathResolver& resolver ) :
 	m_loader( &loader ),
 	m_resolver( &resolver ),
 	m_network( loader )

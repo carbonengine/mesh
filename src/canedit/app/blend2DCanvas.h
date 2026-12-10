@@ -67,8 +67,8 @@ private:
 	AppContext* m_context;
 	View m_view;
 	/** Grids of the axes, which dragged points snap to. */
-	plot::GridLines m_gridX;
-	plot::GridLines m_gridY;
+	editorcommon::plot::GridLines m_gridX;
+	editorcommon::plot::GridLines m_gridY;
 	std::optional<uint32_t> m_hoveredPoint;
 	/** Animation being dragged; the drag is a single edit of the session. */
 	std::optional<uint32_t> m_draggedPoint;

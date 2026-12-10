@@ -140,7 +140,7 @@ public:
 	static constexpr int FILE_VERSION = 1;
 
 	/** The loader and the resolver must outlive the document. Embedded assets are read through the resolver. */
-	Document( cmf::AnimationAssetLoader& loader, const PathResolver& resolver );
+	Document( cmf::AnimationAssetLoader& loader, const editorcommon::PathResolver& resolver );
 
 	[[nodiscard]] cmf::AnimationNetworkBuilder& GetNetwork();
 	[[nodiscard]] const cmf::AnimationNetworkBuilder& GetNetwork() const;
@@ -278,7 +278,7 @@ private:
 	void UpdateOwnPath();
 
 	cmf::AnimationAssetLoader* m_loader;
-	const PathResolver* m_resolver;
+	const editorcommon::PathResolver* m_resolver;
 	cmf::AnimationNetworkBuilder m_network;
 	std::map<const cmf::AnimationGraphBuilder*, GraphState> m_graphs;
 	/** Positions of the states in their state machine view, by state graph. */

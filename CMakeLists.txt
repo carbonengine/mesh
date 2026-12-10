@@ -216,6 +216,7 @@ if(BUILD_TOOLS)
 	add_subdirectory( src/render )
 	add_subdirectory( src/viewer )
 	add_subdirectory( src/processor )
+	add_subdirectory( src/editorcommon )
 	add_subdirectory( src/canedit )
 endif()
 

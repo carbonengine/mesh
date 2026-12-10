@@ -74,9 +74,9 @@ constexpr ImU32 LABEL_BACKGROUND_COLOR = IM_COL32( 20, 20, 24, 220 );
 constexpr ImU32 TARGET_COLOR = IM_COL32( 255, 220, 120, 200 );
 constexpr ImU32 SELECTED_OUTLINE_COLOR = IM_COL32( 255, 255, 255, 255 );
 
-using plot::AddCenteredText;
-using plot::FormatValue;
-using plot::WithAlpha;
+using editorcommon::plot::AddCenteredText;
+using editorcommon::plot::FormatValue;
+using editorcommon::plot::WithAlpha;
 
 /** Returns the indices of the animations sorted by position. */
 std::vector<size_t> SortByPosition( const cmf::AnimationBlend1DSettings& settings )
@@ -268,7 +268,7 @@ void Blend1DCanvas::HandleInput( bool hovered, const cmf::AnimationBlend1DSettin
 		float x = m_axis.ToValue( io.MousePos.x - m_dragOffset );
 		if( io.KeyCtrl )
 		{
-			x = plot::SnapToGrid( x, m_grid );
+			x = editorcommon::plot::SnapToGrid( x, m_grid );
 		}
 		if( !session.SetBlendSpaceEntryPosition( *m_draggedMarker, x ) )
 		{
@@ -345,7 +345,7 @@ void Blend1DCanvas::DrawRanges( ImDrawList& drawList, const cmf::AnimationBlend1
 void Blend1DCanvas::UpdateGrid( const cmf::AnimationBlend1DSettings& settings, cmf::AnimationNodeId node )
 {
 	const auto cells = m_context->document->GetBlendGrid( m_context->session->GetGraph(), node ).x;
-	m_grid = plot::GetGridLines( m_axis.from, m_axis.to, m_axis.right - m_axis.left, settings.minX, settings.maxX, cells, ImGui::GetFontSize() * GRID_SPACING );
+	m_grid = editorcommon::plot::GetGridLines( m_axis.from, m_axis.to, m_axis.right - m_axis.left, settings.minX, settings.maxX, cells, ImGui::GetFontSize() * GRID_SPACING );
 }
 
 void Blend1DCanvas::DrawGrid( ImDrawList& drawList ) const
@@ -357,12 +357,12 @@ void Blend1DCanvas::DrawGrid( ImDrawList& drawList ) const
 		const float y = m_plotBottom - ( m_plotBottom - m_plotTop ) * weight;
 		drawList.AddLine( { m_axis.left, y }, { m_axis.right, y }, GRID_COLOR );
 	}
-	plot::ForEachGridLine( m_grid, m_axis.from, m_axis.to, MAX_GRID_LINES, [this, &drawList, fontSize]( float value, bool labelled ) {
+	editorcommon::plot::ForEachGridLine( m_grid, m_axis.from, m_axis.to, MAX_GRID_LINES, [this, &drawList, fontSize]( float value, bool labelled ) {
 		const float x = m_axis.ToScreen( value );
 		drawList.AddLine( { x, m_plotTop }, { x, m_plotBottom }, GRID_COLOR );
 		if( labelled )
 		{
-			AddCenteredText( drawList, { x, m_axisY + fontSize * LABEL_OFFSET }, DIM_TEXT_COLOR, FormatValue( "%g", plot::CleanGridValue( value, m_grid ) ) );
+			AddCenteredText( drawList, { x, m_axisY + fontSize * LABEL_OFFSET }, DIM_TEXT_COLOR, FormatValue( "%g", editorcommon::plot::CleanGridValue( value, m_grid ) ) );
 		}
 	} );
 	drawList.AddLine( { m_axis.left, m_axisY }, { m_axis.right, m_axisY }, AXIS_COLOR );
@@ -419,7 +419,7 @@ void Blend1DCanvas::DrawMarkers( ImDrawList& drawList, const cmf::AnimationBlend
 void Blend1DCanvas::DrawPreviewTarget( ImDrawList& drawList, float target ) const
 {
 	const float screenX = std::clamp( m_axis.ToScreen( target ), m_axis.left, m_axis.right );
-	plot::AddDashedLine( drawList, { screenX, m_plotTop }, { screenX, m_plotBottom }, TARGET_COLOR, PREVIEW_THICKNESS, ImGui::GetFontSize() * DASH_LENGTH );
+	editorcommon::plot::AddDashedLine( drawList, { screenX, m_plotTop }, { screenX, m_plotBottom }, TARGET_COLOR, PREVIEW_THICKNESS, ImGui::GetFontSize() * DASH_LENGTH );
 	const float mark = PREVIEW_DOT_RADIUS * ONE_AND_A_HALF;
 	drawList.AddTriangleFilled( { screenX - mark, m_plotTop - mark }, { screenX + mark, m_plotTop - mark }, { screenX, m_plotTop }, TARGET_COLOR );
 }
@@ -463,7 +463,7 @@ void Blend1DCanvas::DrawPreviewInput( ImDrawList& drawList, const cmf::Animation
 	}
 	// The label goes inside the graph at the top, next to the line, so that it doesn't cover the axis values; it moves to
 	// the left of the line where it doesn't fit on the right
-	plot::AddLabelBox( drawList, { screenX, m_plotTop }, PREVIEW_DOT_RADIUS * TWO, m_axis.left, m_axis.right, PREVIEW_COLOR, LABEL_BACKGROUND_COLOR, label );
+	editorcommon::plot::AddLabelBox( drawList, { screenX, m_plotTop }, PREVIEW_DOT_RADIUS * TWO, m_axis.left, m_axis.right, PREVIEW_COLOR, LABEL_BACKGROUND_COLOR, label );
 }
 
 void Blend1DCanvas::DrawTooltip( const cmf::AnimationBlend1DSettings& settings ) const

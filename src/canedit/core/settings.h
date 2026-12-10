@@ -22,7 +22,7 @@ struct EditorSettings
 	static constexpr float DEFAULT_PALETTE_HEIGHT = 280.f;
 	static constexpr float DEFAULT_MARKER_EVENTS_HEIGHT = 200.f;
 
-	std::vector<PathPrefix> prefixes;
+	std::vector<editorcommon::PathPrefix> prefixes;
 	std::vector<std::string> recentFiles;
 	/** UI scale; 0 uses the scale of the monitor. */
 	float uiScale = 0.f;

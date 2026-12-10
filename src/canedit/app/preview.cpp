@@ -115,7 +115,7 @@ std::shared_ptr<CmfContent> MakeContent( const std::vector<uint8_t>& bytes, cons
 
 }
 
-PreviewController::PreviewController( std::shared_ptr<Renderer> renderer, FileAssetLoader& loader ) :
+PreviewController::PreviewController( std::shared_ptr<Renderer> renderer, editorcommon::FileAssetLoader& loader ) :
 	m_renderer( std::move( renderer ) ),
 	m_loader( &loader ),
 	m_scene( m_renderer ),

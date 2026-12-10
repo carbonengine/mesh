@@ -8,7 +8,7 @@
 #include <fstream>
 #include <iterator>
 
-namespace canedit
+namespace editorcommon
 {
 namespace
 {

@@ -1,8 +1,6 @@
 # Copyright © 2026 CCP ehf.
 
 # CanEdit: graphical editor for animation networks (.cane documents, exported as .can files)
-find_package(tinyfiledialogs CONFIG REQUIRED)
-
 if(WIN32)
     enable_language(RC)
 endif()
@@ -15,19 +13,17 @@ set(CANEDIT_SOURCES
     blend1DCanvas.h
     blend2DCanvas.cpp
     blend2DCanvas.h
-    fileDialogs.cpp
-    fileDialogs.h
     graphCanvas.cpp
     graphCanvas.h
     main.cpp
     markerTimeline.cpp
     markerTimeline.h
+    networkDialogs.cpp
+    networkDialogs.h
     nodeInfo.cpp
     nodeInfo.h
     panels.cpp
     panels.h
-    plotUtils.cpp
-    plotUtils.h
     preview.cpp
     preview.h
     stateMachineCanvas.cpp
@@ -44,7 +40,7 @@ add_executable(CanEdit ${CANEDIT_SOURCES})
 set_build_flavor(CanEdit)
 set_property(TARGET CanEdit PROPERTY COMPILE_WARNING_AS_ERROR ON)
 ccp_enable_vs_analizers(CanEdit)
-target_link_libraries(CanEdit PRIVATE CanEditCore CarbonMeshRender tinyfiledialogs::tinyfiledialogs)
+target_link_libraries(CanEdit PRIVATE CanEditCore CarbonMeshEditorUi CarbonMeshRender)
 target_precompile_headers(CanEdit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/stdafx.h)
 target_compile_options(CanEdit PRIVATE $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-fms-extensions>)
 

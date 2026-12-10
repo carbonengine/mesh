@@ -3,7 +3,7 @@
 #include "application.h"
 
 #include "blendSpaces.h"
-#include "fileDialogs.h"
+#include "networkDialogs.h"
 #include "nodeInfo.h"
 
 #include "rendering/vulkan/shadercache.h"
@@ -81,7 +81,7 @@ std::string JoinLines( const std::vector<std::string>& lines )
 
 Application::Application()
 {
-	m_loader = std::make_unique<FileAssetLoader>( m_resolver );
+	m_loader = std::make_unique<editorcommon::FileAssetLoader>( m_resolver );
 	m_document = std::make_unique<Document>( *m_loader, m_resolver );
 	m_session = std::make_unique<EditorSession>( *m_document );
 }
@@ -93,6 +93,7 @@ Application::~Application()
 
 bool Application::Initialize()
 {
+	dialogs::SetApplicationName( "CanEdit" );
 	std::string error;
 	if( !LoadSettings( GetDefaultSettingsPath(), m_settings, error ) )
 	{
@@ -1097,8 +1098,8 @@ void Application::DrawPrefixRow( size_t index, std::optional<size_t>& removed, s
 	{
 		removed = index;
 	}
-	const auto nameError = PathResolver::ValidatePrefixName( prefix.name );
-	const auto duplicates = std::count_if( m_editedPrefixes.begin(), m_editedPrefixes.end(), [&prefix]( const PathPrefix& other ) { return other.name == prefix.name; } );
+	const auto nameError = editorcommon::PathResolver::ValidatePrefixName( prefix.name );
+	const auto duplicates = std::count_if( m_editedPrefixes.begin(), m_editedPrefixes.end(), [&prefix]( const editorcommon::PathPrefix& other ) { return other.name == prefix.name; } );
 	if( error.empty() && !nameError.empty() )
 	{
 		error = "'" + prefix.name + "': " + nameError;

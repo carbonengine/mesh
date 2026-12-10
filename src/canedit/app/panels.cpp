@@ -3,7 +3,7 @@
 #include "panels.h"
 
 #include "blendSpaces.h"
-#include "fileDialogs.h"
+#include "networkDialogs.h"
 #include "graphCanvas.h"
 #include "markerTimeline.h"
 #include "nodeInfo.h"

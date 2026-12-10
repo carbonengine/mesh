@@ -26,8 +26,8 @@ constexpr const char* PARAMETER_PAYLOAD = "CANEDIT_PARAMETER";
 /** Objects shared by the parts of the editor UI. */
 struct AppContext
 {
-	PathResolver* resolver = nullptr;
-	FileAssetLoader* loader = nullptr;
+	editorcommon::PathResolver* resolver = nullptr;
+	editorcommon::FileAssetLoader* loader = nullptr;
 	Document* document = nullptr;
 	EditorSession* session = nullptr;
 	EditorSettings* settings = nullptr;

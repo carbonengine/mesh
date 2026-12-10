@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-namespace canedit
+namespace editorcommon
 {
 
 /** A protocol prefix: references of the form "name:/rest" resolve to "directory/rest". */
