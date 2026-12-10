@@ -61,6 +61,8 @@ public:
 	[[nodiscard]] const std::vector<std::string>& GetReferences() const;
 	[[nodiscard]] const std::vector<std::string>& GetErrors() const;
 	[[nodiscard]] size_t GetModelCount() const;
+	/** Returns the first skeleton of the models, or nullptr if they have none. */
+	[[nodiscard]] const cmf::Skeleton* GetFirstSkeleton() const;
 	/** Returns true if the models have meshes to draw; without them the skeleton is the only thing to see. */
 	[[nodiscard]] bool HasMeshes() const;
 

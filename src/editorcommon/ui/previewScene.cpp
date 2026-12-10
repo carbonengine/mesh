@@ -128,6 +128,19 @@ size_t PreviewScene::GetModelCount() const
 	return m_scene.GetModelCount();
 }
 
+const cmf::Skeleton* PreviewScene::GetFirstSkeleton() const
+{
+	for( size_t m = 0; m < m_scene.GetModelCount(); ++m )
+	{
+		const auto& content = m_scene.GetModel( m ).GetContent();
+		if( content && content->m_cmfData != nullptr && !content->m_cmfData->skeletons.empty() )
+		{
+			return content->m_cmfData->skeletons.data();
+		}
+	}
+	return nullptr;
+}
+
 bool PreviewScene::HasMeshes() const
 {
 	return m_hasMeshes;
