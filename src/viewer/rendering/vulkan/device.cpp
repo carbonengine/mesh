@@ -2,6 +2,7 @@
 
 #include "device.h"
 
+#include <cstring>
 #include <stdexcept>
 
 #include "vulkanerrors.h"
@@ -14,11 +15,30 @@ const std::vector<const char*> DEVICE_EXTENSIONS = {
 	VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME,
 	VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,
 	VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME
-#ifdef APPLE
-	,
-	VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME
-#endif
 };
+
+// Must be enabled whenever a device exposes it (e.g. MoltenVK on macOS). Spelled out so we don't need the beta headers.
+const char* const PORTABILITY_SUBSET_EXTENSION_NAME = "VK_KHR_portability_subset";
+
+namespace
+{
+std::vector<VkExtensionProperties> EnumerateDeviceExtensions( VkPhysicalDevice device )
+{
+	uint32_t extensionCount = 0;
+	vkEnumerateDeviceExtensionProperties( device, nullptr, &extensionCount, nullptr );
+
+	std::vector<VkExtensionProperties> availableExtensions( extensionCount );
+	vkEnumerateDeviceExtensionProperties( device, nullptr, &extensionCount, availableExtensions.data() );
+	return availableExtensions;
+}
+
+bool HasExtension( const std::vector<VkExtensionProperties>& extensions, const char* name )
+{
+	return std::any_of( extensions.begin(), extensions.end(), [name]( const VkExtensionProperties& extension ) {
+		return strcmp( extension.extensionName, name ) == 0;
+	} );
+}
+}
 
 const std::vector<const char*> validationLayers = {
 	"VK_LAYER_KHRONOS_validation"
@@ -95,10 +115,31 @@ VkResult Device::createLogicalDevice( const VkAllocationCallbacks* allocator )
 		queueCreateInfos.push_back( queueCreateInfo );
 	}
 
+	// Only request optional features the device actually has, otherwise vkCreateDevice fails with
+	// VK_ERROR_FEATURE_NOT_PRESENT. MoltenVK for example has no wide line support since Metal can't draw them.
+	VkPhysicalDeviceFeatures supportedFeatures{};
+	vkGetPhysicalDeviceFeatures( m_physicalDevice, &supportedFeatures );
+
 	VkPhysicalDeviceFeatures deviceFeatures{};
-	deviceFeatures.samplerAnisotropy = VK_TRUE;
-	deviceFeatures.fillModeNonSolid = VK_TRUE;
-	deviceFeatures.wideLines = VK_TRUE;
+	deviceFeatures.samplerAnisotropy = VK_TRUE; // required, checked in IsDeviceSuitable
+	deviceFeatures.fillModeNonSolid = supportedFeatures.fillModeNonSolid;
+	deviceFeatures.wideLines = supportedFeatures.wideLines;
+	m_wideLinesEnabled = deviceFeatures.wideLines == VK_TRUE;
+
+	if( !deviceFeatures.fillModeNonSolid )
+	{
+		Log::Warning( "GPU does not support fillModeNonSolid, wireframe rendering will not work" );
+	}
+	if( !m_wideLinesEnabled )
+	{
+		Log::Info( "GPU does not support wide lines, all lines will be drawn 1 pixel wide" );
+	}
+
+	std::vector<const char*> enabledExtensions = DEVICE_EXTENSIONS;
+	if( HasExtension( EnumerateDeviceExtensions( m_physicalDevice ), PORTABILITY_SUBSET_EXTENSION_NAME ) )
+	{
+		enabledExtensions.push_back( PORTABILITY_SUBSET_EXTENSION_NAME );
+	}
 
 	VkDeviceCreateInfo createInfo{};
 	createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -108,8 +149,8 @@ VkResult Device::createLogicalDevice( const VkAllocationCallbacks* allocator )
 
 	createInfo.pEnabledFeatures = &deviceFeatures;
 
-	createInfo.enabledExtensionCount = static_cast<uint32_t>( DEVICE_EXTENSIONS.size() );
-	createInfo.ppEnabledExtensionNames = DEVICE_EXTENSIONS.data();
+	createInfo.enabledExtensionCount = static_cast<uint32_t>( enabledExtensions.size() );
+	createInfo.ppEnabledExtensionNames = enabledExtensions.data();
 
 #ifdef DEBUG_MODE
 	createInfo.enabledLayerCount = static_cast<uint32_t>( validationLayers.size() );
@@ -247,20 +288,23 @@ SwapChainSupportDetails Device::QuerySwapChainSupport( VkPhysicalDevice device, 
 
 bool Device::DeviceSupportsExtensions( VkPhysicalDevice device )
 {
-	uint32_t extensionCount;
-	vkEnumerateDeviceExtensionProperties( device, nullptr, &extensionCount, nullptr );
+	const std::vector<VkExtensionProperties> availableExtensions = EnumerateDeviceExtensions( device );
 
-	std::vector<VkExtensionProperties> availableExtensions( extensionCount );
-	vkEnumerateDeviceExtensionProperties( device, nullptr, &extensionCount, availableExtensions.data() );
-
-	std::set<std::string> requiredExtensions( DEVICE_EXTENSIONS.begin(), DEVICE_EXTENSIONS.end() );
-
-	for( const auto& extension : availableExtensions )
+	bool allSupported = true;
+	for( const char* required : DEVICE_EXTENSIONS )
 	{
-		requiredExtensions.erase( extension.extensionName );
+		if( !HasExtension( availableExtensions, required ) )
+		{
+			Log::Warning( "GPU is missing required device extension %s", required );
+			allSupported = false;
+		}
 	}
+	return allSupported;
+}
 
-	return requiredExtensions.empty();
+float Device::GetSupportedLineWidth( float requestedWidth ) const
+{
+	return m_wideLinesEnabled ? requestedWidth : 1.0f;
 }
 
 

@@ -46,6 +46,9 @@ public:
 
 	uint32_t GetMemoryTypeIndex( uint32_t typeBits, VkMemoryPropertyFlags properties );
 
+	// Returns the requested line width if wide lines are enabled on this device, 1.0 otherwise
+	float GetSupportedLineWidth( float requestedWidth ) const;
+
 private:
 	VkDevice m_logicalDevice;
 	VkPhysicalDevice m_physicalDevice;
@@ -56,6 +59,7 @@ private:
 
 	QueueFamilyIndices m_familyIndices;
 	SwapChainSupportDetails m_swapchainSupport;
+	bool m_wideLinesEnabled{ false };
 
 	VkResult pickPhysicalDevice( VkInstance instance, const VkAllocationCallbacks* allocator, VkSurfaceKHR surface );
 	VkResult createLogicalDevice( const VkAllocationCallbacks* allocator );
