@@ -266,9 +266,14 @@ endif()
 
 if(APPLE)
 	install(
-		FILES "${MOLTENVK_DYLIB}" "${MOLTENVK_ICD_JSON}"
-		DESTINATION ${VIEWER_RUNTIME_DESTINATION}
-	)
+        DIRECTORY "${MOLTENVK_INSTALL_DIR}/lib/"
+        DESTINATION ${VIEWER_RUNTIME_DESTINATION}
+        FILES_MATCHING PATTERN "libMoltenVK*.dylib"
+    )
+    install(
+        FILES "${MOLTENVK_ICD_JSON}"
+        DESTINATION ${VIEWER_RUNTIME_DESTINATION}
+    )
 endif()
 
 set_directory_properties(
