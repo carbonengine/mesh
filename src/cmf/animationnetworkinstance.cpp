@@ -1989,7 +1989,7 @@ void AnimationNetworkInstance::DispatchEvents()
 	m_dispatching = true;
 	for( const auto& event : m_events )
 	{
-		const auto& file = *compiled.markerSets[event.set].file;
+		const auto& file = *compiled.markerSets[event.set].markers;
 		AnimationMarkerEvent markerEvent;
 		AnimationMarkerRangeEvent rangeEvent;
 		if( event.kind == detail::EventKind::Marker )

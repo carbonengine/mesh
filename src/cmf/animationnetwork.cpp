@@ -544,9 +544,7 @@ const Animation* AnimationNetwork::GetAnimation( uint32_t networkIndex, uint32_t
 	{
 		return nullptr;
 	}
-	// A CAM file names the animation itself
-	const auto* markers = m_networks[networkIndex].assetMarkers[assetIndex];
-	return detail::FindAnimation( *data, markers ? ToStdStringView( markers->animationName ) : animationName );
+	return detail::FindAnimation( *data, animationName );
 }
 
 uint32_t AnimationNetwork::GetReferencedNetwork( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const
@@ -763,7 +761,7 @@ void AnimationNetwork::ValidateAnimationReference( uint32_t networkIndex, uint32
 		const auto* markers = network.assetMarkers[assetIndex];
 		if( markers )
 		{
-			warnings.push_back( prefix + "animation '" + ToStdString( markers->animationName ) + "' of '" + path + "' not found in '" + ToStdString( markers->cmfPath ) + "'" );
+			warnings.push_back( prefix + "animation '" + std::string( animationName ) + "' of '" + path + "' not found in '" + ToStdString( markers->cmfPath ) + "'" );
 		}
 		else
 		{

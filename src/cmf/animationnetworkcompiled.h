@@ -214,11 +214,12 @@ struct RangeInfo
 	const cam::MarkerRange* range = nullptr;
 };
 
-/** The markers and ranges of a CAM file. Samples playing the same CAM file share its marker set, so the index of a
-* marker or range in CompiledNetwork::markers or ranges identifies it in the whole network. */
+/** The markers and ranges of an animation of a CAM file. Samples playing the same animation of the same CAM file share
+* its marker set, so the index of a marker or range in CompiledNetwork::markers or ranges identifies it in the whole
+* network. */
 struct MarkerSetInfo
 {
-	const cam::MarkerFile* file = nullptr;
+	const cam::AnimationMarkers* markers = nullptr;
 	/** Range in CompiledNetwork::markers, sorted by time; markers at the same time are in track order and then in file
 	* order. */
 	uint32_t firstMarker = 0;

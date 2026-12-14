@@ -2116,9 +2116,7 @@ const Animation* AnimationNetworkBuilder::GetAnimation( std::string_view assetPa
 	{
 		return nullptr;
 	}
-	// A CAM file names the animation itself
-	const auto* markers = GetAssetMarkers( assetPath );
-	return detail::FindAnimation( *data, markers ? ToStdStringView( markers->animationName ) : animationName );
+	return detail::FindAnimation( *data, animationName );
 }
 
 const can::NetworkData* AnimationNetworkBuilder::GetReferencedNetwork( std::string_view networkPath ) const
@@ -2631,7 +2629,7 @@ void AnimationNetworkBuilder::ValidateAnimationAsset( const std::string& assetPa
 	{
 		if( entry.markers )
 		{
-			warnings.push_back( prefix + "animation '" + ToStdString( entry.markers->animationName ) + "' of '" + assetPath + "' not found in '" + ToStdString( entry.markers->cmfPath ) + "'" );
+			warnings.push_back( prefix + "animation '" + animationName + "' of '" + assetPath + "' not found in '" + ToStdString( entry.markers->cmfPath ) + "'" );
 		}
 		else
 		{
@@ -2891,13 +2889,6 @@ private:
 		Modify( m_data.skeleton, m_allocator ).push_back( *skeleton );
 	}
 
-	// Returns the animation name stored for an animation reference; a CAM file names the animation itself, so the
-	// name isn't stored for it
-	static std::string_view GetStoredAnimationName( std::string_view assetPath, std::string_view animationName )
-	{
-		return detail::IsCamPath( assetPath ) ? std::string_view() : animationName;
-	}
-
 	// Returns the index in m_animations of an animation of an embedded asset, adding it on first use
 	uint32_t GetEmbeddedAnimationIndex( const std::string& path, const EmbeddedAsset& asset, const std::string& name )
 	{
@@ -3059,7 +3050,7 @@ private:
 	uint32_t WriteSettings( const AnimationSampleSettings& settings, can::Graph& graph )
 	{
 		can::AnimationSampleNode data;
-		data.animationName = m_allocator.AllocateString( GetStoredAnimationName( settings.assetPath, settings.animationName ) );
+		data.animationName = m_allocator.AllocateString( settings.animationName );
 		data.syncGroup = m_allocator.AllocateString( settings.syncGroup );
 		data.syncRole = settings.syncRole;
 		const auto embedded = m_builder->m_embeddedAssets.find( settings.assetPath );
@@ -3090,7 +3081,7 @@ private:
 			target.basePose = entry.basePose;
 			target.baseTime = entry.baseTime;
 		}
-		target.animationName = m_allocator.AllocateString( GetStoredAnimationName( entry.assetPath, entry.animationName ) );
+		target.animationName = m_allocator.AllocateString( entry.animationName );
 		const auto embedded = m_builder->m_embeddedAssets.find( entry.assetPath );
 		if( embedded == m_builder->m_embeddedAssets.end() )
 		{

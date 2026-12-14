@@ -370,9 +370,10 @@ Animation Markers
 
 An animation can be played with **markers**: named points in time, for example footsteps, and **marker ranges**:
 named intervals, for example the window in which an attack can be chained into a combo. They are stored in a CAM file
-(see :doc:`animationMarkersFormat`), which names a CMF file and one of its animations. An AnimationSample node or an
-animation of a blend space node whose asset is a CAM file (a path ending in ``.cam``, in any case) plays the animation
-the CAM file names; the animation name of the node is not used.
+(see :doc:`animationMarkersFormat`), which names a CMF file and holds the markers of some of its animations. An
+AnimationSample node or an animation of a blend space node whose asset is a CAM file (a path ending in ``.cam``, in any
+case) plays its animation from that CMF file, selected by the animation name of the node like for a CMF file, with the
+markers the CAM file has for that animation. An animation without markers in the CAM file plays without markers.
 
 Markers and ranges only matter while the animation contributes to the pose, that is while its weight is above 0 (see
 `Sync Groups`_ for how weights are shared). Instances report them to listeners (see `Marker Events`_):
@@ -394,9 +395,9 @@ The playback of sync group followers and synchronized blend spaces crosses the m
 and so does an animation driven by its ``time`` input; a jump by more than half of a looping animation is taken as a
 wrap. Animations in the base input of an AdditiveBlend node report nothing, because that input has weight 0.
 
-Several animations can play the same CAM file, for example in a blend of two copies or in a crossfade. A marker that
-several of them cross in the same update is reported once, with the sum of their weights. A range begins when the first
-of them enters it and ends when the last of them leaves it, so the begin and end events of a range always alternate.
+Several nodes can play the same animation of a CAM file, for example in a blend of two copies or in a crossfade. A
+marker that several of them cross in the same update is reported once, with the sum of their weights. A range begins
+when the first of them enters it and ends when the last of them leaves it, so the begin and end events of a range always alternate.
 
 Times past the end of the animation are clamped to its end.
 
@@ -404,7 +405,8 @@ Assets
 ^^^^^^
 
 The network references a CMF file with the skeleton it animates (optional, see `Blend Shapes`_), and AnimationSample nodes and blend space nodes
-reference CMF files with animations, or CAM files that name an animation of a CMF file (see `Animation Markers`_). The
+reference CMF files with animations, or CAM files that name a CMF file and hold markers of its animations (see
+`Animation Markers`_). The
 skeleton can't come from a CAM file. NetworkReference nodes reference CAN files. Files are referenced by asset path. Paths are resolved by an
 asset loader that the application provides (see `The Asset Loader`_), unless a file with the same path is embedded in
 the network (see `Embedding Assets`_).
@@ -506,7 +508,7 @@ The nodes behave as follows:
 * **AnimationSample** samples an animation. Each AnimationSample node has a playhead that advances by the elapsed
   time multiplied by the ``speed`` input. With ``loop`` set to a non-zero value the animation repeats, otherwise it
   stops at its end. When the ``time`` input is connected, the node samples the animation at that time instead of
-  using its playhead. A CAM file plays the animation it names, with its markers (see `Animation Markers`_).
+  using its playhead. With a CAM file, the animation plays with its markers (see `Animation Markers`_).
 * **Blend** interpolates between ``poseA`` (alpha 0) and ``poseB`` (alpha 1), see ``cmf::BlendPoses``. Alpha is
   clamped to [0, 1]. With bone weights, the alpha of each bone and blend shape is multiplied by its weight.
 * **AdditiveBlend** adds the difference between ``additive`` and ``base`` to ``pose``, scaled by alpha, see
@@ -882,8 +884,8 @@ CAM files can't be embedded: ``EmbedAsset`` rejects them, and animations played 
 file and the CMF file it names through the asset loader. Embedding the CMF file a CAM file names doesn't change that.
 
 ``GetAssetMarkers`` returns the contents of a loaded CAM file the network references, and ``GetAnimation`` the
-animation an AnimationSample node or blend space animation plays, also when it plays a CAM file. Editors use them to
-show the markers of a node.
+animation an AnimationSample node or blend space animation plays, also when it plays a CAM file. Editors use them,
+with ``cmf::cam::FindAnimationMarkers``, to show the markers of a node.
 
 Metadata
 ^^^^^^^^

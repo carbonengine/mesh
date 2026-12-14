@@ -506,7 +506,8 @@ public:
 	CARBON_MESH_EXPORT ValidationResult SetInputConstant( AnimationSocketRef input, float value );
 
 	/** @brief Sets the animation sampled by an AnimationSample node.
-	* @param assetPath Path of the CMF file, resolved by the network's asset loader or the embedded assets.
+	* @param assetPath Path of the CMF or CAM file, resolved by the network's asset loader or the embedded assets. For a
+	* CAM file, the animation is played from the CMF file it references, with the markers the CAM file has for it.
 	* @param animationName Name of the animation in the file; empty selects the first animation.
 	*/
 	CARBON_MESH_EXPORT ValidationResult SetAnimation( AnimationNodeId node, std::string_view assetPath, std::string_view animationName );
@@ -834,12 +835,12 @@ public:
 	[[nodiscard]] CARBON_MESH_EXPORT const cmf::Data* GetAssetData( std::string_view assetPath ) const;
 
 	/** @brief Returns the contents of a referenced CAM asset, or nullptr if it isn't referenced, loaded, failed or isn't
-	* a CAM file. */
+	* a CAM file. cam::FindAnimationMarkers returns the markers of one of its animations. */
 	[[nodiscard]] CARBON_MESH_EXPORT const cam::MarkerFile* GetAssetMarkers( std::string_view assetPath ) const;
 
 	/** @brief Returns the animation an AnimationSample node or a blend space entry with the given asset and animation
 	* name plays, or nullptr if the asset isn't referenced, loaded or failed, or the animation isn't found. For a CAM
-	* asset, the animation is the one the CAM file names, and animationName is ignored. */
+	* asset, the animation is looked up in the CMF file the CAM file references. */
 	[[nodiscard]] CARBON_MESH_EXPORT const Animation* GetAnimation( std::string_view assetPath, std::string_view animationName ) const;
 
 	/** @brief Returns the root network of a CAN file referenced by a NetworkReference node (directly or through other

@@ -137,8 +137,8 @@ A ``Graph`` contains:
       - Parameter index
     * - AnimationSample
       - ``animationSampleNodes``
-      - External asset index or embedded animation index, animation name (empty for CAM assets, which name the
-        animation themselves), sync group name (empty if none) and ``SyncRole``
+      - External asset index or embedded animation index, animation name (for a CAM asset, the name of the
+        animation in the CMF file the CAM file names), sync group name (empty if none) and ``SyncRole``
     * - Switch
       - ``switchNodes``
       - Number of pose inputs

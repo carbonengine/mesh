@@ -46,14 +46,16 @@ std::vector<uint8_t> MakeCamFile( const char* animationName )
 	cmf::MemoryAllocator allocator;
 	cmf::cam::MarkerFile markers;
 	markers.cmfPath = allocator.AllocateString( ASSET_PATH );
-	markers.animationName = allocator.AllocateString( animationName );
+	cmf::cam::AnimationMarkers animation;
+	animation.animationName = allocator.AllocateString( animationName );
 	cmf::cam::Track track;
 	track.name = allocator.AllocateString( "Events" );
 	cmf::cam::Marker marker;
 	marker.name = allocator.AllocateString( "Peak" );
 	marker.time = 1.f;
 	cmf::Modify( track.markers, allocator ).push_back( marker );
-	cmf::Modify( markers.tracks, allocator ).push_back( track );
+	cmf::Modify( animation.tracks, allocator ).push_back( track );
+	cmf::Modify( markers.animations, allocator ).push_back( animation );
 	std::vector<uint8_t> file;
 	ExpectOk( cmf::SaveAnimationMarkers( markers, file ) );
 	return file;
@@ -84,24 +86,23 @@ struct MarkerLoadingFixture : public ::testing::Test
 	}
 };
 
-TEST_F( MarkerLoadingFixture, SampleNodePlaysTheAnimationTheCamFileNames )
+TEST_F( MarkerLoadingFixture, SampleNodePlaysTheAnimationItNames )
 {
 	cmf::AnimationNetwork network( loader );
-	// The animation name of the node is ignored
-	ExpectOk( network.Load( BuildSampleNetwork( CAM_PATH, MOVE_ANIMATION ) ) );
+	ExpectOk( network.Load( BuildSampleNetwork( CAM_PATH, LIFT_ANIMATION ) ) );
 	ASSERT_TRUE( network.IsReady() ) << Join( network.GetErrors() );
 	EXPECT_TRUE( network.GetWarnings().empty() ) << Join( network.GetWarnings() );
 
 	const auto& data = *network.GetData();
 	const auto& sample = data.graphs[0].animationSampleNodes[0];
-	EXPECT_TRUE( sample.animationName.empty() );
+	EXPECT_EQ( cmf::ToStdStringView( sample.animationName ), LIFT_ANIMATION );
 	const auto* animation = network.GetAnimation( sample );
 	ASSERT_NE( animation, nullptr );
 	EXPECT_EQ( cmf::ToStdStringView( animation->name ), LIFT_ANIMATION );
 
 	const auto* markers = network.GetAssetMarkers( sample.assetIndex );
 	ASSERT_NE( markers, nullptr );
-	EXPECT_EQ( cmf::ToStdStringView( markers->animationName ), LIFT_ANIMATION );
+	EXPECT_NE( cmf::cam::FindAnimationMarkers( *markers, LIFT_ANIMATION ), nullptr );
 	EXPECT_EQ( network.GetAssetData( sample.assetIndex ), &asset.data );
 	EXPECT_EQ( network.GetAssetMarkers( data.skeletonAsset ), nullptr );
 
@@ -112,11 +113,31 @@ TEST_F( MarkerLoadingFixture, SampleNodePlaysTheAnimationTheCamFileNames )
 	EXPECT_NEAR( leaf.y, LiftPosition( HALF ).y, EPSILON );
 }
 
+TEST_F( MarkerLoadingFixture, AnimationsWithoutMarkersPlayFromTheCmfFile )
+{
+	cmf::AnimationNetwork network( loader );
+	ExpectOk( network.Load( BuildSampleNetwork( CAM_PATH, MOVE_ANIMATION ) ) );
+	ASSERT_TRUE( network.IsReady() ) << Join( network.GetErrors() );
+	EXPECT_TRUE( network.GetWarnings().empty() ) << Join( network.GetWarnings() );
+
+	const auto& sample = network.GetData()->graphs[0].animationSampleNodes[0];
+	const auto* animation = network.GetAnimation( sample );
+	ASSERT_NE( animation, nullptr );
+	EXPECT_EQ( cmf::ToStdStringView( animation->name ), MOVE_ANIMATION );
+	const auto* markers = network.GetAssetMarkers( sample.assetIndex );
+	ASSERT_NE( markers, nullptr );
+	EXPECT_EQ( cmf::cam::FindAnimationMarkers( *markers, MOVE_ANIMATION ), nullptr );
+
+	cmf::AnimationNetworkInstance instance( network );
+	instance.Update( HALF );
+	EXPECT_TRUE( instance.Evaluate() );
+}
+
 TEST_F( MarkerLoadingFixture, CamExtensionIsCaseInsensitive )
 {
 	loader.AddCam( UPPER_CASE_CAM_PATH, MakeCamFile( LIFT_ANIMATION ) );
 	cmf::AnimationNetwork network( loader );
-	ExpectOk( network.Load( BuildSampleNetwork( UPPER_CASE_CAM_PATH, "" ) ) );
+	ExpectOk( network.Load( BuildSampleNetwork( UPPER_CASE_CAM_PATH, LIFT_ANIMATION ) ) );
 	ASSERT_TRUE( network.IsReady() ) << Join( network.GetErrors() );
 	EXPECT_NE( network.GetAssetMarkers( network.GetData()->graphs[0].animationSampleNodes[0].assetIndex ), nullptr );
 	// The builder that saved the network requested it too
@@ -131,14 +152,17 @@ TEST_F( MarkerLoadingFixture, BuilderResolvesTheAnimationOfCamFiles )
 	const auto output = SetUpNetwork( builder );
 	auto& root = builder.GetRootGraph();
 	const auto sample = root.AddNode( cmf::AnimationNodeType::AnimationSample );
-	ExpectOk( root.SetAnimation( sample, CAM_PATH, MOVE_ANIMATION ) );
+	ExpectOk( root.SetAnimation( sample, CAM_PATH, LIFT_ANIMATION ) );
 	ExpectOk( root.Connect( { sample, 0 }, { output, 0 } ) );
 	EXPECT_TRUE( builder.IsReady() ) << Join( builder.GetErrors() );
 	EXPECT_TRUE( builder.GetWarnings().empty() ) << Join( builder.GetWarnings() );
 
-	const auto* animation = builder.GetAnimation( CAM_PATH, MOVE_ANIMATION );
+	const auto* animation = builder.GetAnimation( CAM_PATH, LIFT_ANIMATION );
 	ASSERT_NE( animation, nullptr );
 	EXPECT_EQ( cmf::ToStdStringView( animation->name ), LIFT_ANIMATION );
+	const auto* other = builder.GetAnimation( CAM_PATH, MOVE_ANIMATION );
+	ASSERT_NE( other, nullptr );
+	EXPECT_EQ( cmf::ToStdStringView( other->name ), MOVE_ANIMATION );
 	EXPECT_EQ( builder.GetAssetData( CAM_PATH ), &asset.data );
 	ASSERT_NE( builder.GetAssetMarkers( CAM_PATH ), nullptr );
 	EXPECT_EQ( builder.GetAssetMarkers( ASSET_PATH ), nullptr );
@@ -149,15 +173,13 @@ TEST_F( MarkerLoadingFixture, BuilderResolvesTheAnimationOfCamFiles )
 
 TEST_F( MarkerLoadingFixture, MissingAnimationIsAWarning )
 {
-	constexpr const char* missingPath = "markers/missing.cam";
-	loader.AddCam( missingPath, MakeCamFile( "Missing" ) );
-	const std::string expected = "animation 'Missing' of 'markers/missing.cam' not found in 'assets/character.cmf'";
+	const std::string expected = "animation 'Missing' of 'markers/lift.cam' not found in 'assets/character.cmf'";
 
 	cmf::AnimationNetworkBuilder builder( loader );
 	const auto output = SetUpNetwork( builder );
 	auto& root = builder.GetRootGraph();
 	const auto sample = root.AddNode( cmf::AnimationNodeType::AnimationSample );
-	ExpectOk( root.SetAnimation( sample, missingPath, "" ) );
+	ExpectOk( root.SetAnimation( sample, CAM_PATH, "Missing" ) );
 	ExpectOk( root.Connect( { sample, 0 }, { output, 0 } ) );
 	EXPECT_TRUE( builder.IsReady() );
 	EXPECT_TRUE( Contains( builder.GetWarnings(), expected ) ) << Join( builder.GetWarnings() );
@@ -175,7 +197,6 @@ TEST_F( MarkerLoadingFixture, FailedLoadsAreWarnings )
 	cmf::MemoryAllocator allocator;
 	cmf::cam::MarkerFile markers;
 	markers.cmfPath = allocator.AllocateString( "assets/unknown.cmf" );
-	markers.animationName = allocator.AllocateString( LIFT_ANIMATION );
 	std::vector<uint8_t> file;
 	ExpectOk( cmf::SaveAnimationMarkers( markers, file ) );
 	loader.AddCam( brokenCam, file );
@@ -245,7 +266,7 @@ TEST_F( MarkerLoadingFixture, BlendSpaceEntriesPlayCamFiles )
 	auto& root = builder.GetRootGraph();
 	const auto blend = root.AddNode( cmf::AnimationNodeType::Blend1D );
 	cmf::AnimationBlend1DSettings settings;
-	settings.entries = { { CAM_PATH, MOVE_ANIMATION, 0.f }, { ASSET_PATH, MOVE_ANIMATION, 1.f } };
+	settings.entries = { { CAM_PATH, LIFT_ANIMATION, 0.f }, { ASSET_PATH, MOVE_ANIMATION, 1.f } };
 	ExpectOk( root.SetBlend1D( blend, settings ) );
 	ExpectOk( root.Connect( { blend, 0 }, { output, 0 } ) );
 	EXPECT_TRUE( builder.GetWarnings().empty() ) << Join( builder.GetWarnings() );
@@ -253,7 +274,7 @@ TEST_F( MarkerLoadingFixture, BlendSpaceEntriesPlayCamFiles )
 	cmf::AnimationNetwork network( loader );
 	ExpectOk( network.Load( SaveNetwork( builder ) ) );
 	ASSERT_TRUE( network.IsReady() ) << Join( network.GetErrors() );
-	EXPECT_TRUE( network.GetData()->graphs[0].blend1DNodes[0].entries[0].animationName.empty() );
+	EXPECT_EQ( cmf::ToStdStringView( network.GetData()->graphs[0].blend1DNodes[0].entries[0].animationName ), LIFT_ANIMATION );
 
 	// x is 0, so only the CAM entry contributes
 	cmf::AnimationNetworkInstance instance( network );

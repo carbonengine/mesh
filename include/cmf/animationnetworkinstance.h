@@ -50,7 +50,7 @@ struct AnimationMarkerEvent
 	float weight = 0.f;
 	/** Name of the track of the marker. */
 	std::string_view track;
-	/** Name of the animation, as the CAM file names it. */
+	/** Name of the animation in the CMF file. */
 	std::string_view animation;
 };
 
@@ -68,7 +68,7 @@ struct AnimationMarkerRangeEvent
 	float endTime = 0.f;
 	/** Name of the track of the range. */
 	std::string_view track;
-	/** Name of the animation, as the CAM file names it. */
+	/** Name of the animation in the CMF file. */
 	std::string_view animation;
 };
 

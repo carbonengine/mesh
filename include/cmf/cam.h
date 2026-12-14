@@ -12,7 +12,7 @@
 /** @file
 * Data structures of the CAM (Carbon Animation Markers) binary file format.
 *
-* A CAM file holds markers and marker ranges of a single animation stored in a CMF file. It consists of a Header, a
+* A CAM file holds markers and marker ranges of animations stored in a CMF file. It consists of a Header, a
 * Markers section holding a MarkerFile structure and an optional Metadata section holding a cmf::Metadata structure.
 * Like CMF and CAN, all structures are stored as-is, with Span members encoded as self-relative offsets (see
 * PointersToOffsets), so the data can be used directly from the loaded file buffer.
@@ -100,22 +100,38 @@ struct Track
 	}
 };
 
-/** @brief Root structure of the Markers section: the animation the markers belong to and the marker tracks. */
-struct MarkerFile
+/** @brief The markers of one animation of the CMF file. */
+struct AnimationMarkers
 {
-	/** Path of the CMF file containing the animation, resolved by the asset loader. Never empty. */
-	String cmfPath;
-	/** Name of the animation in the CMF file. Never empty. */
+	/** Name of the animation in the CMF file. Never empty, and unique in the file. */
 	String animationName;
 	Span<Track> tracks;
+
+	static constexpr std::string_view TypeName = "AnimationMarkers";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, animationName, "animationName" );
+		visitor( *this, tracks, "tracks" );
+	}
+};
+
+/** @brief Root structure of the Markers section: the CMF file the animations belong to and the markers of each
+* animation. */
+struct MarkerFile
+{
+	/** Path of the CMF file containing the animations, resolved by the asset loader. Never empty. */
+	String cmfPath;
+	/** Markers of the animations, sorted by animation name. Animations of the CMF file without markers have no
+	* entry. */
+	Span<AnimationMarkers> animations;
 
 	static constexpr std::string_view TypeName = "MarkerFile";
 	template <typename T>
 	constexpr void EnumerateMembers( T&& visitor )
 	{
 		visitor( *this, cmfPath, "cmfPath" );
-		visitor( *this, animationName, "animationName" );
-		visitor( *this, tracks, "tracks" );
+		visitor( *this, animations, "animations" );
 	}
 };
 

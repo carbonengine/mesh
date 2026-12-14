@@ -316,7 +316,8 @@ public:
 	[[nodiscard]] CARBON_MESH_EXPORT const cmf::Data* GetAssetData( uint32_t assetIndex ) const;
 
 	/** @brief Returns the contents of an external CAM asset in can::NetworkData::assets of the root network, or nullptr
-	* if it isn't loaded or isn't a CAM file. GetAssetData returns the CMF file the CAM file references. */
+	* if it isn't loaded or isn't a CAM file. GetAssetData returns the CMF file the CAM file references, and
+	* cam::FindAnimationMarkers the markers of one of its animations. */
 	[[nodiscard]] CARBON_MESH_EXPORT const cam::MarkerFile* GetAssetMarkers( uint32_t assetIndex ) const;
 
 	/** @brief Returns the skeleton:the embedded one, or the external one if it is loaded and found. Returns nullptr
@@ -340,7 +341,7 @@ public:
 
 	/** @brief Returns the animation sampled by an AnimationSample node of the root network: the embedded one, or the
 	* external one if its asset is loaded and the animation is found. Returns nullptr otherwise. For a CAM asset, the
-	* animation is the one the CAM file names, and the animation name of the node is ignored. */
+	* animation is looked up in the CMF file the CAM file references. */
 	[[nodiscard]] CARBON_MESH_EXPORT const Animation* GetAnimation( const can::AnimationSampleNode& node ) const;
 
 	/** @brief Returns true if some assets are still loading. */

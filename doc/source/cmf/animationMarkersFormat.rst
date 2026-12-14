@@ -1,7 +1,7 @@
 CAM File Format
 ===============
 
-CAM (Carbon Animation Markers) files store markers and marker ranges of one animation of a CMF file. Animation
+CAM (Carbon Animation Markers) files store markers and marker ranges of the animations of a CMF file. Animation
 networks play an animation with its markers when an AnimationSample node or an animation of a blend space node
 references a CAM file instead of a CMF file, and report the markers to the game (see :ref:`animation-markers`). The
 structures are declared in
@@ -75,11 +75,25 @@ Marker Data
       - Description
     * - ``cmfPath``
       - ``String``
-      - Asset path of the CMF file containing the animation, resolved by the asset loader like the paths of networks.
-        Never empty.
+      - Asset path of the CMF file containing the animations, resolved by the asset loader like the paths of
+        networks. Never empty.
+    * - ``animations``
+      - ``Span<AnimationMarkers>``
+      - The markers of each animation, sorted by animation name. Animations of the CMF file without markers have no
+        entry, so the span can be empty.
+
+``AnimationMarkers`` holds the markers of one animation:
+
+.. list-table::
+    :header-rows: 1
+    :widths: 20 20 60
+
+    * - Field
+      - Type
+      - Description
     * - ``animationName``
       - ``String``
-      - Name of the animation in the CMF file. Never empty: a CAM file always names its animation.
+      - Name of the animation in the CMF file. Never empty, and unique in the file.
     * - ``tracks``
       - ``Span<Track>``
       - The tracks, in authored order
@@ -107,8 +121,9 @@ stores its preview meshes there (see :doc:`../animmarkup/animmarkup`).
 Writing CAM Files
 -----------------
 
-``cmf::SaveAnimationMarkers`` writes a ``MarkerFile`` built with ``cmf::MemoryAllocator``, like CMF data. The markers
-and ranges don't have to be sorted: the file stores them sorted, and the structures passed in are not changed.
+``cmf::SaveAnimationMarkers`` writes a ``MarkerFile`` built with ``cmf::MemoryAllocator``, like CMF data. The
+animations, markers and ranges don't have to be sorted: the file stores them sorted, and the structures passed in are
+not changed.
 
 .. code-block:: cpp
 
@@ -118,8 +133,9 @@ and ranges don't have to be sorted: the file stores them sorted, and the structu
     cmf::MemoryAllocator allocator;
     cmf::cam::MarkerFile markers;
     markers.cmfPath = allocator.AllocateString( "res:/characters/soldier.cmf" );
-    markers.animationName = allocator.AllocateString( "Walk" );
 
+    cmf::cam::AnimationMarkers walk;
+    walk.animationName = allocator.AllocateString( "Walk" );
     cmf::cam::Track feet;
     feet.name = allocator.AllocateString( "Feet" );
     cmf::cam::Marker step;
@@ -127,13 +143,14 @@ and ranges don't have to be sorted: the file stores them sorted, and the structu
     step.time = 0.4f;
     step.stringArgument = allocator.AllocateString( "left" );
     cmf::Modify( feet.markers, allocator ).push_back( step );
-    cmf::Modify( markers.tracks, allocator ).push_back( feet );
+    cmf::Modify( walk.tracks, allocator ).push_back( feet );
+    cmf::Modify( markers.animations, allocator ).push_back( walk );
 
     std::vector<uint8_t> file;
     const auto result = cmf::SaveAnimationMarkers( markers, file );
 
-Saving fails if the CMF path or the animation name is empty, a time is negative or not finite, a range ends before it
-begins or a metadata key is empty or repeated. The spans of the structures must hold pointers, so the contents of a
+Saving fails if the CMF path or an animation name is empty, two animations have the same name, a time is negative or
+not finite, a range ends before it begins or a metadata key is empty or repeated. The spans of the structures must hold pointers, so the contents of a
 loaded file can't be saved again directly.
 
 Validation
@@ -145,15 +162,17 @@ Validation
 * That the first section is the Markers section, that the only other section, if any, is the Metadata section, and
   that the sections lie within the file in table order without overlapping.
 * That all spans are aligned and lie within their section, and that the metadata keys are non-empty and unique.
-* That the CMF path and the animation name are not empty.
+* That the CMF path is not empty, and that the animation names are not empty, unique and sorted.
 * That all times are finite and not negative, that no range ends before it begins and that the markers and ranges of
   each track are sorted.
 
-The CMF file and the animation are not checked: a CAM file whose animation is missing loads, and the node playing it
-plays the rest pose with a warning, like a node whose animation is missing from a CMF file.
+The CMF file and the animations are not checked: a CAM file with markers for an animation that is missing from the
+CMF file loads, and a node playing that animation plays the rest pose with a warning, like a node whose animation is
+missing from a CMF file.
 
 Asset loaders validate CAM files with ``cmf::cam::ValidateFile`` and pass the result of ``cmf::cam::GetMarkerFile``,
 which reads the file in place, to networks (see :ref:`animation-asset-loader`).
+``cmf::cam::FindAnimationMarkers`` returns the markers of an animation, or null when the file has none for it, and
 ``cmf::cam::GetMetadata`` returns the metadata of a file.
 
 Versioning

@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <set>
+#include <string_view>
 
 namespace cmf
 {
@@ -128,6 +130,29 @@ std::string ValidateTrack( const cam::Track& track, size_t trackIndex, bool requ
 	return {};
 }
 
+// Checks the names of the animations: not empty, unique and, if requireSorted is set, sorted
+std::string ValidateAnimationNames( const cam::MarkerFile& file, bool requireSorted )
+{
+	std::set<std::string_view> names;
+	for( size_t i = 0; i < file.animations.size(); ++i )
+	{
+		const auto name = ToStdStringView( file.animations[i].animationName );
+		if( name.empty() )
+		{
+			return "Animation " + std::to_string( i ) + ": the animation name is empty";
+		}
+		if( !names.insert( name ).second )
+		{
+			return "Animation '" + std::string( name ) + "' is in the file more than once";
+		}
+		if( requireSorted && i > 0 && name < ToStdStringView( file.animations[i - 1].animationName ) )
+		{
+			return "Animation '" + std::string( name ) + "': animations must be sorted by name";
+		}
+	}
+	return {};
+}
+
 // Checks the contents of a MarkerFile whose spans are valid
 std::string ValidateContents( const cam::MarkerFile& file, bool requireSorted )
 {
@@ -135,14 +160,21 @@ std::string ValidateContents( const cam::MarkerFile& file, bool requireSorted )
 	{
 		return "The CMF path is empty";
 	}
-	if( file.animationName.empty() )
+	auto error = ValidateAnimationNames( file, requireSorted );
+	if( !error.empty() )
 	{
-		return "The animation name is empty";
+		return error;
 	}
-	std::string error;
-	for( size_t i = 0; i < file.tracks.size() && error.empty(); ++i )
+	for( const auto& animation : file.animations )
 	{
-		error = ValidateTrack( file.tracks[i], i, requireSorted );
+		for( size_t i = 0; i < animation.tracks.size() && error.empty(); ++i )
+		{
+			error = ValidateTrack( animation.tracks[i], i, requireSorted );
+		}
+		if( !error.empty() )
+		{
+			return "Animation '" + ToStdString( animation.animationName ) + "': " + error;
+		}
 	}
 	return error;
 }
@@ -168,13 +200,18 @@ uint32_t Align( size_t offset )
 	return static_cast<uint32_t>( ( offset + SECTION_ALIGNMENT - 1 ) / SECTION_ALIGNMENT * SECTION_ALIGNMENT );
 }
 
-// Sorts the markers and ranges of every track of a flattened MarkerFile whose spans are still pointers
-void SortTracks( cam::MarkerFile& file )
+// Sorts the animations by name and the markers and ranges of every track of a flattened MarkerFile whose spans are
+// still pointers
+void SortContents( cam::MarkerFile& file )
 {
-	for( auto& track : file.tracks )
+	std::sort( file.animations.begin(), file.animations.end(), []( const cam::AnimationMarkers& a, const cam::AnimationMarkers& b ) { return ToStdStringView( a.animationName ) < ToStdStringView( b.animationName ); } );
+	for( auto& animation : file.animations )
 	{
-		std::stable_sort( track.markers.begin(), track.markers.end(), []( const cam::Marker& a, const cam::Marker& b ) { return a.time < b.time; } );
-		std::stable_sort( track.ranges.begin(), track.ranges.end(), []( const cam::MarkerRange& a, const cam::MarkerRange& b ) { return a.beginTime < b.beginTime; } );
+		for( auto& track : animation.tracks )
+		{
+			std::stable_sort( track.markers.begin(), track.markers.end(), []( const cam::Marker& a, const cam::Marker& b ) { return a.time < b.time; } );
+			std::stable_sort( track.ranges.begin(), track.ranges.end(), []( const cam::MarkerRange& a, const cam::MarkerRange& b ) { return a.beginTime < b.beginTime; } );
+		}
 	}
 }
 
@@ -190,7 +227,7 @@ ValidationResult SaveAnimationMarkers( const cam::MarkerFile& markers, std::vect
 
 	auto content = Flatten( markers );
 	auto& flattenedMarkers = *reinterpret_cast<cam::MarkerFile*>( content.data.get() ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): Flatten returns the flattened root structure
-	SortTracks( flattenedMarkers );
+	SortContents( flattenedMarkers );
 	PointersToOffsets( flattenedMarkers );
 
 	FlattenedBuffer flattenedMetadata;
@@ -281,6 +318,12 @@ const cmf::Metadata* GetMetadata( const void* file )
 	return reinterpret_cast<const cmf::Metadata*>( bytes + sections[1].offset ); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): the section holds a Metadata structure
 }
 
+const AnimationMarkers* FindAnimationMarkers( const MarkerFile& markers, std::string_view animationName )
+{
+	const auto& animations = markers.animations;
+	const auto* it = std::lower_bound( animations.begin(), animations.end(), animationName, []( const AnimationMarkers& a, std::string_view name ) { return ToStdStringView( a.animationName ) < name; } );
+	return it != animations.end() && ToStdStringView( it->animationName ) == animationName ? it : nullptr;
+}
 }
 
 }

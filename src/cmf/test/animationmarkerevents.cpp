@@ -41,13 +41,15 @@ struct TestRange
 	float endTime;
 };
 
-/** Returns a CAM file for the Move animation (2 seconds long) with markers and ranges in one track. */
+/** Returns a CAM file for the Move animation (2 seconds long) with markers and ranges in one track. The file also has
+* markers for the Lift animation, which no test plays from it, so they must never be reported. */
 std::vector<uint8_t> MakeCam( const std::vector<TestMarker>& markers, const std::vector<TestRange>& ranges )
 {
 	cmf::MemoryAllocator allocator;
 	cmf::cam::MarkerFile file;
 	file.cmfPath = allocator.AllocateString( ASSET_PATH );
-	file.animationName = allocator.AllocateString( MOVE_ANIMATION );
+	cmf::cam::AnimationMarkers move;
+	move.animationName = allocator.AllocateString( MOVE_ANIMATION );
 	cmf::cam::Track track;
 	track.name = allocator.AllocateString( "Track" );
 	for( const auto& marker : markers )
@@ -67,7 +69,23 @@ std::vector<uint8_t> MakeCam( const std::vector<TestMarker>& markers, const std:
 		data.endTime = range.endTime;
 		cmf::Modify( track.ranges, allocator ).push_back( data );
 	}
-	cmf::Modify( file.tracks, allocator ).push_back( track );
+	cmf::Modify( move.tracks, allocator ).push_back( track );
+	cmf::Modify( file.animations, allocator ).push_back( move );
+
+	cmf::cam::AnimationMarkers lift;
+	lift.animationName = allocator.AllocateString( LIFT_ANIMATION );
+	cmf::cam::Track liftTrack;
+	liftTrack.name = allocator.AllocateString( "Track" );
+	cmf::cam::Marker liftMarker;
+	liftMarker.name = allocator.AllocateString( "LiftOnly" );
+	cmf::Modify( liftTrack.markers, allocator ).push_back( liftMarker );
+	cmf::cam::MarkerRange liftRange;
+	liftRange.name = allocator.AllocateString( "LiftOnly" );
+	liftRange.endTime = 1.f;
+	cmf::Modify( liftTrack.ranges, allocator ).push_back( liftRange );
+	cmf::Modify( lift.tracks, allocator ).push_back( liftTrack );
+	cmf::Modify( file.animations, allocator ).push_back( lift );
+
 	std::vector<uint8_t> result;
 	ExpectOk( cmf::SaveAnimationMarkers( file, result ) );
 	return result;
@@ -105,7 +123,7 @@ struct EventFixture : public ::testing::Test
 	static cmf::AnimationNodeId AddSample( cmf::AnimationGraphBuilder& target, bool loop = true, float speed = 1.f )
 	{
 		const auto sample = target.AddNode( cmf::AnimationNodeType::AnimationSample );
-		ExpectOk( target.SetAnimation( sample, CAM_PATH, "" ) );
+		ExpectOk( target.SetAnimation( sample, CAM_PATH, MOVE_ANIMATION ) );
 		ExpectOk( target.SetInputConstant( { sample, 1 }, loop ? 1.f : 0.f ) );
 		ExpectOk( target.SetInputConstant( { sample, 2 }, speed ) );
 		return sample;
@@ -402,7 +420,7 @@ TEST_F( EventFixture, BlendSpaceAnimationsReportMarkers )
 	SetMarkers( { { "Step", 0.5f } } );
 	const auto blend = graph.AddNode( cmf::AnimationNodeType::Blend1D );
 	cmf::AnimationBlend1DSettings settings;
-	settings.entries = { { CAM_PATH, "", 0.f }, { ASSET_PATH, LIFT_ANIMATION, 1.f } };
+	settings.entries = { { CAM_PATH, MOVE_ANIMATION, 0.f }, { ASSET_PATH, LIFT_ANIMATION, 1.f } };
 	ExpectOk( graph.SetBlend1D( blend, settings ) );
 	Start( blend );
 	EXPECT_EQ( Update( 1.f ), Log{ "Step" } );

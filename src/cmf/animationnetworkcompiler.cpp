@@ -4,6 +4,7 @@
 
 #include "animationinternal.h"
 #include "animationnetworkformat.h"
+#include "cmf/animationmarkers.h"
 
 #include "cmf/transforms.h"
 
@@ -70,11 +71,13 @@ struct Source
 	bool parameter = false;
 };
 
-/** The CAM file an animation is played with. */
+/** The markers an animation is played with, from a CAM file. */
 struct MarkerSource
 {
-	/** Contents of the file, or nullptr if the animation isn't played with a CAM file. */
-	const cam::MarkerFile* file = nullptr;
+	/** Markers of the animation, or nullptr if the animation isn't played with a CAM file or the file has no markers
+	* for it. */
+	const cam::AnimationMarkers* markers = nullptr;
+	/** Path of the CAM file. */
 	std::string_view path;
 };
 
@@ -149,8 +152,8 @@ private:
 	std::vector<MarkerSetInfo> m_markerSets;
 	std::vector<MarkerInfo> m_markers;
 	std::vector<RangeInfo> m_ranges;
-	/** Index in m_markerSets of the markers of each CAM file by path. */
-	std::map<std::string, uint32_t, std::less<>> m_markerSetsByPath;
+	/** Index in m_markerSets of the markers of each animation of a CAM file, by CAM file path and animation name. */
+	std::map<std::pair<std::string, std::string>, uint32_t> m_markerSetsByAnimation;
 	uint32_t m_rangeStateCount = 0;
 	std::vector<RandomSwitchInfo> m_randomSwitches;
 	std::vector<float> m_randomThresholds;
@@ -716,7 +719,7 @@ private:
 			const auto& entry = data.entries[e];
 			animations.push_back( NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry ) );
 			inverseBases.push_back( AddInverseBase( entry, animations.back() ) );
-			markers.push_back( GetMarkerSource( ref.scope, entry.assetIndex ) );
+			markers.push_back( GetMarkerSource( ref.scope, entry.assetIndex, entry.animationName ) );
 			m_blendSpacePositions.push_back( entry.x );
 		}
 		return AddBlendSpaceOp( ref, info, animations, inverseBases, markers );
@@ -757,7 +760,7 @@ private:
 		{
 			animations.push_back( NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry ) );
 			inverseBases.push_back( AddInverseBase( entry, animations.back() ) );
-			markers.push_back( GetMarkerSource( ref.scope, entry.assetIndex ) );
+			markers.push_back( GetMarkerSource( ref.scope, entry.assetIndex, entry.animationName ) );
 			points.push_back( ScaleBlend2DPoint( entry.x, entry.y, data.minX, data.maxX, data.minY, data.maxY ) );
 			m_blendSpacePositions.push_back( 0.f );
 		}
@@ -1158,29 +1161,31 @@ private:
 			sample.graph = ref.graph;
 			sample.node = ref.node;
 		}
-		return AddSample( animation, sample, GetMarkerSource( ref.scope, data.assetIndex ) );
+		return AddSample( animation, sample, GetMarkerSource( ref.scope, data.assetIndex, data.animationName ) );
 	}
 
-	[[nodiscard]] MarkerSource GetMarkerSource( uint32_t scope, uint32_t assetIndex ) const
+	[[nodiscard]] MarkerSource GetMarkerSource( uint32_t scope, uint32_t assetIndex, const String& animationName ) const
 	{
 		const auto network = m_scopes[scope].network;
 		const auto* file = NetworkAccess::GetMarkers( *m_network, network, assetIndex );
-		return file ? MarkerSource{ file, NetworkAccess::GetAssetPath( *m_network, network, assetIndex ) } : MarkerSource{};
+		const auto* markers = file ? cam::FindAnimationMarkers( *file, ToStdStringView( animationName ) ) : nullptr;
+		return markers ? MarkerSource{ markers, NetworkAccess::GetAssetPath( *m_network, network, assetIndex ) } : MarkerSource{};
 	}
 
-	// Returns the index of the marker set of a CAM file, adding it on first use. Times are clamped to the duration of the
-	// animation, which is the same for all samples playing the file.
+	// Returns the index of the marker set of an animation of a CAM file, adding it on first use. Times are clamped to
+	// the duration of the animation, which is the same for all samples playing it.
 	uint32_t GetMarkerSet( const MarkerSource& source, float duration )
 	{
-		const auto existing = m_markerSetsByPath.find( source.path );
-		if( existing != m_markerSetsByPath.end() )
+		auto key = std::make_pair( std::string( source.path ), ToStdString( source.markers->animationName ) );
+		const auto existing = m_markerSetsByAnimation.find( key );
+		if( existing != m_markerSetsByAnimation.end() )
 		{
 			return existing->second;
 		}
-		const auto& file = *source.file;
+		const auto& file = *source.markers;
 		const auto clamp = [duration]( float time ) { return std::clamp( time, 0.f, std::max( duration, 0.f ) ); };
 		MarkerSetInfo set;
-		set.file = &file;
+		set.markers = &file;
 		set.firstMarker = static_cast<uint32_t>( m_markers.size() );
 		set.firstRange = static_cast<uint32_t>( m_ranges.size() );
 		for( uint32_t t = 0; t < file.tracks.size(); ++t )
@@ -1200,7 +1205,7 @@ private:
 		std::stable_sort( m_markers.begin() + set.firstMarker, m_markers.end(), []( const MarkerInfo& a, const MarkerInfo& b ) { return a.time < b.time; } );
 		const auto index = static_cast<uint32_t>( m_markerSets.size() );
 		m_markerSets.push_back( set );
-		m_markerSetsByPath.emplace( std::string( source.path ), index );
+		m_markerSetsByAnimation.emplace( std::move( key ), index );
 		return index;
 	}
 
@@ -1209,7 +1214,7 @@ private:
 	uint32_t AddSample( const Animation& animation, SampleInfo sample, const MarkerSource& markers )
 	{
 		sample.duration = animation.duration;
-		if( markers.file != nullptr )
+		if( markers.markers != nullptr )
 		{
 			sample.markerSet = GetMarkerSet( markers, animation.duration );
 			sample.firstRangeState = m_rangeStateCount;
