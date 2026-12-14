@@ -106,7 +106,7 @@ void DrawTrack( ImDrawList& drawList, const cmf::cam::Track& track, const TimeAx
 
 }
 
-void DrawMarkerTimeline( const cmf::cam::MarkerFile& markers, float duration, const std::optional<cmf::AnimationNetworkInstance::SampleState>& state )
+void DrawMarkerTimeline( const cmf::cam::AnimationMarkers& markers, float duration, const std::optional<cmf::AnimationNetworkInstance::SampleState>& state )
 {
 	const auto rowHeight = ImGui::GetFrameHeight();
 	const auto rowCount = std::max<size_t>( markers.tracks.size(), 1 );

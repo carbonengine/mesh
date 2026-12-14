@@ -51,10 +51,7 @@ void DiagnoseAnimation( const cmf::AnimationNetworkBuilder& network, const std::
 	}
 	else if( network.GetAnimation( assetPath, animationName ) == nullptr )
 	{
-		// A CAM file names the animation itself
-		const auto* markers = network.GetAssetMarkers( assetPath );
-		const auto name = markers ? cmf::ToStdString( markers->animationName ) : animationName;
-		issues.warnings.push_back( prefix + "Animation '" + name + "' not found; " + fallback );
+		issues.warnings.push_back( prefix + "Animation '" + animationName + "' not found; " + fallback );
 	}
 }
 

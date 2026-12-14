@@ -10,6 +10,8 @@
 #include "preview.h"
 #include "syncGroups.h"
 
+#include <cmf/animationmarkers.h>
+
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 
@@ -192,7 +194,7 @@ std::vector<std::string> GetAnimationNames( const AppContext& context, const std
 }
 
 /** Returns the duration of an animation of a loaded CMF or CAM file of the network, or nullopt if it is not loaded. An
-* empty name selects the first animation; CAM files name the animation themselves. */
+* empty name selects the first animation. */
 std::optional<float> GetAnimationDuration( const AppContext& context, const std::string& assetPath, const std::string& animationName )
 {
 	if( const auto* animation = context.document->GetNetwork().GetAnimation( assetPath, animationName ) )
@@ -202,22 +204,18 @@ std::optional<float> GetAnimationDuration( const AppContext& context, const std:
 	return std::nullopt;
 }
 
-/** Returns true if an animation reference is a CAM file, which names the animation itself. */
-bool IsCamReference( const std::string& reference )
+/** Returns the names of the animations a loaded CAM file has markers for; empty for other files. */
+std::set<std::string> GetMarkedAnimationNames( const AppContext& context, const std::string& assetPath )
 {
-	constexpr std::string_view extension = ".cam";
-	if( reference.size() < extension.size() )
+	std::set<std::string> names;
+	if( const auto* markers = context.document->GetNetwork().GetAssetMarkers( assetPath ) )
 	{
-		return false;
+		for( const auto& animation : markers->animations )
+		{
+			names.insert( cmf::ToStdString( animation.animationName ) );
+		}
 	}
-	return std::equal( extension.begin(), extension.end(), reference.end() - static_cast<std::ptrdiff_t>( extension.size() ), []( char a, char b ) { return a == std::tolower( static_cast<unsigned char>( b ) ); } );
-}
-
-/** Returns the name of the animation a CAM file names, or a placeholder while the file isn't loaded. */
-std::string GetCamAnimationName( const AppContext& context, const std::string& reference )
-{
-	const auto* markers = context.document->GetNetwork().GetAssetMarkers( reference );
-	return markers ? cmf::ToStdString( markers->animationName ) : std::string( "(named by the CAM file)" );
+	return names;
 }
 
 /** Shows a hint in the hint color, wrapped at the edge of the window. */
@@ -314,8 +312,9 @@ std::vector<std::string> SplitNames( const std::string& text )
 	return names;
 }
 
-/** Combo listing names, with an entry for an empty name. Returns true when the selection changed. */
-bool NameCombo( const char* label, const std::string& current, const std::vector<std::string>& names, const char* emptyName, std::string& result )
+/** Combo listing names, with an entry for an empty name; the marked names are tagged as having markers. Returns true
+* when the selection changed. */
+bool NameCombo( const char* label, const std::string& current, const std::vector<std::string>& names, const char* emptyName, std::string& result, const std::set<std::string>& marked = {} )
 {
 	bool changed = false;
 	const auto preview = current.empty() ? std::string( emptyName ) : current;
@@ -332,6 +331,11 @@ bool NameCombo( const char* label, const std::string& current, const std::vector
 			{
 				result = name;
 				changed = true;
+			}
+			if( marked.count( name ) != 0 )
+			{
+				ImGui::SameLine();
+				ImGui::TextDisabled( "(markers)" );
 			}
 		}
 		ImGui::EndCombo();
@@ -585,11 +589,6 @@ bool BlendSpaceEntriesPanel::DrawRow( AppContext& context, cmf::AnimationGraphBu
 	{
 		const ScopedEdit edit( session );
 		entry.assetPath = reference;
-		if( IsCamReference( reference ) )
-		{
-			// CAM files name the animation themselves
-			entry.animationName.clear();
-		}
 		apply();
 	}
 	select();
@@ -609,13 +608,7 @@ bool BlendSpaceEntriesPanel::DrawRow( AppContext& context, cmf::AnimationGraphBu
 	ImGui::TableNextColumn();
 	std::string animation;
 	ImGui::SetNextItemWidth( -1.f );
-	if( IsCamReference( entry.assetPath ) )
-	{
-		// The CAM file names the animation
-		ImGui::AlignTextToFramePadding();
-		ImGui::TextDisabled( "%s", GetCamAnimationName( context, entry.assetPath ).c_str() );
-	}
-	else if( NameCombo( "##animation", entry.animationName, GetAnimationNames( context, entry.assetPath ), "(first animation)", animation ) )
+	if( NameCombo( "##animation", entry.animationName, GetAnimationNames( context, entry.assetPath ), "(first animation)", animation, GetMarkedAnimationNames( context, entry.assetPath ) ) )
 	{
 		const ScopedEdit edit( session );
 		entry.animationName = animation;
@@ -1434,8 +1427,7 @@ void PropertiesPanel::DrawSample( AppContext& context, cmf::AnimationGraphBuilde
 	if( CommitText( m_text, "asset", "##asset", settings.assetPath, reference ) )
 	{
 		const ScopedEdit edit( session );
-		// CAM files name the animation themselves
-		ReportResult( context, graph.SetAnimation( node, reference, IsCamReference( reference ) ? std::string() : settings.animationName ) );
+		ReportResult( context, graph.SetAnimation( node, reference, settings.animationName ) );
 	}
 	ImGui::SameLine();
 	if( ImGui::Button( "Browse" ) )
@@ -1451,17 +1443,7 @@ void PropertiesPanel::DrawSample( AppContext& context, cmf::AnimationGraphBuilde
 		ImGui::TextColored( ERROR_TEXT, "%s", error->c_str() );
 	}
 	std::string animation;
-	if( IsCamReference( settings.assetPath ) )
-	{
-		// The CAM file names the animation, so the animation of the node is not used
-		ImGui::AlignTextToFramePadding();
-		ImGui::Text( "Animation: %s", GetCamAnimationName( context, settings.assetPath ).c_str() );
-		if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
-		{
-			ImGui::SetTooltip( "The CAM file names the animation and the CMF file that contains it." );
-		}
-	}
-	else if( NameCombo( "Animation", settings.animationName, GetAnimationNames( context, settings.assetPath ), "(first animation)", animation ) )
+	if( NameCombo( "Animation", settings.animationName, GetAnimationNames( context, settings.assetPath ), "(first animation)", animation, GetMarkedAnimationNames( context, settings.assetPath ) ) )
 	{
 		const ScopedEdit edit( session );
 		ReportResult( context, graph.SetAnimation( node, settings.assetPath, animation ) );
@@ -1473,10 +1455,18 @@ void PropertiesPanel::DrawSample( AppContext& context, cmf::AnimationGraphBuilde
 void PropertiesPanel::DrawMarkers( AppContext& context, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationSampleSettings& settings )
 {
 	const auto& network = context.document->GetNetwork();
-	const auto* markers = network.GetAssetMarkers( settings.assetPath );
+	const auto* file = network.GetAssetMarkers( settings.assetPath );
 	const auto* animation = network.GetAnimation( settings.assetPath, settings.animationName );
-	if( markers == nullptr || animation == nullptr )
+	if( file == nullptr || animation == nullptr )
 	{
+		return;
+	}
+	// The animation name of the node may be empty, which selects the first animation
+	const auto* markers = cmf::cam::FindAnimationMarkers( *file, cmf::ToStdStringView( animation->name ) );
+	if( markers == nullptr )
+	{
+		ImGui::SeparatorText( "Markers" );
+		HintText( "The CAM file has no markers for this animation." );
 		return;
 	}
 	ImGui::SeparatorText( "Markers" );

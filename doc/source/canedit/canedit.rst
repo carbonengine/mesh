@@ -315,12 +315,15 @@ Animation Markers
 -----------------
 
 An AnimationSample node or an animation of a blend space node can play a ``.cam`` file instead of a ``.cmf`` file: a
-file with the markers and marker ranges of one animation, which names the ``.cmf`` file and the animation it plays
-(see :doc:`../cmf/animationMarkersFormat`). The browse buttons for animations accept both kinds of files. For a ``.cam``
-file, the **Properties** panel and the table of a blend space show the animation the file names instead of the
-animation list. CanEdit shows ``.cam`` files; create and edit them with AnimMarkup (see :doc:`../animmarkup/animmarkup`).
+file that names a ``.cmf`` file and holds the markers and marker ranges of its animations (see
+:doc:`../cmf/animationMarkersFormat`). The browse buttons for animations accept both kinds of files. For a ``.cam``
+file, the animation list of the **Properties** panel and of the table of a blend space lists the animations of the
+``.cmf`` file it names, and marks those that have markers with **(markers)**. An animation without markers plays
+without them. CanEdit shows ``.cam`` files; create and edit them with AnimMarkup (see
+:doc:`../animmarkup/animmarkup`).
 
-The **Properties** panel of an AnimationSample node that plays a ``.cam`` file shows its **Markers** under the settings:
+The **Properties** panel of an AnimationSample node that plays a ``.cam`` file shows the **Markers** of its animation
+under the settings:
 one row per track, markers as ticks and ranges as bars over the length of the animation. Hovering a marker or range
 shows its name, times, track and arguments. Markers and ranges past the end of the animation are drawn at its end in
 red, because networks clamp them there. The white line is the time of the node in the preview, and the ranges it is
