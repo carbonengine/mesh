@@ -19,7 +19,7 @@ float getLineWidth(in vec3 deltas, in float thickness, in float smoothing, in ve
 // Position along the edge [0..1]
 float edgePosition()
 {
-  return max(gl_BaryCoordEXT.z, max(gl_BaryCoordEXT.y, gl_BaryCoordEXT.x));
+  return max(gl_BaryCoordNoPerspEXT.z, max(gl_BaryCoordNoPerspEXT.y, gl_BaryCoordNoPerspEXT.x));
 }
 
 // Return 0 or 1 if edgePos should be diplayed or not
@@ -40,8 +40,8 @@ void main()
   // Uniform position on the edge [0, 1]
   float edgePos = edgePosition();
 
-  vec3 deltas = fwidthFine(gl_BaryCoordEXT);
-  float lineWidth = getLineWidth(deltas, thickness, smoothing, gl_BaryCoordEXT);
+  vec3 deltas = fwidthFine(gl_BaryCoordNoPerspEXT);
+  float lineWidth = getLineWidth(deltas, thickness, smoothing, gl_BaryCoordNoPerspEXT);
 
   if(!gl_FrontFacing)
   {

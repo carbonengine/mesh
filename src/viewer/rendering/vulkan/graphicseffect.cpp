@@ -40,7 +40,7 @@ void GraphicsEffect::Bind( VkCommandBuffer commandBuffer, uint32_t currentFrameI
 {
 	assert( m_initialized );
 
-	vkCmdSetLineWidth( commandBuffer, m_config.lineWidth );
+	vkCmdSetLineWidth( commandBuffer, m_renderer->GetDevice()->GetSupportedLineWidth( m_config.lineWidth ) );
 
 	vkCmdBindDescriptorSets( commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout, 0, 1, &m_descriptorSets[currentFrameIndex], 0, nullptr );
 
