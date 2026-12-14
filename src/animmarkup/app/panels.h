@@ -10,13 +10,16 @@
 namespace animmarkup
 {
 
-/** The File panel: the animation the markers belong to and the preview meshes. */
+/** The File panel: the CMF file, the animations with markers and the preview meshes. */
 class FilePanel
 {
 public:
 	void Draw( AppContext& context );
 
 private:
+	/** Draws the list of animations with markers, which selects the animation being edited, and adds, changes and
+	* removes animations. */
+	static void DrawAnimations( AppContext& context );
 	void DrawPreviewMeshes( AppContext& context );
 
 	/** Text of the fields being edited, by field. */

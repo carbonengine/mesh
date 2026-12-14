@@ -44,7 +44,9 @@ struct Selection
 	bool operator==( const Selection& other ) const;
 };
 
-/** The document being edited, its selection and its undo history.
+/** The document being edited, the animation being edited, its selection and its undo history.
+*
+* Tracks, markers and ranges are edited in the current animation; the track and item functions do nothing without one.
 *
 * Every modification goes through an edit (BeginEdit / EndEdit, or ScopedEdit); the edit functions start one
 * themselves. The outermost edit records an undo step if the markers changed, so that an edit made of many changes, such
@@ -61,9 +63,10 @@ public:
 
 	// Document
 
-	/** Starts an untitled document without tracks. */
+	/** Starts an untitled document without animations. */
 	void New();
-	/** Opens a CAM file. Returns false with an error if it can't be read; the document is then unchanged. */
+	/** Opens a CAM file and makes its first animation the current one. Returns false with an error if it can't be read;
+	* the document is then unchanged. */
 	bool Load( const std::filesystem::path& path, std::string& error, std::vector<std::string>* warnings = nullptr );
 	/** Saves to a CAM file, which becomes the file of the document. */
 	bool Save( const std::filesystem::path& path, std::string& error );
@@ -78,13 +81,22 @@ public:
 	// Edits
 
 	void SetCmfPath( const std::string& path );
-	void SetAnimationName( const std::string& name );
 	/** Sets the preview meshes, leaving out empty and repeated references. Replaces preview meshes metadata that was
 	* not valid. */
 	void SetPreviewMeshes( std::vector<std::string> references );
 	void AddPreviewMesh( std::string reference );
 
-	/** Adds a track after the selected one, or at the end, selects it and returns its index. */
+	/** Adds markers for an animation and makes it the current animation. Returns false if the name is empty or the
+	* animation has markers already. */
+	bool AddAnimation( const std::string& name );
+	/** Removes the markers of an animation. If it is the current animation, the next one becomes current. */
+	void RemoveAnimation( const std::string& name );
+	/** Moves the markers of an animation to another animation. Returns false if the new name is empty or the animation
+	* has markers already. */
+	bool RenameAnimation( const std::string& name, const std::string& newName );
+
+	/** Adds a track to the current animation after the selected one, or at the end, selects it and returns its
+	* index. */
 	uint32_t AddTrack();
 	void RemoveTrack( uint32_t track );
 	/** Moves a track to another position; the other tracks keep their order. */
@@ -108,6 +120,17 @@ public:
 	void MoveSelection( float delta );
 	/** Moves the begin or the end of a range. The other end moves along if they would cross. */
 	void SetRangeTime( const ItemRef& item, bool end, float time );
+
+	// Current animation
+
+	/** Name of the animation being edited; empty without animations. */
+	[[nodiscard]] const std::string& GetAnimationName() const;
+	/** The animation being edited, or nullptr. */
+	[[nodiscard]] const AnimationEntry* GetAnimation() const;
+	/** The tracks of the animation being edited; empty without one. */
+	[[nodiscard]] const std::vector<Track>& GetTracks() const;
+	/** Makes an animation the current one and clears the selection. This is not an edit. */
+	void SelectAnimation( const std::string& name );
 
 	// Selection
 
@@ -149,6 +172,7 @@ private:
 	struct Snapshot
 	{
 		MarkerData data;
+		std::string animation;
 		Selection selection;
 	};
 
@@ -160,8 +184,15 @@ private:
 	void ValidateSelection();
 	/** Starts a new document with data. */
 	void Reset( MarkerData data );
+	/** The tracks of the current animation; an empty list that must stay empty without one. */
+	std::vector<Track>& EditTracks();
+	/** Makes an animation current, selecting its first track. */
+	void SetCurrentAnimation( const std::string& name );
 
 	MarkerData m_data;
+	/** Name of the current animation. */
+	std::string m_animation;
+	std::vector<Track> m_noTracks;
 	MarkerData m_savedData;
 	std::filesystem::path m_filePath;
 	Selection m_selection;

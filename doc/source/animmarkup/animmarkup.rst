@@ -2,16 +2,16 @@ AnimMarkup
 ==========
 
 AnimMarkup is a graphical editor for animation markers: the ``.cam`` files that hold the markers and marker ranges of
-one animation (see :doc:`../cmf/animationMarkersFormat` and :ref:`animation-markers`). It shows the markers on a
-timeline next to a 3D preview of the animation, so that they can be placed on the frames where things happen, such as
-the frames where a foot touches the ground.
+the animations of a CMF file (see :doc:`../cmf/animationMarkersFormat` and :ref:`animation-markers`). It shows the
+markers of one animation at a time on a timeline next to a 3D preview of the animation, so that they can be placed on
+the frames where things happen, such as the frames where a foot touches the ground.
 
 AnimMarkup is built with the other tools (``-DBUILD_TOOLS=ON``). Start it without arguments for a new file, or pass a
 ``.cam`` file to open it:
 
 .. code-block:: bash
 
-   AnimMarkup characters/soldier_walk.cam
+   AnimMarkup characters/soldier.cam
 
 Window Layout
 -------------
@@ -20,11 +20,12 @@ Window Layout
 
    +------------------ Menu bar (File / Edit / View / Settings) ----------------+
    | File              |                                  | Properties          |
-   |  CMF / animation  |           3D preview             |  (selected marker,  |
-   |  preview meshes   |                                  |   range or track)   |
+   |  CMF file         |           3D preview             |  (selected marker,  |
+   |  animations       |                                  |   range or track)   |
+   |  preview meshes   |                                  |                     |
    +-------------------+----------------------------------+---------------------+
    | |< < Play > >|  Loop  Speed   0.42 s / 1.20 s     Add Marker Add Range Fit |
-   | Tracks            | 0.0     0.2     0.4|    0.6     0.8     1.0           |
+   | Tracks of Walk    | 0.0     0.2     0.4|    0.6     0.8     1.0           |
    | = Feet        x   |   * Step           |    * Step                        |
    | = Combo       x   |        [=====|=====Window=====]                         |
    | + Add Track       |                    |                                  |
@@ -40,20 +41,36 @@ macOS).
 Files
 -----
 
-AnimMarkup edits ``.cam`` files directly. **File > New** starts an untitled file without tracks. A file names the CMF
-file and the animation its markers belong to; set both in the **File** panel before saving. The CMF file is an asset
-reference, like the references of animation networks: when it is in the directory of a path prefix, it is stored with
-the prefix (see `Path Prefixes`_).
+AnimMarkup edits ``.cam`` files directly. **File > New** starts an untitled file without animations. A file names one
+CMF file and holds the markers of any of its animations, for example all the animations of a character; set the CMF
+file in the **File** panel before saving. The CMF file is an asset reference, like the references of animation
+networks: when it is in the directory of a path prefix, it is stored with the prefix (see `Path Prefixes`_).
 
-The animation can be changed at any time, for example to reuse markers for a similar animation. Markers and ranges
-after the end of the new animation are kept, and drawn in red, because networks play them at the end of the
-animation.
-
-Saving stores markers sorted by time and ranges sorted by begin time within each track; markers at the same time keep
-their order. Opening and saving a file keeps the metadata entries that AnimMarkup doesn't use.
+Saving stores the animations sorted by name, markers sorted by time and ranges sorted by begin time within each track;
+markers at the same time keep their order. Opening and saving a file keeps the metadata entries that AnimMarkup doesn't
+use.
 
 Unsaved changes are marked with ``*`` in the title, and AnimMarkup asks to save them before it closes or opens another
-file. Dropping a ``.cam`` file on the window opens it. Dropping a ``.cmf`` file sets the CMF file of an untitled
+file.
+
+Animations
+----------
+
+The **Animations** list of the **File** panel shows the animations that have markers in the file. Click one to edit
+its markers: the timeline, the preview and the playback bar follow the selected animation, and the header of the
+timeline names it. Opening a file selects its first animation. Switching animations clears the selection and is not
+an edit.
+
+* **Add Animation...** lists the animations of the CMF file that have no markers yet; picking one adds it and selects
+  it, **(all)** adds all of them.
+* **Change Animation...** moves the markers of the selected animation to another animation of the CMF file, for example
+  to reuse markers for a similar animation. Markers and ranges after the end of the new animation are kept, and drawn
+  in red, because networks play them at the end of the animation.
+* **Remove** removes the selected animation with all its tracks.
+
+Animations that the CMF file doesn't have are shown in red; networks play the rest pose for them. Networks play the
+animations of the CMF file without markers in the file as if the CMF file was referenced directly. Adding, changing and
+removing animations can be undone like other edits. Dropping a ``.cam`` file on the window opens it. Dropping a ``.cmf`` file sets the CMF file of an untitled
 file, or adds a preview mesh otherwise.
 
 Preview
@@ -128,6 +145,8 @@ Markers and Ranges
 
 Adding:
 
+Tracks, markers and ranges belong to the selected animation; without one, add an animation first.
+
 * Double-click a lane to add a marker there.
 * **Ctrl+drag** in a lane to add a range over the dragged times.
 * **Add Marker** (**M**) and **Add Range** add a marker or a range at the playhead to the selected track.
@@ -149,7 +168,7 @@ Changing:
 * **Left** and **Right** move the selection by one grid step, or the playhead when nothing is selected.
 * **Delete** deletes the selection; **Ctrl+X**, **Ctrl+C** and **Ctrl+V** cut, copy and paste it. Pasted markers
   and ranges start at the playhead in the selected track, and keep their distances and their tracks relative to each
-  other.
+  other. They can be pasted into another animation, for example to copy footsteps between similar animations.
 
 Dragged times snap to the playhead, the start and end of the animation and the other markers and range ends when they
 are close, and otherwise to the grid lines of the timeline, which get finer as you zoom in. Hold **Shift** while
@@ -157,7 +176,7 @@ dragging to place times freely.
 
 The **Properties** panel edits the selected marker or range: its name, time (or begin and end), string argument and
 number argument. The arrow next to the name and string argument fields lists the names and arguments already used in
-the file. Times after the end of the animation are reported there.
+the file, in all animations. Times after the end of the animation are reported there.
 
 All edits can be undone with **Ctrl+Z** and redone with **Ctrl+Y** or **Ctrl+Shift+Z**. Dragging, and changing a
 value by dragging it in the **Properties** panel, is a single step.

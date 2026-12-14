@@ -7,6 +7,7 @@
 
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace animmarkuptest
 {
@@ -23,11 +24,11 @@ constexpr float LOUDNESS = 0.75f;
 constexpr float SNAP_GRID = 0.1f;
 constexpr float SNAP_THRESHOLD = 0.05f;
 
+/** Markers of the Move animation with two tracks and of the Lift animation with one. */
 MarkerData MakeMarkers()
 {
 	MarkerData data;
 	data.cmfPath = CHARACTER_REFERENCE;
-	data.animationName = networktest::MOVE_ANIMATION;
 	Track feet;
 	feet.name = "Feet";
 	feet.markers.push_back( { STEP_TIME, "Footstep", "left", LOUDNESS } );
@@ -35,10 +36,25 @@ MarkerData MakeMarkers()
 	feet.ranges.push_back( { 0.f, STEP_TIME, "Planted", "", 0.f } );
 	Track empty;
 	empty.name = "Empty";
-	data.tracks = { feet, empty };
+	Track sounds;
+	sounds.name = "Sounds";
+	sounds.markers.push_back( { 0.f, "Grunt", "", 0.f } );
+	// Sorted by name
+	data.animations = { { networktest::LIFT_ANIMATION, { sounds } }, { networktest::MOVE_ANIMATION, { feet, empty } } };
 	data.previewMeshes = { "res:/body.cmf", "res:/head.cmf" };
 	data.otherMetadata = { { "author", "someone" } };
 	return data;
+}
+
+/** Returns the tracks of the Move animation. */
+std::vector<Track>& MoveTracks( MarkerData& data )
+{
+	return animmarkup::FindAnimation( data, networktest::MOVE_ANIMATION )->tracks;
+}
+
+const std::vector<Track>& MoveTracks( const MarkerData& data )
+{
+	return animmarkup::FindAnimation( data, networktest::MOVE_ANIMATION )->tracks;
 }
 
 MarkerData RoundTrip( const MarkerData& data, std::vector<std::string>* warnings = nullptr )
@@ -123,27 +139,51 @@ TEST( MarkerData, InvalidPreviewMeshesAreKept )
 TEST( MarkerData, FilesAreSortedByTime )
 {
 	auto data = MakeMarkers();
-	auto& feet = data.tracks[0];
+	auto& feet = MoveTracks( data )[0];
 	feet.markers = { { LATE_TIME, "b", "", 0.f }, { STEP_TIME, "a", "", 0.f }, { STEP_TIME, "a2", "", 0.f } };
 	feet.ranges = { { LATE_TIME, LATE_TIME, "late", "", 0.f }, { 0.f, 1.f, "early", "", 0.f } };
 	const auto loaded = RoundTrip( data );
-	const auto& markers = loaded.tracks[0].markers;
+	const auto& markers = MoveTracks( loaded )[0].markers;
 	ASSERT_EQ( markers.size(), 3u );
 	EXPECT_EQ( markers[0].name, "a" );
 	EXPECT_EQ( markers[1].name, "a2" ) << "markers at the same time keep their order";
 	EXPECT_EQ( markers[2].name, "b" );
-	EXPECT_EQ( loaded.tracks[0].ranges[0].name, "early" );
+	EXPECT_EQ( MoveTracks( loaded )[0].ranges[0].name, "early" );
 }
 
 TEST( MarkerData, IncompleteMarkersCantBeSaved )
 {
+	const auto expectError = []( const MarkerData& data ) {
+		std::vector<uint8_t> file;
+		std::string error;
+		EXPECT_FALSE( animmarkup::SaveMarkerData( data, file, error ) );
+		EXPECT_FALSE( error.empty() );
+		EXPECT_TRUE( file.empty() );
+	};
 	auto data = MakeMarkers();
-	data.animationName.clear();
-	std::vector<uint8_t> file;
-	std::string error;
-	EXPECT_FALSE( animmarkup::SaveMarkerData( data, file, error ) );
-	EXPECT_FALSE( error.empty() );
-	EXPECT_TRUE( file.empty() );
+	data.cmfPath.clear();
+	expectError( data );
+	data = MakeMarkers();
+	data.animations[0].animationName = networktest::MOVE_ANIMATION;
+	expectError( data );
+	data = MakeMarkers();
+	data.animations[0].animationName.clear();
+	expectError( data );
+}
+
+TEST( MarkerData, FilesWithoutAnimationsAreSaved )
+{
+	MarkerData data;
+	data.cmfPath = CHARACTER_REFERENCE;
+	EXPECT_EQ( RoundTrip( data ), data );
+}
+
+TEST( MarkerData, AnimationsAreFoundByName )
+{
+	auto data = MakeMarkers();
+	EXPECT_EQ( animmarkup::FindAnimation( data, networktest::LIFT_ANIMATION ), data.animations.data() );
+	EXPECT_EQ( animmarkup::FindAnimation( std::as_const( data ), networktest::MOVE_ANIMATION ), &data.animations[1] );
+	EXPECT_EQ( animmarkup::FindAnimation( data, "Unknown" ), nullptr );
 }
 
 TEST( MarkerData, InvalidFilesAreErrors )
@@ -171,8 +211,9 @@ TEST( MarkerData, FilesAreWrittenAndRead )
 TEST( MarkerData, NamesAreCollectedForSuggestions )
 {
 	auto data = MakeMarkers();
-	data.tracks[1].markers.push_back( { 0.f, "Clap", "hands", 0.f } );
-	EXPECT_EQ( animmarkup::CollectMarkerNames( data ), ( std::vector<std::string>{ "Clap", "Footstep" } ) );
+	MoveTracks( data )[1].markers.push_back( { 0.f, "Clap", "hands", 0.f } );
+	// Names of all animations are suggested
+	EXPECT_EQ( animmarkup::CollectMarkerNames( data ), ( std::vector<std::string>{ "Clap", "Footstep", "Grunt" } ) );
 	EXPECT_EQ( animmarkup::CollectRangeNames( data ), ( std::vector<std::string>{ "Planted" } ) );
 	EXPECT_EQ( animmarkup::CollectStringArguments( data ), ( std::vector<std::string>{ "hands", "left", "right" } ) );
 }
@@ -180,10 +221,12 @@ TEST( MarkerData, NamesAreCollectedForSuggestions )
 TEST( MarkerData, TrackNamesAreMadeUnique )
 {
 	auto data = MakeMarkers();
-	EXPECT_EQ( animmarkup::MakeUniqueTrackName( data, "Track" ), "Track" );
-	EXPECT_EQ( animmarkup::MakeUniqueTrackName( data, "Feet" ), "Feet 2" );
-	data.tracks.push_back( { "Feet 2", {}, {} } );
-	EXPECT_EQ( animmarkup::MakeUniqueTrackName( data, "Feet" ), "Feet 3" );
+	auto& tracks = MoveTracks( data );
+	EXPECT_EQ( animmarkup::MakeUniqueTrackName( tracks, "Track" ), "Track" );
+	EXPECT_EQ( animmarkup::MakeUniqueTrackName( tracks, "Feet" ), "Feet 2" );
+	EXPECT_EQ( animmarkup::MakeUniqueTrackName( tracks, "Sounds" ), "Sounds" ) << "only the tracks of the animation count";
+	tracks.push_back( { "Feet 2", {}, {} } );
+	EXPECT_EQ( animmarkup::MakeUniqueTrackName( tracks, "Feet" ), "Feet 3" );
 }
 
 TEST( MarkerData, OverlappingRangesGetDifferentRows )

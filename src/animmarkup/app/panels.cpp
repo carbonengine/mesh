@@ -29,6 +29,8 @@ constexpr float TIME_DRAG_SPEED = 0.005f;
 constexpr float NUMBER_DRAG_SPEED = 0.01f;
 /** Width of the labels of the property fields, in font sizes. */
 constexpr float LABEL_WIDTH = 9.f;
+/// Frame padding is on both sides of a button label
+constexpr float TWO_SIDES = 2.f;
 
 void HintText( const char* text )
 {
@@ -139,8 +141,8 @@ void FilePanel::Draw( AppContext& context )
 	auto& session = *context.session;
 	const auto& data = session.GetData();
 
-	SectionHeader( "Animation" );
-	HintText( "The CMF file and the animation the markers belong to." );
+	SectionHeader( "CMF File" );
+	HintText( "The CMF file with the animations the markers belong to." );
 	std::string reference;
 	ImGui::SetNextItemWidth( -ImGui::GetFrameHeight() * BROWSE_BUTTON_SPACE );
 	if( CommitText( m_text, "cmfPath", "##cmfPath", data.cmfPath, reference ) )
@@ -156,25 +158,9 @@ void FilePanel::Draw( AppContext& context )
 		}
 	}
 
+	DrawAnimations( context );
+
 	const auto& animation = *context.animation;
-	const auto& names = animation.GetAnimationNames();
-	ImGui::SetNextItemWidth( -1.f );
-	const auto preview = data.animationName.empty() ? std::string( "(select an animation)" ) : data.animationName;
-	if( ImGui::BeginCombo( "##animation", preview.c_str() ) )
-	{
-		for( const auto& name : names )
-		{
-			if( ImGui::Selectable( name.c_str(), name == data.animationName ) )
-			{
-				session.SetAnimationName( name );
-			}
-		}
-		if( names.empty() )
-		{
-			ImGui::TextDisabled( "The CMF file has no animations" );
-		}
-		ImGui::EndCombo();
-	}
 	if( !animation.GetError().empty() )
 	{
 		ImGui::PushStyleColor( ImGuiCol_Text, WARNING_TEXT );
@@ -197,6 +183,135 @@ void FilePanel::Draw( AppContext& context )
 			ImGui::TextWrapped( "%s: %s", key.c_str(), value.c_str() );
 		}
 	}
+}
+
+namespace
+{
+
+/** Draws the animations with markers; clicking one makes it the animation being edited. */
+void DrawAnimationList( AppContext& context, const std::vector<std::string>& names )
+{
+	auto& session = *context.session;
+	const auto& data = session.GetData();
+	if( data.animations.empty() )
+	{
+		ImGui::TextDisabled( "No animations yet" );
+	}
+	for( const auto& entry : data.animations )
+	{
+		ImGui::PushID( entry.animationName.c_str() );
+		// Only known once the CMF file is loaded
+		const bool missing = !names.empty() && std::find( names.begin(), names.end(), entry.animationName ) == names.end();
+		ImGui::PushStyleColor( ImGuiCol_Text, missing ? ERROR_TEXT : ImGui::GetStyleColorVec4( ImGuiCol_Text ) );
+		if( ImGui::Selectable( entry.animationName.c_str(), entry.animationName == session.GetAnimationName() ) )
+		{
+			session.SelectAnimation( entry.animationName );
+		}
+		ImGui::PopStyleColor();
+		if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+		{
+			size_t markers = 0;
+			size_t ranges = 0;
+			for( const auto& track : entry.tracks )
+			{
+				markers += track.markers.size();
+				ranges += track.ranges.size();
+			}
+			ImGui::SetTooltip( "%zu tracks, %zu markers, %zu ranges%s", entry.tracks.size(), markers, ranges, missing ? "\nThe CMF file has no animation with this name" : "" );
+		}
+		ImGui::PopID();
+	}
+}
+
+/** Draws the combo that adds one or all of the animations of the CMF file without markers. */
+void DrawAddAnimation( EditorSession& session, const std::vector<std::string>& names, const std::vector<std::string>& available )
+{
+	ImGui::SetNextItemWidth( -1.f );
+	if( !ImGui::BeginCombo( "##addAnimation", "Add Animation..." ) )
+	{
+		return;
+	}
+	if( available.empty() )
+	{
+		ImGui::TextDisabled( names.empty() ? "Set a CMF file with animations" : "All animations have markers" );
+	}
+	else if( ImGui::Selectable( "(all)" ) )
+	{
+		const ScopedEdit edit( session );
+		for( const auto& name : available )
+		{
+			session.AddAnimation( name );
+		}
+		session.SelectAnimation( available.front() );
+	}
+	for( const auto& name : available )
+	{
+		if( ImGui::Selectable( name.c_str() ) )
+		{
+			session.AddAnimation( name );
+		}
+	}
+	ImGui::EndCombo();
+}
+
+/** Draws the combo that moves the markers of the current animation to an animation without markers, and the button
+* that removes the current animation. */
+void DrawChangeAnimation( EditorSession& session, const std::vector<std::string>& available )
+{
+	const auto current = session.GetAnimationName();
+	ImGui::BeginDisabled( current.empty() );
+	const float removeWidth = ImGui::CalcTextSize( "Remove" ).x + ImGui::GetStyle().FramePadding.x * TWO_SIDES;
+	ImGui::SetNextItemWidth( -removeWidth - ImGui::GetStyle().ItemSpacing.x );
+	if( ImGui::BeginCombo( "##changeAnimation", "Change Animation..." ) )
+	{
+		for( const auto& target : available )
+		{
+			if( ImGui::Selectable( target.c_str() ) )
+			{
+				session.RenameAnimation( current, target );
+			}
+		}
+		if( available.empty() )
+		{
+			ImGui::TextDisabled( "No other animations without markers" );
+		}
+		ImGui::EndCombo();
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled ) )
+	{
+		ImGui::SetTooltip( "Moves the markers of the selected animation to another animation" );
+	}
+	ImGui::SameLine();
+	if( ImGui::Button( "Remove" ) )
+	{
+		session.RemoveAnimation( current );
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Removes the selected animation with its markers" );
+	}
+	ImGui::EndDisabled();
+}
+
+}
+
+void FilePanel::DrawAnimations( AppContext& context )
+{
+	const auto& names = context.animation->GetAnimationNames();
+	SectionHeader( "Animations" );
+	HintText( "The animations that have markers. Select one to edit its markers." );
+	DrawAnimationList( context, names );
+	// The animations of the CMF file that have no markers yet
+	std::vector<std::string> available;
+	for( const auto& name : names )
+	{
+		if( FindAnimation( context.session->GetData(), name ) == nullptr )
+		{
+			available.push_back( name );
+		}
+	}
+	DrawAddAnimation( *context.session, names, available );
+	DrawChangeAnimation( *context.session, available );
 }
 
 void FilePanel::DrawPreviewMeshes( AppContext& context )
@@ -290,7 +405,7 @@ void PropertiesPanel::Draw( AppContext& context )
 		}
 		return;
 	}
-	if( selection.track && *selection.track < session.GetData().tracks.size() )
+	if( selection.track && *selection.track < session.GetTracks().size() )
 	{
 		DrawTrack( context, *selection.track );
 		return;
@@ -309,7 +424,7 @@ void PropertiesPanel::DrawMarker( AppContext& context, const ItemRef& item )
 	auto marker = *current;
 	const auto& data = session.GetData();
 	SectionHeader( "Marker" );
-	ImGui::TextDisabled( "Track: %s", data.tracks[item.track].name.c_str() );
+	ImGui::TextDisabled( "Track: %s", context.session->GetTracks()[item.track].name.c_str() );
 	ImGui::PushID( "marker" );
 	std::string text;
 	PropertyLabel( "Name" );
@@ -361,7 +476,7 @@ void PropertiesPanel::DrawRange( AppContext& context, const ItemRef& item )
 	auto range = *current;
 	const auto& data = session.GetData();
 	SectionHeader( "Range" );
-	ImGui::TextDisabled( "Track: %s", data.tracks[item.track].name.c_str() );
+	ImGui::TextDisabled( "Track: %s", context.session->GetTracks()[item.track].name.c_str() );
 	ImGui::PushID( "range" );
 	std::string text;
 	PropertyLabel( "Name" );
@@ -416,7 +531,7 @@ void PropertiesPanel::DrawTrack( AppContext& context, uint32_t track )
 {
 	auto& session = *context.session;
 	const auto& data = session.GetData();
-	const auto& current = data.tracks[track];
+	const auto& current = context.session->GetTracks()[track];
 	SectionHeader( "Track" );
 	ImGui::PushID( "track" );
 	std::string name;
@@ -444,7 +559,7 @@ void PropertiesPanel::DrawTrack( AppContext& context, uint32_t track )
 	}
 	ImGui::EndDisabled();
 	ImGui::SameLine();
-	ImGui::BeginDisabled( track + 1 >= data.tracks.size() );
+	ImGui::BeginDisabled( track + 1 >= context.session->GetTracks().size() );
 	if( ImGui::Button( "Move Down" ) )
 	{
 		session.MoveTrack( track, track + 1 );

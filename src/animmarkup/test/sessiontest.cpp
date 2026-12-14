@@ -20,7 +20,7 @@ constexpr float THREE_SECONDS = 3.f;
 constexpr float SMALL_STEP = 0.1f;
 constexpr float DRAG_DISTANCE = 0.3f;
 
-/** A session with one track holding a marker at 0.5 s and a range from 1 s to 2 s. */
+/** A session editing the Move animation, with one track holding a marker at 0.5 s and a range from 1 s to 2 s. */
 struct SessionFixture : public ::testing::Test
 {
 	EditorSession session;
@@ -31,7 +31,7 @@ struct SessionFixture : public ::testing::Test
 	{
 		session.New();
 		session.SetCmfPath( CHARACTER_REFERENCE );
-		session.SetAnimationName( networktest::MOVE_ANIMATION );
+		session.AddAnimation( networktest::MOVE_ANIMATION );
 		const auto track = session.AddTrack();
 		marker = session.AddMarker( track, HALF_SECOND );
 		range = session.AddRange( track, TWO_SECONDS, ONE_SECOND );
@@ -42,7 +42,9 @@ TEST( Session, NewDocumentsAreEmptyAndUnmodified )
 {
 	EditorSession session;
 	session.New();
-	EXPECT_TRUE( session.GetData().tracks.empty() );
+	EXPECT_TRUE( session.GetData().animations.empty() );
+	EXPECT_EQ( session.GetAnimation(), nullptr );
+	EXPECT_TRUE( session.GetTracks().empty() );
 	EXPECT_FALSE( session.IsModified() );
 	EXPECT_TRUE( session.GetFilePath().empty() );
 	EXPECT_FALSE( session.CanUndo() );
@@ -50,7 +52,7 @@ TEST( Session, NewDocumentsAreEmptyAndUnmodified )
 
 TEST_F( SessionFixture, ItemsAreAddedToTracksAndSelected )
 {
-	const auto& track = session.GetData().tracks.at( 0 );
+	const auto& track = session.GetTracks().at( 0 );
 	EXPECT_EQ( track.name, EditorSession::NEW_TRACK_NAME );
 	ASSERT_EQ( track.markers.size(), 1u );
 	EXPECT_EQ( track.markers[0].time, HALF_SECOND );
@@ -77,12 +79,12 @@ TEST_F( SessionFixture, EditsAreUndoneAndRedone )
 {
 	const auto before = session.GetData();
 	session.DeleteSelection();
-	EXPECT_TRUE( session.GetData().tracks[0].ranges.empty() );
+	EXPECT_TRUE( session.GetTracks()[0].ranges.empty() );
 	ASSERT_TRUE( session.Undo() );
 	EXPECT_EQ( session.GetData(), before );
 	EXPECT_EQ( session.GetSelection().items, std::vector<ItemRef>{ range } ) << "undo restores the selection";
 	ASSERT_TRUE( session.Redo() );
-	EXPECT_TRUE( session.GetData().tracks[0].ranges.empty() );
+	EXPECT_TRUE( session.GetTracks()[0].ranges.empty() );
 	EXPECT_FALSE( session.Redo() );
 }
 
@@ -91,7 +93,7 @@ TEST_F( SessionFixture, SelectionChangesAreNotUndoSteps )
 	session.Select( marker, false );
 	session.SelectAll();
 	ASSERT_TRUE( session.Undo() );
-	EXPECT_EQ( session.GetData().tracks[0].ranges.size(), 0u ) << "the last edit added the range";
+	EXPECT_EQ( session.GetTracks()[0].ranges.size(), 0u ) << "the last edit added the range";
 }
 
 TEST_F( SessionFixture, DragsAreOneUndoStep )
@@ -149,15 +151,15 @@ TEST_F( SessionFixture, TracksAreAddedMovedAndRemoved )
 	session.SelectTrack( 0 );
 	const auto second = session.AddTrack();
 	EXPECT_EQ( second, 1u );
-	EXPECT_EQ( session.GetData().tracks[1].name, "Track 2" );
+	EXPECT_EQ( session.GetTracks()[1].name, "Track 2" );
 	session.RenameTrack( 1, "Sounds" );
 	session.Select( marker, false );
 	session.MoveTrack( 0, 1 );
-	EXPECT_EQ( session.GetData().tracks[0].name, "Sounds" );
+	EXPECT_EQ( session.GetTracks()[0].name, "Sounds" );
 	EXPECT_EQ( session.GetSelection().items, ( std::vector<ItemRef>{ { 1, ItemKind::Marker, 0 } } ) ) << "the selection follows the track";
 	EXPECT_EQ( session.GetSelection().track, 1u );
 	session.RemoveTrack( 1 );
-	ASSERT_EQ( session.GetData().tracks.size(), 1u );
+	ASSERT_EQ( session.GetTracks().size(), 1u );
 	EXPECT_TRUE( session.GetSelection().items.empty() );
 	EXPECT_EQ( session.GetSelection().track, 0u );
 }
@@ -169,7 +171,7 @@ TEST_F( SessionFixture, NewTracksGoAfterTheSelectedTrack )
 	session.RenameTrack( 1, "Last" );
 	session.SelectTrack( 0 );
 	EXPECT_EQ( session.AddTrack(), 1u );
-	EXPECT_EQ( session.GetData().tracks[2].name, "Last" );
+	EXPECT_EQ( session.GetTracks()[2].name, "Last" );
 }
 
 TEST_F( SessionFixture, ItemsAreCopiedAndPasted )
@@ -182,7 +184,7 @@ TEST_F( SessionFixture, ItemsAreCopiedAndPasted )
 	session.SelectTrack( 1 );
 	std::string error;
 	ASSERT_TRUE( session.Paste( text, TWO_SECONDS, error ) ) << error;
-	const auto& pasted = session.GetData().tracks[1];
+	const auto& pasted = session.GetTracks()[1];
 	ASSERT_EQ( pasted.markers.size(), 1u );
 	ASSERT_EQ( pasted.ranges.size(), 1u );
 	EXPECT_EQ( pasted.markers[0].time, TWO_SECONDS ) << "the earliest item goes to the paste time";
@@ -192,7 +194,7 @@ TEST_F( SessionFixture, ItemsAreCopiedAndPasted )
 
 	// One undo step
 	ASSERT_TRUE( session.Undo() );
-	EXPECT_TRUE( session.GetData().tracks[1].markers.empty() );
+	EXPECT_TRUE( session.GetTracks()[1].markers.empty() );
 }
 
 TEST_F( SessionFixture, PastingTextThatIsNotMarkersFails )
@@ -203,19 +205,115 @@ TEST_F( SessionFixture, PastingTextThatIsNotMarkersFails )
 	EXPECT_FALSE( session.Paste( R"({ "format": "something else", "items": [ {} ] })", 0.f, error ) );
 }
 
-TEST( Session, PastingIntoAnEmptyDocumentAddsATrack )
+TEST( Session, PastingIntoAnAnimationWithoutTracksAddsATrack )
 {
 	EditorSession source;
 	source.New();
+	source.AddAnimation( networktest::MOVE_ANIMATION );
 	source.AddMarker( source.AddTrack(), 1.f );
 	const auto text = source.CopySelection();
 
 	EditorSession session;
 	session.New();
 	std::string error;
+	EXPECT_FALSE( session.Paste( text, 0.f, error ) ) << "there is no animation to paste into";
+	EXPECT_FALSE( session.CanUndo() );
+	session.AddAnimation( networktest::LIFT_ANIMATION );
 	ASSERT_TRUE( session.Paste( text, 0.f, error ) ) << error;
-	ASSERT_EQ( session.GetData().tracks.size(), 1u );
-	EXPECT_EQ( session.GetData().tracks[0].markers.size(), 1u );
+	ASSERT_EQ( session.GetTracks().size(), 1u );
+	EXPECT_EQ( session.GetTracks()[0].markers.size(), 1u );
+}
+
+TEST( Session, TrackEditsNeedAnAnimation )
+{
+	EditorSession session;
+	session.New();
+	session.AddTrack();
+	EXPECT_EQ( session.AddMarker( 0, 1.f ), ItemRef{} );
+	EXPECT_TRUE( session.GetTracks().empty() );
+	EXPECT_FALSE( session.CanUndo() );
+}
+
+TEST_F( SessionFixture, AnimationsAreAddedSortedAndBecomeCurrent )
+{
+	EXPECT_FALSE( session.AddAnimation( networktest::MOVE_ANIMATION ) ) << "the animation has markers already";
+	EXPECT_FALSE( session.AddAnimation( "" ) );
+	ASSERT_TRUE( session.AddAnimation( networktest::LIFT_ANIMATION ) );
+	EXPECT_EQ( session.GetAnimationName(), networktest::LIFT_ANIMATION );
+	EXPECT_TRUE( session.GetTracks().empty() );
+	EXPECT_TRUE( session.GetSelection().items.empty() );
+	const auto& animations = session.GetData().animations;
+	ASSERT_EQ( animations.size(), 2u );
+	EXPECT_EQ( animations[0].animationName, networktest::LIFT_ANIMATION );
+	EXPECT_EQ( animations[1].animationName, networktest::MOVE_ANIMATION );
+
+	// Undo returns to the animation that was edited
+	ASSERT_TRUE( session.Undo() );
+	EXPECT_EQ( session.GetAnimationName(), networktest::MOVE_ANIMATION );
+	EXPECT_EQ( session.GetData().animations.size(), 1u );
+}
+
+TEST_F( SessionFixture, SwitchingAnimationsIsNotAnEdit )
+{
+	session.AddAnimation( networktest::LIFT_ANIMATION );
+	session.AddMarker( session.AddTrack(), ONE_SECOND );
+	session.SelectAnimation( networktest::MOVE_ANIMATION );
+	EXPECT_EQ( session.GetAnimationName(), networktest::MOVE_ANIMATION );
+	EXPECT_TRUE( session.GetSelection().items.empty() );
+	EXPECT_EQ( session.GetSelection().track, 0u );
+	ASSERT_EQ( session.GetTracks().size(), 1u );
+	EXPECT_EQ( session.GetTracks()[0].ranges.size(), 1u );
+	session.SelectAnimation( "Unknown" );
+	EXPECT_EQ( session.GetAnimationName(), networktest::MOVE_ANIMATION );
+
+	// The last edit added the marker to Lift
+	ASSERT_TRUE( session.Undo() );
+	EXPECT_EQ( session.GetAnimationName(), networktest::LIFT_ANIMATION );
+	EXPECT_TRUE( session.GetTracks()[0].markers.empty() );
+}
+
+TEST_F( SessionFixture, RemovingTheCurrentAnimationSelectsTheNextOne )
+{
+	session.AddAnimation( networktest::LIFT_ANIMATION );
+	session.AddAnimation( networktest::SLOW_ANIMATION );
+	session.SelectAnimation( networktest::MOVE_ANIMATION );
+	session.RemoveAnimation( networktest::MOVE_ANIMATION );
+	EXPECT_EQ( session.GetAnimationName(), networktest::SLOW_ANIMATION );
+	session.RemoveAnimation( networktest::SLOW_ANIMATION );
+	EXPECT_EQ( session.GetAnimationName(), networktest::LIFT_ANIMATION );
+	session.RemoveAnimation( networktest::LIFT_ANIMATION );
+	EXPECT_TRUE( session.GetAnimationName().empty() );
+	EXPECT_EQ( session.GetAnimation(), nullptr );
+	ASSERT_TRUE( session.Undo() );
+	EXPECT_EQ( session.GetAnimationName(), networktest::LIFT_ANIMATION );
+}
+
+TEST_F( SessionFixture, RenamedAnimationsKeepTheirMarkers )
+{
+	session.AddAnimation( networktest::LIFT_ANIMATION );
+	EXPECT_FALSE( session.RenameAnimation( networktest::MOVE_ANIMATION, networktest::LIFT_ANIMATION ) ) << "Lift has markers already";
+	EXPECT_FALSE( session.RenameAnimation( networktest::MOVE_ANIMATION, "" ) );
+	session.SelectAnimation( networktest::MOVE_ANIMATION );
+	ASSERT_TRUE( session.RenameAnimation( networktest::MOVE_ANIMATION, networktest::SLOW_ANIMATION ) );
+	EXPECT_EQ( session.GetAnimationName(), networktest::SLOW_ANIMATION );
+	ASSERT_EQ( session.GetTracks().size(), 1u );
+	EXPECT_EQ( session.GetTracks()[0].markers.size(), 1u );
+	const auto& animations = session.GetData().animations;
+	ASSERT_EQ( animations.size(), 2u );
+	EXPECT_EQ( animations[0].animationName, networktest::LIFT_ANIMATION );
+	EXPECT_EQ( animations[1].animationName, networktest::SLOW_ANIMATION );
+}
+
+TEST_F( SessionFixture, ItemsArePastedIntoOtherAnimations )
+{
+	session.Select( marker, false );
+	const auto text = session.CopySelection();
+	session.AddAnimation( networktest::LIFT_ANIMATION );
+	session.AddTrack();
+	std::string error;
+	ASSERT_TRUE( session.Paste( text, ONE_SECOND, error ) ) << error;
+	ASSERT_EQ( session.GetTracks()[0].markers.size(), 1u );
+	EXPECT_EQ( session.GetTracks()[0].markers[0].time, ONE_SECOND );
 }
 
 TEST_F( SessionFixture, PreviewMeshesSkipEmptyAndRepeatedReferences )
@@ -245,6 +343,7 @@ TEST_F( SessionFixture, DocumentsAreSavedAndOpened )
 	EditorSession opened;
 	ASSERT_TRUE( opened.Load( path, error ) ) << error;
 	EXPECT_EQ( opened.GetData(), session.GetData() );
+	EXPECT_EQ( opened.GetAnimationName(), networktest::MOVE_ANIMATION ) << "the first animation becomes current";
 	EXPECT_FALSE( opened.IsModified() );
 	EXPECT_FALSE( opened.CanUndo() );
 	EXPECT_EQ( opened.GetSelection().track, 0u );

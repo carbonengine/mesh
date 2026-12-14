@@ -74,9 +74,9 @@ bool EditorSession::Load( const std::filesystem::path& path, std::string& error,
 	}
 	Reset( std::move( data ) );
 	m_filePath = path;
-	if( !m_data.tracks.empty() )
+	if( !m_data.animations.empty() )
 	{
-		m_selection.track = 0;
+		SetCurrentAnimation( m_data.animations.front().animationName );
 	}
 	return true;
 }
@@ -116,6 +116,7 @@ void EditorSession::Reset( MarkerData data )
 {
 	m_data = std::move( data );
 	m_savedData = m_data;
+	m_animation.clear();
 	m_selection = {};
 	m_undo.clear();
 	m_redo.clear();
@@ -136,15 +137,6 @@ void EditorSession::SetCmfPath( const std::string& path )
 	}
 }
 
-void EditorSession::SetAnimationName( const std::string& name )
-{
-	if( name != m_data.animationName )
-	{
-		const ScopedEdit edit( *this );
-		m_data.animationName = name;
-		Changed();
-	}
-}
 
 void EditorSession::SetPreviewMeshes( std::vector<std::string> references )
 {
@@ -173,14 +165,81 @@ void EditorSession::AddPreviewMesh( std::string reference )
 	SetPreviewMeshes( std::move( meshes ) );
 }
 
+bool EditorSession::AddAnimation( const std::string& name )
+{
+	if( name.empty() || FindAnimation( m_data, name ) != nullptr )
+	{
+		return false;
+	}
+	const ScopedEdit edit( *this );
+	auto& animations = m_data.animations;
+	const auto position = std::find_if( animations.begin(), animations.end(), [&name]( const AnimationEntry& entry ) { return entry.animationName > name; } );
+	AnimationEntry entry;
+	entry.animationName = name;
+	animations.insert( position, std::move( entry ) );
+	SetCurrentAnimation( name );
+	Changed();
+	return true;
+}
+
+void EditorSession::RemoveAnimation( const std::string& name )
+{
+	auto& animations = m_data.animations;
+	const auto it = std::find_if( animations.begin(), animations.end(), [&name]( const AnimationEntry& entry ) { return entry.animationName == name; } );
+	if( it == animations.end() )
+	{
+		return;
+	}
+	const ScopedEdit edit( *this );
+	const auto index = static_cast<size_t>( it - animations.begin() );
+	animations.erase( it );
+	if( name == m_animation )
+	{
+		m_animation.clear();
+		m_selection = {};
+		if( !animations.empty() )
+		{
+			SetCurrentAnimation( animations[std::min( index, animations.size() - 1 )].animationName );
+		}
+	}
+	Changed();
+}
+
+bool EditorSession::RenameAnimation( const std::string& name, const std::string& newName )
+{
+	auto* entry = FindAnimation( m_data, name );
+	if( entry == nullptr || name == newName )
+	{
+		return entry != nullptr;
+	}
+	if( newName.empty() || FindAnimation( m_data, newName ) != nullptr )
+	{
+		return false;
+	}
+	const ScopedEdit edit( *this );
+	entry->animationName = newName;
+	std::stable_sort( m_data.animations.begin(), m_data.animations.end(), []( const AnimationEntry& a, const AnimationEntry& b ) { return a.animationName < b.animationName; } );
+	if( m_animation == name )
+	{
+		m_animation = newName;
+	}
+	Changed();
+	return true;
+}
+
 uint32_t EditorSession::AddTrack()
 {
+	if( GetAnimation() == nullptr )
+	{
+		return 0;
+	}
 	const ScopedEdit edit( *this );
-	const auto count = static_cast<uint32_t>( m_data.tracks.size() );
+	auto& tracks = EditTracks();
+	const auto count = static_cast<uint32_t>( tracks.size() );
 	const auto track = m_selection.track && *m_selection.track < count ? *m_selection.track + 1 : count;
 	Track added;
-	added.name = MakeUniqueTrackName( m_data, NEW_TRACK_NAME );
-	m_data.tracks.insert( m_data.tracks.begin() + track, std::move( added ) );
+	added.name = MakeUniqueTrackName( tracks, NEW_TRACK_NAME );
+	tracks.insert( tracks.begin() + track, std::move( added ) );
 	m_selection = {};
 	m_selection.track = track;
 	Changed();
@@ -189,31 +248,31 @@ uint32_t EditorSession::AddTrack()
 
 void EditorSession::RemoveTrack( uint32_t track )
 {
-	if( track >= m_data.tracks.size() )
+	if( track >= EditTracks().size() )
 	{
 		return;
 	}
 	const ScopedEdit edit( *this );
-	m_data.tracks.erase( m_data.tracks.begin() + track );
+	EditTracks().erase( EditTracks().begin() + track );
 	m_selection = {};
-	if( !m_data.tracks.empty() )
+	if( !EditTracks().empty() )
 	{
-		m_selection.track = std::min( track, static_cast<uint32_t>( m_data.tracks.size() - 1 ) );
+		m_selection.track = std::min( track, static_cast<uint32_t>( EditTracks().size() - 1 ) );
 	}
 	Changed();
 }
 
 void EditorSession::MoveTrack( uint32_t from, uint32_t to )
 {
-	const auto count = static_cast<uint32_t>( m_data.tracks.size() );
+	const auto count = static_cast<uint32_t>( EditTracks().size() );
 	if( from >= count || to >= count || from == to )
 	{
 		return;
 	}
 	const ScopedEdit edit( *this );
-	auto moved = std::move( m_data.tracks[from] );
-	m_data.tracks.erase( m_data.tracks.begin() + from );
-	m_data.tracks.insert( m_data.tracks.begin() + to, std::move( moved ) );
+	auto moved = std::move( EditTracks()[from] );
+	EditTracks().erase( EditTracks().begin() + from );
+	EditTracks().insert( EditTracks().begin() + to, std::move( moved ) );
 	// The selection follows the tracks
 	const auto remap = [from, to]( uint32_t track ) {
 		if( track == from )
@@ -244,18 +303,18 @@ void EditorSession::MoveTrack( uint32_t from, uint32_t to )
 
 void EditorSession::RenameTrack( uint32_t track, const std::string& name )
 {
-	if( track >= m_data.tracks.size() || m_data.tracks[track].name == name )
+	if( track >= EditTracks().size() || EditTracks()[track].name == name )
 	{
 		return;
 	}
 	const ScopedEdit edit( *this );
-	m_data.tracks[track].name = name;
+	EditTracks()[track].name = name;
 	Changed();
 }
 
 ItemRef EditorSession::AddMarker( uint32_t track, float time )
 {
-	if( track >= m_data.tracks.size() )
+	if( track >= EditTracks().size() )
 	{
 		return {};
 	}
@@ -271,7 +330,7 @@ ItemRef EditorSession::AddMarker( uint32_t track, float time )
 			marker.name = selected->name;
 		}
 	}
-	auto& markers = m_data.tracks[track].markers;
+	auto& markers = EditTracks()[track].markers;
 	markers.push_back( std::move( marker ) );
 	const ItemRef item{ track, ItemKind::Marker, static_cast<uint32_t>( markers.size() - 1 ) };
 	Select( item, false );
@@ -281,7 +340,7 @@ ItemRef EditorSession::AddMarker( uint32_t track, float time )
 
 ItemRef EditorSession::AddRange( uint32_t track, float beginTime, float endTime )
 {
-	if( track >= m_data.tracks.size() )
+	if( track >= EditTracks().size() )
 	{
 		return {};
 	}
@@ -299,7 +358,7 @@ ItemRef EditorSession::AddRange( uint32_t track, float beginTime, float endTime 
 			range.name = selected->name;
 		}
 	}
-	auto& ranges = m_data.tracks[track].ranges;
+	auto& ranges = EditTracks()[track].ranges;
 	ranges.push_back( std::move( range ) );
 	const ItemRef item{ track, ItemKind::Range, static_cast<uint32_t>( ranges.size() - 1 ) };
 	Select( item, false );
@@ -317,7 +376,7 @@ void EditorSession::SetMarker( const ItemRef& item, Marker marker )
 		return;
 	}
 	const ScopedEdit edit( *this );
-	m_data.tracks[item.track].markers[item.index] = std::move( marker );
+	EditTracks()[item.track].markers[item.index] = std::move( marker );
 	Changed();
 }
 
@@ -332,7 +391,7 @@ void EditorSession::SetRange( const ItemRef& item, Range range )
 		return;
 	}
 	const ScopedEdit edit( *this );
-	m_data.tracks[item.track].ranges[item.index] = std::move( range );
+	EditTracks()[item.track].ranges[item.index] = std::move( range );
 	Changed();
 }
 
@@ -346,11 +405,11 @@ void EditorSession::DeleteSelection()
 	// Selected items are sorted, so they are erased from the back of each list
 	for( auto it = m_selection.items.rbegin(); it != m_selection.items.rend(); ++it )
 	{
-		if( it->track >= m_data.tracks.size() )
+		if( it->track >= EditTracks().size() )
 		{
 			continue;
 		}
-		auto& track = m_data.tracks[it->track];
+		auto& track = EditTracks()[it->track];
 		if( it->kind == ItemKind::Marker && it->index < track.markers.size() )
 		{
 			track.markers.erase( track.markers.begin() + it->index );
@@ -372,7 +431,12 @@ void EditorSession::MoveSelection( float delta )
 	}
 	const ScopedEdit edit( *this );
 	// Times move from where they were when the drag began
-	const auto& origin = m_editStart.data;
+	const auto* originAnimation = FindAnimation( m_editStart.data, m_animation );
+	if( originAnimation == nullptr )
+	{
+		return;
+	}
+	const auto& origin = *originAnimation;
 	const auto originTime = [&origin]( const ItemRef& item ) {
 		const auto& track = origin.tracks[item.track];
 		return item.kind == ItemKind::Marker ? track.markers[item.index].time : track.ranges[item.index].beginTime;
@@ -392,12 +456,12 @@ void EditorSession::MoveSelection( float delta )
 	bool changed = false;
 	for( const auto& item : m_selection.items )
 	{
-		if( !isValid( item ) || item.track >= m_data.tracks.size() )
+		if( !isValid( item ) || item.track >= EditTracks().size() )
 		{
 			continue;
 		}
 		const auto& source = origin.tracks[item.track];
-		auto& target = m_data.tracks[item.track];
+		auto& target = EditTracks()[item.track];
 		if( item.kind == ItemKind::Marker && item.index < target.markers.size() )
 		{
 			const auto time = CleanTime( source.markers[item.index].time + delta );
@@ -440,6 +504,51 @@ void EditorSession::SetRangeTime( const ItemRef& item, bool end, float time )
 		range.endTime = std::max( range.endTime, time );
 	}
 	SetRange( item, std::move( range ) );
+}
+
+// Current animation
+
+const std::string& EditorSession::GetAnimationName() const
+{
+	return m_animation;
+}
+
+const AnimationEntry* EditorSession::GetAnimation() const
+{
+	return m_animation.empty() ? nullptr : FindAnimation( m_data, m_animation );
+}
+
+const std::vector<Track>& EditorSession::GetTracks() const
+{
+	static const std::vector<Track> noTracks;
+	const auto* animation = GetAnimation();
+	return animation ? animation->tracks : noTracks;
+}
+
+void EditorSession::SelectAnimation( const std::string& name )
+{
+	if( name != m_animation && FindAnimation( m_data, name ) != nullptr )
+	{
+		SetCurrentAnimation( name );
+		Changed();
+	}
+}
+
+void EditorSession::SetCurrentAnimation( const std::string& name )
+{
+	m_animation = name;
+	m_selection = {};
+	if( !GetTracks().empty() )
+	{
+		m_selection.track = 0;
+	}
+}
+
+std::vector<Track>& EditorSession::EditTracks()
+{
+	auto* animation = m_animation.empty() ? nullptr : FindAnimation( m_data, m_animation );
+	m_noTracks.clear();
+	return animation ? animation->tracks : m_noTracks;
 }
 
 // Selection
@@ -494,13 +603,13 @@ void EditorSession::SelectTrack( uint32_t track )
 void EditorSession::SelectAll()
 {
 	std::vector<ItemRef> items;
-	for( uint32_t t = 0; t < m_data.tracks.size(); ++t )
+	for( uint32_t t = 0; t < GetTracks().size(); ++t )
 	{
-		for( uint32_t i = 0; i < m_data.tracks[t].markers.size(); ++i )
+		for( uint32_t i = 0; i < GetTracks()[t].markers.size(); ++i )
 		{
 			items.push_back( { t, ItemKind::Marker, i } );
 		}
-		for( uint32_t i = 0; i < m_data.tracks[t].ranges.size(); ++i )
+		for( uint32_t i = 0; i < GetTracks()[t].ranges.size(); ++i )
 		{
 			items.push_back( { t, ItemKind::Range, i } );
 		}
@@ -518,20 +627,20 @@ void EditorSession::ClearSelection()
 
 const Marker* EditorSession::GetMarker( const ItemRef& item ) const
 {
-	if( item.kind != ItemKind::Marker || item.track >= m_data.tracks.size() || item.index >= m_data.tracks[item.track].markers.size() )
+	if( item.kind != ItemKind::Marker || item.track >= GetTracks().size() || item.index >= GetTracks()[item.track].markers.size() )
 	{
 		return nullptr;
 	}
-	return &m_data.tracks[item.track].markers[item.index];
+	return &GetTracks()[item.track].markers[item.index];
 }
 
 const Range* EditorSession::GetRange( const ItemRef& item ) const
 {
-	if( item.kind != ItemKind::Range || item.track >= m_data.tracks.size() || item.index >= m_data.tracks[item.track].ranges.size() )
+	if( item.kind != ItemKind::Range || item.track >= GetTracks().size() || item.index >= GetTracks()[item.track].ranges.size() )
 	{
 		return nullptr;
 	}
-	return &m_data.tracks[item.track].ranges[item.index];
+	return &GetTracks()[item.track].ranges[item.index];
 }
 
 float EditorSession::GetItemTime( const ItemRef& item ) const
@@ -551,7 +660,7 @@ void EditorSession::ValidateSelection()
 {
 	auto& items = m_selection.items;
 	items.erase( std::remove_if( items.begin(), items.end(), [this]( const ItemRef& item ) { return GetMarker( item ) == nullptr && GetRange( item ) == nullptr; } ), items.end() );
-	if( m_selection.track && *m_selection.track >= m_data.tracks.size() )
+	if( m_selection.track && *m_selection.track >= GetTracks().size() )
 	{
 		m_selection.track.reset();
 	}
@@ -610,13 +719,18 @@ bool EditorSession::Paste( const std::string& text, float time, std::string& err
 		error = "The clipboard holds no markers";
 		return false;
 	}
+	if( GetAnimation() == nullptr )
+	{
+		error = "Add an animation first";
+		return false;
+	}
 	time = CleanTime( time );
 	const ScopedEdit edit( *this );
-	if( m_data.tracks.empty() )
+	if( EditTracks().empty() )
 	{
 		AddTrack();
 	}
-	const auto lastTrack = static_cast<uint32_t>( m_data.tracks.size() - 1 );
+	const auto lastTrack = static_cast<uint32_t>( EditTracks().size() - 1 );
 	const auto firstTrack = std::min( m_selection.track.value_or( 0 ), lastTrack );
 	std::vector<ItemRef> pasted;
 	for( const auto& item : json["items"] )
@@ -635,7 +749,7 @@ bool EditorSession::Paste( const std::string& text, float time, std::string& err
 			marker.name = item.value( "name", "" );
 			marker.stringArgument = item.value( "stringArgument", "" );
 			marker.numericArgument = CleanNumber( item.value( "numericArgument", 0.f ) );
-			auto& markers = m_data.tracks[track].markers;
+			auto& markers = EditTracks()[track].markers;
 			markers.push_back( std::move( marker ) );
 			pasted.push_back( { track, ItemKind::Marker, static_cast<uint32_t>( markers.size() - 1 ) } );
 		}
@@ -647,7 +761,7 @@ bool EditorSession::Paste( const std::string& text, float time, std::string& err
 			range.name = item.value( "name", "" );
 			range.stringArgument = item.value( "stringArgument", "" );
 			range.numericArgument = CleanNumber( item.value( "numericArgument", 0.f ) );
-			auto& ranges = m_data.tracks[track].ranges;
+			auto& ranges = EditTracks()[track].ranges;
 			ranges.push_back( std::move( range ) );
 			pasted.push_back( { track, ItemKind::Range, static_cast<uint32_t>( ranges.size() - 1 ) } );
 		}
@@ -673,12 +787,13 @@ void EditorSession::Changed()
 
 EditorSession::Snapshot EditorSession::Capture() const
 {
-	return { m_data, m_selection };
+	return { m_data, m_animation, m_selection };
 }
 
 void EditorSession::Restore( Snapshot snapshot )
 {
 	m_data = std::move( snapshot.data );
+	m_animation = std::move( snapshot.animation );
 	m_selection = std::move( snapshot.selection );
 	ValidateSelection();
 	Changed();

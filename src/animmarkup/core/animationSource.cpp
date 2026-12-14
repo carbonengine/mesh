@@ -53,7 +53,7 @@ void AnimationSource::Update( const editorcommon::FileAssetLoader& loader, const
 	}
 	if( animationName.empty() )
 	{
-		m_error = "Select the animation";
+		m_error = "Add an animation in the File panel";
 	}
 	else if( m_animation == nullptr )
 	{

@@ -57,14 +57,24 @@ struct Track
 	bool operator!=( const Track& other ) const;
 };
 
+/** The markers of one animation of the CMF file. */
+struct AnimationEntry
+{
+	/** Name of the animation in the CMF file. Not empty, and unique in the file. */
+	std::string animationName;
+	std::vector<Track> tracks;
+
+	bool operator==( const AnimationEntry& other ) const;
+	bool operator!=( const AnimationEntry& other ) const;
+};
+
 /** The contents of a CAM file in an editable form. */
 struct MarkerData
 {
-	/** Asset reference of the CMF file with the animation. Required to save. */
+	/** Asset reference of the CMF file with the animations. Required to save. */
 	std::string cmfPath;
-	/** Name of the animation in the CMF file. Required to save. */
-	std::string animationName;
-	std::vector<Track> tracks;
+	/** The markers of each animation, sorted by animation name. */
+	std::vector<AnimationEntry> animations;
 
 	/** Asset references of the meshes shown in the preview, stored in the metadata. */
 	std::vector<std::string> previewMeshes;
@@ -78,8 +88,12 @@ struct MarkerData
 	bool operator!=( const MarkerData& other ) const;
 };
 
+/** Returns the entry of an animation, or nullptr. */
+[[nodiscard]] const AnimationEntry* FindAnimation( const MarkerData& data, const std::string& animationName );
+[[nodiscard]] AnimationEntry* FindAnimation( MarkerData& data, const std::string& animationName );
+
 /** Converts markers to the contents of a CAM file. Returns false with an error if they can't be saved, for example
-* because the CMF path or the animation name is empty. */
+* because the CMF path is empty. */
 bool SaveMarkerData( const MarkerData& data, std::vector<uint8_t>& file, std::string& error );
 /** Reads the contents of a CAM file. Returns false with an error if the file is not valid. Problems that don't prevent
 * editing, such as invalid preview meshes, are added to warnings. */
@@ -90,16 +104,16 @@ bool SaveMarkerFile( const std::filesystem::path& path, const MarkerData& data, 
 /** Reads markers from a CAM file. */
 bool LoadMarkerFile( const std::filesystem::path& path, MarkerData& data, std::string& error, std::vector<std::string>* warnings = nullptr );
 
-/** Returns the distinct marker names of all tracks, sorted, for suggestions. */
+/** Returns the distinct marker names of all animations, sorted, for suggestions. */
 [[nodiscard]] std::vector<std::string> CollectMarkerNames( const MarkerData& data );
-/** Returns the distinct range names of all tracks, sorted, for suggestions. */
+/** Returns the distinct range names of all animations, sorted, for suggestions. */
 [[nodiscard]] std::vector<std::string> CollectRangeNames( const MarkerData& data );
-/** Returns the distinct non-empty string arguments of the markers and ranges of all tracks, sorted, for
+/** Returns the distinct non-empty string arguments of the markers and ranges of all animations, sorted, for
 * suggestions. */
 [[nodiscard]] std::vector<std::string> CollectStringArguments( const MarkerData& data );
 
-/** Returns a track name that no track has yet: base, or base followed by a number. */
-[[nodiscard]] std::string MakeUniqueTrackName( const MarkerData& data, const std::string& base );
+/** Returns a track name that none of the tracks has yet: base, or base followed by a number. */
+[[nodiscard]] std::string MakeUniqueTrackName( const std::vector<Track>& tracks, const std::string& base );
 
 /** Assigns the ranges of a track to rows, so that ranges that overlap are in different rows: each range takes the
 * first row that is free at its begin time. Returns the row of every range and sets rowCount. */

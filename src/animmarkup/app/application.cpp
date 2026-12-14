@@ -320,7 +320,7 @@ void Application::Run()
 		}
 		m_pendingUiScale = 0.f;
 		const auto& data = m_session.GetData();
-		m_animation.Update( *m_loader, data.cmfPath, data.animationName );
+		m_animation.Update( *m_loader, data.cmfPath, m_session.GetAnimationName() );
 		m_preview->BeginFrame();
 		ImGuiLayer::BeginFrame();
 		DrawUi();
@@ -476,9 +476,9 @@ void Application::LoadDocument( const std::string& path )
 bool Application::SaveDocument( bool askForPath )
 {
 	const auto& data = m_session.GetData();
-	if( data.cmfPath.empty() || data.animationName.empty() )
+	if( data.cmfPath.empty() )
 	{
-		editorcommon::dialogs::ShowError( "Set the CMF file and the animation of the markers in the File panel before saving." );
+		editorcommon::dialogs::ShowError( "Set the CMF file of the animations in the File panel before saving." );
 		return false;
 	}
 	auto path = m_session.GetFilePath();
@@ -487,7 +487,9 @@ bool Application::SaveDocument( bool askForPath )
 		auto defaultPath = path;
 		if( defaultPath.empty() )
 		{
-			defaultPath = std::filesystem::u8path( data.animationName + FILE_EXTENSION );
+			// Named after the CMF file, whose animations the file holds the markers of
+			defaultPath = std::filesystem::u8path( data.cmfPath ).stem();
+			defaultPath += FILE_EXTENSION;
 		}
 		const auto chosen = editorcommon::dialogs::SaveFile( "Save Animation Markers", defaultPath.u8string(), "*.cam", "Animation Markers (*.cam)" );
 		if( !chosen )
@@ -549,8 +551,13 @@ void Application::Paste()
 
 void Application::AddMarkerAtPlayhead()
 {
+	if( m_session.GetAnimation() == nullptr )
+	{
+		m_context.SetStatus( "Add an animation in the File panel first", true );
+		return;
+	}
 	const ScopedEdit edit( m_session );
-	const auto& tracks = m_session.GetData().tracks;
+	const auto& tracks = m_session.GetTracks();
 	const auto track = tracks.empty() ? m_session.AddTrack() : std::min( m_session.GetSelection().track.value_or( 0 ), static_cast<uint32_t>( tracks.size() - 1 ) );
 	m_session.AddMarker( track, m_playback.time );
 }
@@ -816,11 +823,12 @@ void Application::DrawEditMenu()
 		m_session.SelectAll();
 	}
 	ImGui::Separator();
-	if( ImGui::MenuItem( "Add Track" ) )
+	const bool hasAnimation = m_session.GetAnimation() != nullptr;
+	if( ImGui::MenuItem( "Add Track", nullptr, false, hasAnimation ) )
 	{
 		m_session.AddTrack();
 	}
-	if( ImGui::MenuItem( "Add Marker at Playhead", "M" ) )
+	if( ImGui::MenuItem( "Add Marker at Playhead", "M", false, hasAnimation ) )
 	{
 		AddMarkerAtPlayhead();
 	}
@@ -888,16 +896,17 @@ void Application::DrawStatusBar()
 		ImGui::TextColored( m_context.statusIsError ? ERROR_TEXT_COLOR : STATUS_TEXT_COLOR, "%s", m_context.status.c_str() );
 		return;
 	}
-	const auto& data = m_session.GetData();
+	const auto& tracks = m_session.GetTracks();
 	size_t markers = 0;
 	size_t ranges = 0;
-	for( const auto& track : data.tracks )
+	for( const auto& track : tracks )
 	{
 		markers += track.markers.size();
 		ranges += track.ranges.size();
 	}
 	const auto path = m_session.GetFilePath().empty() ? std::string( "Untitled" ) : m_session.GetFilePath().u8string();
-	ImGui::TextDisabled( "%s | %zu tracks, %zu markers, %zu ranges | %s", path.c_str(), data.tracks.size(), markers, ranges, m_animation.GetError().empty() ? "animation ready" : m_animation.GetError().c_str() );
+	const auto animation = m_session.GetAnimationName().empty() ? std::string( "no animation" ) : m_session.GetAnimationName();
+	ImGui::TextDisabled( "%s | %zu animations | %s: %zu tracks, %zu markers, %zu ranges | %s", path.c_str(), m_session.GetData().animations.size(), animation.c_str(), tracks.size(), markers, ranges, m_animation.GetError().empty() ? "animation ready" : m_animation.GetError().c_str() );
 }
 
 void Application::DrawLayout()

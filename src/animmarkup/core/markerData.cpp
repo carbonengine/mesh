@@ -14,6 +14,7 @@
 #include <iterator>
 #include <numeric>
 #include <set>
+#include <utility>
 
 namespace animmarkup
 {
@@ -79,9 +80,19 @@ bool Track::operator!=( const Track& other ) const
 	return !( *this == other );
 }
 
+bool AnimationEntry::operator==( const AnimationEntry& other ) const
+{
+	return animationName == other.animationName && tracks == other.tracks;
+}
+
+bool AnimationEntry::operator!=( const AnimationEntry& other ) const
+{
+	return !( *this == other );
+}
+
 bool MarkerData::operator==( const MarkerData& other ) const
 {
-	return cmfPath == other.cmfPath && animationName == other.animationName && tracks == other.tracks && previewMeshes == other.previewMeshes && invalidPreviewMeshes == other.invalidPreviewMeshes && otherMetadata == other.otherMetadata;
+	return cmfPath == other.cmfPath && animations == other.animations && previewMeshes == other.previewMeshes && invalidPreviewMeshes == other.invalidPreviewMeshes && otherMetadata == other.otherMetadata;
 }
 
 bool MarkerData::operator!=( const MarkerData& other ) const
@@ -89,13 +100,26 @@ bool MarkerData::operator!=( const MarkerData& other ) const
 	return !( *this == other );
 }
 
-bool SaveMarkerData( const MarkerData& data, std::vector<uint8_t>& file, std::string& error )
+const AnimationEntry* FindAnimation( const MarkerData& data, const std::string& animationName )
 {
-	cmf::MemoryAllocator allocator;
-	cmf::cam::MarkerFile markers;
-	markers.cmfPath = allocator.AllocateString( data.cmfPath );
-	markers.animationName = allocator.AllocateString( data.animationName );
-	for( const auto& track : data.tracks )
+	const auto it = std::find_if( data.animations.begin(), data.animations.end(), [&animationName]( const AnimationEntry& entry ) { return entry.animationName == animationName; } );
+	return it != data.animations.end() ? &*it : nullptr;
+}
+
+AnimationEntry* FindAnimation( MarkerData& data, const std::string& animationName )
+{
+	return const_cast<AnimationEntry*>( FindAnimation( std::as_const( data ), animationName ) ); // NOLINT(cppcoreguidelines-pro-type-const-cast): shares the lookup with the const overload
+}
+
+namespace
+{
+
+/** Converts the tracks of an animation to the structures of a CAM file. */
+cmf::cam::AnimationMarkers ToFileAnimation( const AnimationEntry& entry, cmf::MemoryAllocator& allocator )
+{
+	cmf::cam::AnimationMarkers animation;
+	animation.animationName = allocator.AllocateString( entry.animationName );
+	for( const auto& track : entry.tracks )
 	{
 		cmf::cam::Track fileTrack;
 		fileTrack.name = allocator.AllocateString( track.name );
@@ -118,7 +142,43 @@ bool SaveMarkerData( const MarkerData& data, std::vector<uint8_t>& file, std::st
 			fileRange.numericArgument = range.numericArgument;
 			cmf::Modify( fileTrack.ranges, allocator ).push_back( fileRange );
 		}
-		cmf::Modify( markers.tracks, allocator ).push_back( fileTrack );
+		cmf::Modify( animation.tracks, allocator ).push_back( fileTrack );
+	}
+	return animation;
+}
+
+/** Converts the tracks of an animation of a CAM file. */
+AnimationEntry FromFileAnimation( const cmf::cam::AnimationMarkers& animation )
+{
+	AnimationEntry entry;
+	entry.animationName = cmf::ToStdString( animation.animationName );
+	for( const auto& fileTrack : animation.tracks )
+	{
+		Track track;
+		track.name = cmf::ToStdString( fileTrack.name );
+		for( const auto& marker : fileTrack.markers )
+		{
+			track.markers.push_back( { marker.time, cmf::ToStdString( marker.name ), cmf::ToStdString( marker.stringArgument ), marker.numericArgument } );
+		}
+		for( const auto& range : fileTrack.ranges )
+		{
+			track.ranges.push_back( { range.beginTime, range.endTime, cmf::ToStdString( range.name ), cmf::ToStdString( range.stringArgument ), range.numericArgument } );
+		}
+		entry.tracks.push_back( std::move( track ) );
+	}
+	return entry;
+}
+
+}
+
+bool SaveMarkerData( const MarkerData& data, std::vector<uint8_t>& file, std::string& error )
+{
+	cmf::MemoryAllocator allocator;
+	cmf::cam::MarkerFile markers;
+	markers.cmfPath = allocator.AllocateString( data.cmfPath );
+	for( const auto& entry : data.animations )
+	{
+		cmf::Modify( markers.animations, allocator ).push_back( ToFileAnimation( entry, allocator ) );
 	}
 
 	cmf::Metadata metadata;
@@ -161,20 +221,10 @@ bool LoadMarkerData( const void* file, size_t size, MarkerData& data, std::strin
 	const auto& markers = cmf::cam::GetMarkerFile( aligned.data() );
 	MarkerData loaded;
 	loaded.cmfPath = cmf::ToStdString( markers.cmfPath );
-	loaded.animationName = cmf::ToStdString( markers.animationName );
-	for( const auto& fileTrack : markers.tracks )
+	// Files store the animations sorted by name
+	for( const auto& animation : markers.animations )
 	{
-		Track track;
-		track.name = cmf::ToStdString( fileTrack.name );
-		for( const auto& marker : fileTrack.markers )
-		{
-			track.markers.push_back( { marker.time, cmf::ToStdString( marker.name ), cmf::ToStdString( marker.stringArgument ), marker.numericArgument } );
-		}
-		for( const auto& range : fileTrack.ranges )
-		{
-			track.ranges.push_back( { range.beginTime, range.endTime, cmf::ToStdString( range.name ), cmf::ToStdString( range.stringArgument ), range.numericArgument } );
-		}
-		loaded.tracks.push_back( std::move( track ) );
+		loaded.animations.push_back( FromFileAnimation( animation ) );
 	}
 	if( const auto* metadata = cmf::cam::GetMetadata( aligned.data() ) )
 	{
@@ -237,16 +287,33 @@ bool LoadMarkerFile( const std::filesystem::path& path, MarkerData& data, std::s
 	return true;
 }
 
+namespace
+{
+
+/** Calls a function with every track of every animation. */
+template <typename Function>
+void ForEachTrack( const MarkerData& data, const Function& function )
+{
+	for( const auto& entry : data.animations )
+	{
+		for( const auto& track : entry.tracks )
+		{
+			function( track );
+		}
+	}
+}
+
+}
+
 std::vector<std::string> CollectMarkerNames( const MarkerData& data )
 {
 	std::set<std::string> names;
-	for( const auto& track : data.tracks )
-	{
+	ForEachTrack( data, [&names]( const Track& track ) {
 		for( const auto& marker : track.markers )
 		{
 			names.insert( marker.name );
 		}
-	}
+	} );
 	names.erase( "" );
 	return { names.begin(), names.end() };
 }
@@ -254,13 +321,12 @@ std::vector<std::string> CollectMarkerNames( const MarkerData& data )
 std::vector<std::string> CollectRangeNames( const MarkerData& data )
 {
 	std::set<std::string> names;
-	for( const auto& track : data.tracks )
-	{
+	ForEachTrack( data, [&names]( const Track& track ) {
 		for( const auto& range : track.ranges )
 		{
 			names.insert( range.name );
 		}
-	}
+	} );
 	names.erase( "" );
 	return { names.begin(), names.end() };
 }
@@ -268,8 +334,7 @@ std::vector<std::string> CollectRangeNames( const MarkerData& data )
 std::vector<std::string> CollectStringArguments( const MarkerData& data )
 {
 	std::set<std::string> arguments;
-	for( const auto& track : data.tracks )
-	{
+	ForEachTrack( data, [&arguments]( const Track& track ) {
 		for( const auto& marker : track.markers )
 		{
 			arguments.insert( marker.stringArgument );
@@ -278,15 +343,15 @@ std::vector<std::string> CollectStringArguments( const MarkerData& data )
 		{
 			arguments.insert( range.stringArgument );
 		}
-	}
+	} );
 	arguments.erase( "" );
 	return { arguments.begin(), arguments.end() };
 }
 
-std::string MakeUniqueTrackName( const MarkerData& data, const std::string& base )
+std::string MakeUniqueTrackName( const std::vector<Track>& tracks, const std::string& base )
 {
-	const auto taken = [&data]( const std::string& name ) {
-		return std::any_of( data.tracks.begin(), data.tracks.end(), [&name]( const Track& track ) { return track.name == name; } );
+	const auto taken = [&tracks]( const std::string& name ) {
+		return std::any_of( tracks.begin(), tracks.end(), [&name]( const Track& track ) { return track.name == name; } );
 	};
 	if( !taken( base ) )
 	{

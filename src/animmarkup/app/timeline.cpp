@@ -168,7 +168,7 @@ float Timeline::GetEndTime() const
 		return m_context->animation->GetDuration();
 	}
 	float end = 0.f;
-	for( const auto& track : m_context->session->GetData().tracks )
+	for( const auto& track : m_context->session->GetTracks() )
 	{
 		for( const auto& marker : track.markers )
 		{
@@ -185,7 +185,7 @@ float Timeline::GetEndTime() const
 std::optional<float> Timeline::FindNeighbor( bool next ) const
 {
 	std::vector<float> times;
-	const auto& tracks = m_context->session->GetData().tracks;
+	const auto& tracks = m_context->session->GetTracks();
 	for( uint32_t t = 0; t < tracks.size(); ++t )
 	{
 		AddTimes( tracks[t], t, {}, times );
@@ -229,7 +229,7 @@ void Timeline::OnPlayed( float from, float to, bool wrapped )
 		return;
 	}
 	const auto now = ImGui::GetTime();
-	const auto& tracks = m_context->session->GetData().tracks;
+	const auto& tracks = m_context->session->GetTracks();
 	for( uint32_t t = 0; t < tracks.size(); ++t )
 	{
 		for( uint32_t i = 0; i < tracks[t].markers.size(); ++i )
@@ -255,7 +255,7 @@ float Timeline::Snap( float time, const std::vector<ItemRef>& dragged ) const
 	{
 		targets.push_back( m_context->animation->GetDuration() );
 	}
-	const auto& tracks = m_context->session->GetData().tracks;
+	const auto& tracks = m_context->session->GetTracks();
 	for( uint32_t t = 0; t < tracks.size(); ++t )
 	{
 		AddTimes( tracks[t], t, dragged, targets );
@@ -365,12 +365,13 @@ void Timeline::DrawPlaybackBar()
 	ImGui::SetCursorPosX( ImGui::GetCursorPosX() + std::max( ImGui::GetContentRegionAvail().x - rightWidth, 0.f ) );
 	const auto track = [&session]() {
 		const auto& selection = session.GetSelection();
-		if( session.GetData().tracks.empty() )
+		if( session.GetTracks().empty() )
 		{
 			return session.AddTrack();
 		}
-		return std::min( selection.track.value_or( 0 ), static_cast<uint32_t>( session.GetData().tracks.size() - 1 ) );
+		return std::min( selection.track.value_or( 0 ), static_cast<uint32_t>( session.GetTracks().size() - 1 ) );
 	};
+	ImGui::BeginDisabled( session.GetAnimation() == nullptr );
 	if( ImGui::Button( "Add Marker" ) )
 	{
 		const ScopedEdit edit( session );
@@ -384,6 +385,7 @@ void Timeline::DrawPlaybackBar()
 		session.AddRange( track(), playback.time, playback.time + GetGridStep() * NEW_RANGE_GRID_STEPS );
 	}
 	tooltip( "Add a range at the playhead to the selected track. Ctrl+drag in a lane to add one there." );
+	ImGui::EndDisabled();
 	ImGui::SameLine();
 	if( ImGui::Button( "Fit" ) )
 	{
@@ -478,7 +480,12 @@ void Timeline::DrawRuler( float laneLeft, float laneRight )
 
 	// Header column: the splitter that changes its width
 	drawList.AddRectFilled( origin, { laneLeft, origin.y + height }, RULER_COLOR );
-	drawList.AddText( { origin.x + ImGui::GetStyle().FramePadding.x, origin.y + ( height - fontSize ) * HALF }, DIM_TEXT_COLOR, "Tracks" );
+	// The header names the animation whose tracks are shown
+	const auto& animation = m_context->session->GetAnimationName();
+	const auto header = animation.empty() ? std::string( "Tracks" ) : "Tracks of " + animation;
+	drawList.PushClipRect( origin, { laneLeft, origin.y + height }, true );
+	drawList.AddText( { origin.x + ImGui::GetStyle().FramePadding.x, origin.y + ( height - fontSize ) * HALF }, DIM_TEXT_COLOR, header.c_str() );
+	drawList.PopClipRect();
 	const auto splitter = SPLITTER_WIDTH * m_context->uiScale;
 	ImGui::SetCursorScreenPos( { laneLeft - splitter, origin.y } );
 	ImGui::InvisibleButton( "##headerSplitter", { splitter, height } );
@@ -552,7 +559,7 @@ void Timeline::DrawLanes( float headerWidth, float laneRight )
 {
 	auto& session = *m_context->session;
 	const auto& io = ImGui::GetIO();
-	const auto& data = session.GetData();
+	const auto& tracks = session.GetTracks();
 	const auto fontSize = ImGui::GetFontSize();
 	const auto markerStrip = fontSize * MARKER_STRIP_HEIGHT;
 	const auto rowHeight = fontSize * RANGE_ROW_HEIGHT;
@@ -574,9 +581,9 @@ void Timeline::DrawLanes( float headerWidth, float laneRight )
 	m_lanes.clear();
 	m_items.clear();
 	auto y = origin.y;
-	for( uint32_t t = 0; t < data.tracks.size(); ++t )
+	for( uint32_t t = 0; t < tracks.size(); ++t )
 	{
-		const auto& track = data.tracks[t];
+		const auto& track = tracks[t];
 		LaneLayout lane;
 		uint32_t rowCount = 0;
 		lane.rangeRows = AssignRangeRows( track.ranges, rowCount );
@@ -601,13 +608,13 @@ void Timeline::DrawLanes( float headerWidth, float laneRight )
 	const auto lanesBottom = y;
 
 	// Headers
-	for( uint32_t t = 0; t < data.tracks.size(); ++t )
+	for( uint32_t t = 0; t < tracks.size(); ++t )
 	{
 		DrawTrackHeader( t, { origin.x, m_lanes[t].top }, { origin.x + headerWidth, m_lanes[t].bottom } );
 	}
 	if( m_drag == Drag::ReorderTrack && !ImGui::IsMouseDown( ImGuiMouseButton_Left ) )
 	{
-		const auto target = HitLane( io.MousePos.y ).value_or( io.MousePos.y < origin.y ? 0 : static_cast<uint32_t>( data.tracks.size() - 1 ) );
+		const auto target = HitLane( io.MousePos.y ).value_or( io.MousePos.y < origin.y ? 0 : static_cast<uint32_t>( tracks.size() - 1 ) );
 		session.MoveTrack( m_dragTrack, target );
 		m_drag = Drag::None;
 	}
@@ -618,7 +625,7 @@ void Timeline::DrawLanes( float headerWidth, float laneRight )
 	HandleLaneInput( inputMin, inputMax );
 
 	auto& drawList = *ImGui::GetWindowDrawList();
-	for( uint32_t t = 0; t < data.tracks.size(); ++t )
+	for( uint32_t t = 0; t < tracks.size(); ++t )
 	{
 		DrawLane( drawList, t, m_lanes[t], m_laneLeft, laneRight );
 	}
@@ -652,14 +659,17 @@ void Timeline::DrawLanes( float headerWidth, float laneRight )
 
 	// The button to add tracks below the lanes
 	ImGui::SetCursorScreenPos( { origin.x + padding, lanesBottom + padding } );
+	const bool hasAnimation = session.GetAnimation() != nullptr;
+	ImGui::BeginDisabled( !hasAnimation );
 	if( ImGui::SmallButton( "+ Add Track" ) )
 	{
 		session.AddTrack();
 	}
-	if( data.tracks.empty() )
+	ImGui::EndDisabled();
+	if( tracks.empty() )
 	{
 		ImGui::SetCursorScreenPos( { m_laneLeft + padding, lanesBottom + padding } );
-		ImGui::TextDisabled( "Add a track to add markers to it." );
+		ImGui::TextDisabled( hasAnimation ? "Add a track to add markers to it." : "Add an animation in the File panel to add markers to it." );
 	}
 	ImGui::EndChild();
 }
@@ -726,7 +736,7 @@ void Timeline::DrawTrackHandle( uint32_t track, const ImVec2& min, const ImVec2&
 void Timeline::DrawTrackName( uint32_t track, const ImVec2& min, const ImVec2& max, float centerY )
 {
 	auto& session = *m_context->session;
-	const auto& data = session.GetData();
+	const auto& tracks = session.GetTracks();
 	if( m_renamedTrack == track )
 	{
 		ImGui::SetCursorScreenPos( { min.x, centerY - ImGui::GetFrameHeight() * HALF } );
@@ -756,16 +766,16 @@ void Timeline::DrawTrackName( uint32_t track, const ImVec2& min, const ImVec2& m
 	if( ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) )
 	{
 		m_renamedTrack = track;
-		m_renameText = data.tracks[track].name;
+		m_renameText = tracks[track].name;
 		m_focusRename = true;
 	}
 	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
 	{
-		ImGui::SetTooltip( "%s\n%zu markers, %zu ranges\nDouble-click to rename", data.tracks[track].name.c_str(), data.tracks[track].markers.size(), data.tracks[track].ranges.size() );
+		ImGui::SetTooltip( "%s\n%zu markers, %zu ranges\nDouble-click to rename", tracks[track].name.c_str(), tracks[track].markers.size(), tracks[track].ranges.size() );
 	}
 	auto& drawList = *ImGui::GetWindowDrawList();
 	drawList.PushClipRect( min, max, true );
-	drawList.AddText( { min.x, centerY - ImGui::GetFontSize() * HALF }, TEXT_COLOR, data.tracks[track].name.c_str() );
+	drawList.AddText( { min.x, centerY - ImGui::GetFontSize() * HALF }, TEXT_COLOR, tracks[track].name.c_str() );
 	drawList.PopClipRect();
 }
 
@@ -1078,7 +1088,7 @@ bool Timeline::IsPastEnd( float time ) const
 void Timeline::DrawRanges( ImDrawList& drawList, uint32_t track ) const
 {
 	const auto& session = *m_context->session;
-	const auto& ranges = session.GetData().tracks[track].ranges;
+	const auto& ranges = session.GetTracks()[track].ranges;
 	const auto fontSize = ImGui::GetFontSize();
 	const auto rounding = fontSize * HALF * HALF;
 	// Names go inside the ranges, clipped to them
@@ -1102,7 +1112,7 @@ void Timeline::DrawRanges( ImDrawList& drawList, uint32_t track ) const
 void Timeline::DrawMarkers( ImDrawList& drawList, uint32_t track, const LaneLayout& lane, float right ) const
 {
 	const auto& session = *m_context->session;
-	const auto& markers = session.GetData().tracks[track].markers;
+	const auto& markers = session.GetTracks()[track].markers;
 	const auto fontSize = ImGui::GetFontSize();
 	// Markers in time order, so that a name is drawn only when it fits before the next marker
 	std::vector<uint32_t> order( markers.size() );
@@ -1153,12 +1163,12 @@ void Timeline::DrawFlash( ImDrawList& drawList, const ItemRef& item, const ImVec
 void Timeline::ShowItemTooltip( const ItemRef& item ) const
 {
 	const auto& session = *m_context->session;
-	const auto& data = session.GetData();
+	const auto& tracks = session.GetTracks();
 	ImGui::BeginTooltip();
 	if( const auto* marker = session.GetMarker( item ) )
 	{
 		ImGui::Text( "Marker %s", marker->name.c_str() );
-		ImGui::TextDisabled( "%.3f s, track %s", static_cast<double>( marker->time ), data.tracks[item.track].name.c_str() );
+		ImGui::TextDisabled( "%.3f s, track %s", static_cast<double>( marker->time ), tracks[item.track].name.c_str() );
 		if( !marker->stringArgument.empty() || marker->numericArgument != 0.f )
 		{
 			ImGui::Text( "Arguments: \"%s\", %g", marker->stringArgument.c_str(), static_cast<double>( marker->numericArgument ) );
@@ -1167,7 +1177,7 @@ void Timeline::ShowItemTooltip( const ItemRef& item ) const
 	else if( const auto* range = session.GetRange( item ) )
 	{
 		ImGui::Text( "Range %s", range->name.c_str() );
-		ImGui::TextDisabled( "%.3f s - %.3f s, track %s", static_cast<double>( range->beginTime ), static_cast<double>( range->endTime ), data.tracks[item.track].name.c_str() );
+		ImGui::TextDisabled( "%.3f s - %.3f s, track %s", static_cast<double>( range->beginTime ), static_cast<double>( range->endTime ), tracks[item.track].name.c_str() );
 		if( !range->stringArgument.empty() || range->numericArgument != 0.f )
 		{
 			ImGui::Text( "Arguments: \"%s\", %g", range->stringArgument.c_str(), static_cast<double>( range->numericArgument ) );
