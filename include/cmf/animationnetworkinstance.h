@@ -29,6 +29,9 @@ struct StateMachineState;
 struct StateMachineLayer;
 struct SyncGroupState;
 struct BlendSpaceState;
+struct RuntimeNodeState;
+struct RuntimeSlot;
+struct EventSource;
 enum class PoseOpType : uint8_t;
 }
 
@@ -88,9 +91,13 @@ struct AnimationMarkerRangeEvent
 * Animations played with CAM files report their markers and marker ranges to listeners: see AddMarkerListener,
 * AddRangeBeginListener and AddRangeEndListener.
 *
-* All instance data is stored in a single memory allocation made by the constructor; Update and Evaluate don't
-* allocate memory. The exception is the event buffer of networks with markers: Update grows it while it is too small
-* for the events of an update and reuses it afterwards. Instances of the same network can be used on different threads
+* RuntimeAnimation nodes play animations chosen at runtime over their pose input: see PlayRuntimeAnimation.
+*
+* All instance data is stored in memory allocated by the constructor; Update and Evaluate don't allocate memory. The
+* exceptions are the event buffer of networks with markers and the playback state of animations played on
+* RuntimeAnimation nodes: Update grows them while they are too small and reuses them afterwards. Update releases the
+* animations played on RuntimeAnimation nodes once they have blended out, which frees them if nothing else references
+* them. Instances of the same network can be used on different threads
 * at the same time; a single instance must not be used by several threads at once.
 *
 * The network must be ready (AnimationNetwork::IsReady) when the instance is created, must outlive the instance and
@@ -278,6 +285,93 @@ public:
 	*/
 	CARBON_MESH_EXPORT ListenerId AddMarkerListener( MarkerListener listener );
 
+	/** Value returned by FindRuntimeAnimationNode for unknown names. */
+	static constexpr uint32_t INVALID_RUNTIME_NODE = can::NO_INDEX;
+
+	/** @brief How PlayRuntimeAnimation plays an animation. */
+	struct RuntimeAnimationSettings
+	{
+		/** Playback speed; 1 plays at the speed of the animation, negative values play it backwards. A non-looping
+		* animation played backwards ends at its start. */
+		float speed = 1.f;
+		/** Time in seconds over which the animation fades in over the pose input of the node, and over the animation
+		* the node played before; 0 starts at full weight. */
+		float blendInTime = 0.f;
+		/** Time in seconds over which a non-looping animation fades out before it ends, so that it has faded out
+		* completely when it reaches its end; 0 plays it at full weight until its end. When the blend times add up to
+		* more than the playback time of the animation, both are scaled down to fit it. Looping animations play until
+		* they are stopped and ignore it. */
+		float blendOutTime = 0.f;
+		/** Time in seconds in the animation to start at; it is clamped to the duration of the animation, or wrapped
+		* for looping animations. */
+		float startTime = 0.f;
+		/** Play the animation in a loop until StopRuntimeAnimation is called or another animation is played. */
+		bool loop = false;
+	};
+
+	/** @brief Playback state of a RuntimeAnimation node, see GetRuntimeAnimationState. */
+	struct RuntimeAnimationState
+	{
+		/** The animation played last, or nullptr if the node plays no animation. */
+		const RuntimeAnimation* animation = nullptr;
+		/** Local time in the animation. */
+		float time = 0.f;
+		/** Weight of the animation over the pose input of the node: it rises while the animation blends in and falls
+		* while it blends out. */
+		float weight = 0.f;
+	};
+
+	/** @brief Returns the index of the RuntimeAnimation node with a name, or INVALID_RUNTIME_NODE. Only nodes of the
+	* network the instance was created for are found, not the nodes of the networks it references. Look up indices once
+	* and use them with the functions that take one. */
+	[[nodiscard]] CARBON_MESH_EXPORT uint32_t FindRuntimeAnimationNode( std::string_view name ) const;
+
+	/** @brief Plays an animation on a RuntimeAnimation node, starting at the next Update.
+	*
+	* The animation replaces the pose input of the node for the bones and blend shapes it animates, faded in over
+	* RuntimeAnimationSettings::blendInTime; the other bones and blend shapes keep the pose input. An animation the node
+	* was playing fades out over the same time while the new animation fades in. The node plays at most two animations:
+	* playing a third one while a previous one is still fading out drops the one that is fading out at once.
+	*
+	* The animation keeps playing whether or not the node contributes to the pose, and it reports its markers and
+	* ranges like the animations of AnimationSample nodes while it does. The instance keeps a reference to the
+	* animation until it has faded out. Calls before an Update replace each other: only the last Play or Stop call on a
+	* node takes effect.
+	* @param node Index of the node, see FindRuntimeAnimationNode.
+	* @param animation Animation prepared by the network of the instance, see AnimationNetwork::PrepareRuntimeAnimation.
+	* @param settings How the animation is played.
+	* @return false if the instance is invalid, there is no such node or the animation is nullptr or was prepared by
+	* another network or before the network was loaded again.
+	*/
+	CARBON_MESH_EXPORT bool PlayRuntimeAnimation( uint32_t node, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings );
+
+	/** @brief Plays an animation on the RuntimeAnimation node with a name; see the overload taking a node index. */
+	CARBON_MESH_EXPORT bool PlayRuntimeAnimation( std::string_view name, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings );
+
+	/** @brief Fades out the animations a RuntimeAnimation node plays over blendOutTime seconds, starting at the next
+	* Update; 0 stops them at once. Animations that already fade out faster keep doing so.
+	* @return false if the instance is invalid or there is no such node.
+	*/
+	CARBON_MESH_EXPORT bool StopRuntimeAnimation( uint32_t node, float blendOutTime );
+
+	/** @brief Stops the animations of the RuntimeAnimation node with a name; see the overload taking a node index. */
+	CARBON_MESH_EXPORT bool StopRuntimeAnimation( std::string_view name, float blendOutTime );
+
+	/** @brief Returns true if a RuntimeAnimation node plays an animation, including animations that fade in or out
+	* and an animation that PlayRuntimeAnimation asked it to play at the next Update. Once it returns false, the instance
+	* holds no reference to the animations played on the node. */
+	[[nodiscard]] CARBON_MESH_EXPORT bool IsRuntimeAnimationPlaying( uint32_t node ) const;
+
+	/** @brief Returns true if the RuntimeAnimation node with a name plays an animation; see the overload taking a node
+	* index. */
+	[[nodiscard]] CARBON_MESH_EXPORT bool IsRuntimeAnimationPlaying( std::string_view name ) const;
+
+	/** @brief Returns the playback state of the animation a RuntimeAnimation node started last, as decided by the last
+	* Update. A node whose animations have faded out, or that plays none, has no animation and weight 0.
+	* @return false if the instance is invalid or there is no such node.
+	*/
+	[[nodiscard]] CARBON_MESH_EXPORT bool GetRuntimeAnimationState( uint32_t node, RuntimeAnimationState& state ) const;
+
 	/** @brief Removes a listener added with AddMarkerListener.
 	* @return false if there is no such listener.
 	*/
@@ -377,6 +471,7 @@ private:
 	void MarkRandomSwitchInputs( uint32_t opIndex, bool needed );
 	void MarkStateMachineInputs( uint32_t opIndex, bool needed );
 	void MarkBlendSpaceInputs( uint32_t opIndex, bool needed );
+	void MarkRuntimeAnimationInputs( uint32_t opIndex, bool needed );
 
 	bool SampleCycles( uint32_t opIndex );
 	bool NeverCycles( uint32_t opIndex );
@@ -386,6 +481,7 @@ private:
 	bool RandomSwitchCycles( uint32_t opIndex );
 	bool StateMachineCycles( uint32_t opIndex );
 	bool BlendSpaceCycles( uint32_t opIndex );
+	bool RuntimeAnimationCycles( uint32_t opIndex );
 
 	void ExecuteSample( uint32_t opIndex );
 	void ExecuteRestPose( uint32_t opIndex );
@@ -394,6 +490,8 @@ private:
 	void ExecuteSelection( uint32_t opIndex );
 	void ExecuteStateMachine( uint32_t opIndex );
 	void ExecuteBlendSpace( uint32_t opIndex );
+	void ExecuteRuntimeAnimation( uint32_t opIndex );
+	static void ApplyRuntimeSlot( detail::RuntimeSlot& slot, float weight, Transform* output, float* blendShapes );
 	void ExecuteAdditiveBlendSpace( uint32_t opIndex );
 	void ExecuteAdditiveBlendSpaceShapes( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha );
 	void UpdateStateMachines( float deltaTime );
@@ -405,12 +503,25 @@ private:
 	void CollectEvents();
 	void CollectSampleEvents( uint32_t sampleIndex );
 	void NumberMarkerCrossings( size_t firstEvent );
-	void WalkMarkers( uint32_t sampleIndex, float start, float distance, bool closedStart, float fractionOffset, float fractionScale );
-	void CollectCrossedMarkers( uint32_t sampleIndex, const detail::MarkerWalk& walk );
-	void CollectCrossedRanges( uint32_t sampleIndex, const detail::MarkerWalk& walk );
-	void JoinRanges( uint32_t sampleIndex, float time, float fraction );
-	void ReleaseRanges( uint32_t sampleIndex, float fraction );
-	void SetRangeHeld( uint32_t sampleIndex, uint32_t rangeIndex, bool held, float fraction );
+	[[nodiscard]] detail::EventSource GetSampleEventSource( uint32_t sampleIndex );
+	[[nodiscard]] static detail::EventSource GetRuntimeEventSource( const detail::CompiledNetwork& compiled, detail::RuntimeSlot& slot );
+	void WalkMarkers( const detail::EventSource& source, float start, float distance, bool closedStart, float fractionOffset, float fractionScale );
+	void CollectCrossedMarkers( const detail::EventSource& source, const detail::MarkerWalk& walk );
+	void CollectCrossedRanges( const detail::EventSource& source, const detail::MarkerWalk& walk );
+	void JoinRanges( const detail::EventSource& source, float time, float fraction );
+	void ReleaseRanges( const detail::EventSource& source, float fraction );
+	void SetRangeHeld( const detail::EventSource& source, uint32_t rangeIndex, bool held, float fraction );
+	[[nodiscard]] uint32_t& GetRangeCount( const detail::EventRecord& event );
+	void ApplyRuntimeCommands();
+	void StartRuntimeAnimation( uint32_t nodeIndex );
+	static void StopRuntimeSlot( detail::RuntimeSlot& slot, float time );
+	void DropRuntimeSlot( detail::RuntimeNodeState& node, uint32_t slotIndex );
+	void AdvanceRuntimeAnimations( float deltaTime );
+	void CollectRuntimeEvents();
+	void ReleaseRuntimeSlots();
+	[[nodiscard]] static const detail::RuntimeAnimationData& GetRuntimeData( const RuntimeAnimation& animation );
+	[[nodiscard]] detail::RuntimeNodeState* GetRuntimeNode( uint32_t node );
+	[[nodiscard]] const detail::RuntimeNodeState* GetRuntimeNode( uint32_t node ) const;
 	void ApplyEvents();
 	void DispatchEvents();
 	ListenerId AddListener( detail::EventKind kind, MarkerListener markerListener, RangeListener rangeListener );
@@ -453,6 +564,13 @@ private:
 	uint8_t* m_rangeStates = nullptr;
 	/** For each range of the network, the number of samples inside it. */
 	uint32_t* m_rangeCounts = nullptr;
+	/** State of each RuntimeAnimation node of the network. */
+	std::vector<detail::RuntimeNodeState> m_runtimeNodes;
+	/** Number of samples and runtime animations inside each range of runtime animations that don't use the marker sets
+	* of the network, by animation and range index. */
+	std::vector<std::pair<std::pair<const detail::RuntimeAnimationData*, uint32_t>, uint32_t>> m_runtimeRangeCounts;
+	/** Runtime animations dropped in the current update; they are released once their events are reported. */
+	std::vector<std::shared_ptr<const RuntimeAnimation>> m_droppedRuntimeAnimations;
 	/** Events of the current update: collected per sample, then sorted and turned into the events listeners receive. */
 	std::vector<detail::EventRecord> m_collectedEvents;
 	std::vector<detail::EventRecord> m_events;

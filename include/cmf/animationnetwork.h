@@ -25,9 +25,51 @@ struct CompiledNetwork;
 struct LoadedNetwork;
 struct LoadedNetworkFile;
 struct NetworkAccess;
+struct RuntimeAnimationData;
 }
 
+class AnimationNetwork;
 class AnimationNetworkInstance;
+
+/** @brief An animation prepared for the RuntimeAnimation nodes of an AnimationNetwork, see
+* AnimationNetwork::PrepareRuntimeAnimation and AnimationNetworkInstance::PlayRuntimeAnimation.
+*
+* The animation is bound to the bones and blend shapes of the network that prepared it and can only be played on
+* instances of that network while it isn't loaded again. It doesn't change after it is prepared, so it can be played on
+* any number of instances at the same time, also from several threads. Instances keep a reference to the animations they
+* play until these have blended out.
+*
+* The object points into the CMF animation and the CAM markers it was prepared from: they must stay valid as long as
+* the object exists.
+*/
+class RuntimeAnimation
+{
+public:
+	CARBON_MESH_EXPORT ~RuntimeAnimation();
+
+	RuntimeAnimation( const RuntimeAnimation& ) = delete;
+	RuntimeAnimation( RuntimeAnimation&& ) = delete;
+	RuntimeAnimation& operator=( const RuntimeAnimation& ) = delete;
+	RuntimeAnimation& operator=( RuntimeAnimation&& ) = delete;
+
+	/** @brief Returns the name of the animation in its CMF file. */
+	[[nodiscard]] CARBON_MESH_EXPORT std::string_view GetName() const;
+
+	/** @brief Returns the duration of the animation in seconds. */
+	[[nodiscard]] CARBON_MESH_EXPORT float GetDuration() const;
+
+	/** @brief Returns true if the animation reports markers and marker ranges to the listeners of the instances that
+	* play it (see AnimationNetworkInstance::AddMarkerListener). */
+	[[nodiscard]] CARBON_MESH_EXPORT bool HasMarkers() const;
+
+private:
+	friend class AnimationNetwork;
+	friend class AnimationNetworkInstance;
+
+	explicit RuntimeAnimation( std::unique_ptr<detail::RuntimeAnimationData> data );
+
+	std::unique_ptr<detail::RuntimeAnimationData> m_data;
+};
 
 /** @brief Type of an animation network node. See can::v1::NodeType for the sockets of each type. */
 using AnimationNodeType = can::NodeType;
@@ -343,6 +385,23 @@ public:
 	* external one if its asset is loaded and the animation is found. Returns nullptr otherwise. For a CAM asset, the
 	* animation is looked up in the CMF file the CAM file references. */
 	[[nodiscard]] CARBON_MESH_EXPORT const Animation* GetAnimation( const can::AnimationSampleNode& node ) const;
+
+	/** @brief Prepares an animation to be played on the RuntimeAnimation nodes of instances of the network (see
+	* AnimationNetworkInstance::PlayRuntimeAnimation).
+	*
+	* Matches the channels of the animation to the bones of the network skeleton and to the blend shapes the network
+	* animates by name; channels of other bones and blend shapes are ignored. Prepare an animation once and play it as
+	* often as needed: preparing allocates memory and compares names, playing doesn't. The result is valid until the
+	* network is loaded again.
+	* @param animation Animation to prepare. It must stay valid as long as the result exists.
+	* @param markers Optional CAM file with the markers of the animation, found by the name of the animation. It must
+	* stay valid as long as the result exists. Without markers for the animation, it is played without markers.
+	* @param warnings Optional; receives descriptions of the problems found, such as a CAM file without markers for the
+	* animation, and why preparing failed.
+	* @return The prepared animation, or nullptr if the network isn't ready or the animation animates no bone and no
+	* blend shape of the network.
+	*/
+	[[nodiscard]] CARBON_MESH_EXPORT std::shared_ptr<const RuntimeAnimation> PrepareRuntimeAnimation( const Animation& animation, const cam::MarkerFile* markers = nullptr, std::vector<std::string>* warnings = nullptr ) const;
 
 	/** @brief Returns true if some assets are still loading. */
 	[[nodiscard]] CARBON_MESH_EXPORT bool HasPendingAssets() const;

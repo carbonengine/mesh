@@ -11,6 +11,7 @@
 #include <limits>
 #include <optional>
 #include <set>
+#include <type_traits>
 
 namespace canedit
 {
@@ -334,10 +335,15 @@ Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::Anim
 	else
 	{
 		std::visit(
-			[&json]( const auto& blend ) {
-				if constexpr( IS_BLEND_SPACE<std::decay_t<decltype( blend )>> )
+			[&json]( const auto& other ) {
+				using Settings = std::decay_t<decltype( other )>;
+				if constexpr( IS_BLEND_SPACE<Settings> )
 				{
-					WriteBlendSpace( blend, json );
+					WriteBlendSpace( other, json );
+				}
+				else if constexpr( std::is_same_v<Settings, cmf::AnimationRuntimeAnimationSettings> )
+				{
+					json["runtimeName"] = other.name;
 				}
 			},
 			settings );
@@ -816,6 +822,9 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 		break;
 	case cmf::AnimationNodeType::AdditiveBlend2D:
 		Check( SetBlendSpaceSettings( graph, id, ReadBlendSpace<cmf::AnimationAdditiveBlend2DSettings>( json ) ) );
+		break;
+	case cmf::AnimationNodeType::RuntimeAnimation:
+		Check( graph.SetRuntimeAnimationName( id, json.value( "runtimeName", "" ) ) );
 		break;
 	}
 }

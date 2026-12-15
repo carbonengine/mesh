@@ -4,9 +4,12 @@
 
 #include "animationnetworkcompiled.h"
 #include "animationnetworkformat.h"
+#include "cmf/animationmarkers.h"
 
 #include <algorithm>
+#include <map>
 #include <numeric>
+#include <string_view>
 #include <type_traits>
 
 namespace cmf
@@ -653,6 +656,25 @@ void AnimationNetwork::CollectNetworkProblems( uint32_t networkIndex, std::vecto
 	{
 		problems.errors.emplace_back( "The root graph has no Output node" );
 	}
+	// Number of RuntimeAnimation nodes with each name
+	std::map<std::string_view, uint32_t> runtimeNames;
+	for( const auto& graph : data.graphs )
+	{
+		for( const auto& runtime : graph.runtimeAnimationNodes )
+		{
+			if( !runtime.name.empty() )
+			{
+				++runtimeNames[ToStdStringView( runtime.name )];
+			}
+		}
+	}
+	for( const auto& [name, count] : runtimeNames )
+	{
+		if( count > 1 )
+		{
+			problems.errors.push_back( "RuntimeAnimation name '" + std::string( name ) + "' is used by " + std::to_string( count ) + " nodes" );
+		}
+	}
 	for( uint32_t g = 0; g < data.graphs.size(); ++g )
 	{
 		const auto& graph = data.graphs[g];
@@ -722,6 +744,12 @@ void AnimationNetwork::ValidateNode( uint32_t networkIndex, const can::Graph& gr
 	case can::NodeType::AdditiveBlend1D:
 	case can::NodeType::AdditiveBlend2D:
 		ValidateBlendSpace( networkIndex, graph, node, prefix, problems );
+		break;
+	case can::NodeType::RuntimeAnimation:
+		if( detail::GetNodeData<can::RuntimeAnimationNode>( graph, node ).name.empty() )
+		{
+			errors.push_back( prefix + "no name is set" );
+		}
 		break;
 	case can::NodeType::Output:
 	case can::NodeType::SubgraphInput:
@@ -898,6 +926,101 @@ void AnimationNetwork::ValidateNetworkReference( uint32_t networkIndex, const ca
 bool AnimationNetwork::IsReady() const
 {
 	return m_compiled != nullptr;
+}
+
+std::shared_ptr<const RuntimeAnimation> AnimationNetwork::PrepareRuntimeAnimation( const Animation& animation, const cam::MarkerFile* markers, std::vector<std::string>* warnings ) const
+{
+	const auto name = ToStdStringView( animation.name );
+	const auto warn = [warnings]( std::string warning ) {
+		if( warnings != nullptr )
+		{
+			warnings->push_back( std::move( warning ) );
+		}
+	};
+	if( !IsReady() )
+	{
+		warn( "The network is not ready" );
+		return nullptr;
+	}
+	const auto& compiled = *m_compiled;
+	auto data = std::make_unique<detail::RuntimeAnimationData>();
+	data->network = this;
+	data->loadId = m_loadId;
+	data->name = name;
+	data->duration = std::max( animation.duration, 0.f );
+	detail::BindAnimationCurves( animation, compiled.skeleton, compiled.blendShapeNames, data->vectorCurves, data->quaternionCurves, data->blendShapeCurves );
+	if( data->vectorCurves.empty() && data->quaternionCurves.empty() && data->blendShapeCurves.empty() )
+	{
+		warn( "Animation '" + std::string( name ) + "' animates no bone and no blend shape of the network" );
+		return nullptr;
+	}
+
+	// The animation hides its pose input if every bone and blend shape has a curve
+	std::vector<bool> animated( static_cast<size_t>( compiled.boneCount ) + compiled.blendShapeCount, false );
+	for( const auto& curve : data->vectorCurves )
+	{
+		animated[curve.bone] = true;
+	}
+	for( const auto& curve : data->quaternionCurves )
+	{
+		animated[curve.bone] = true;
+	}
+	for( const auto& curve : data->blendShapeCurves )
+	{
+		animated[compiled.boneCount + curve.bone] = true;
+	}
+	data->coversPose = std::all_of( animated.begin(), animated.end(), []( bool value ) { return value; } );
+
+	if( markers != nullptr )
+	{
+		data->markers = cam::FindAnimationMarkers( *markers, name );
+		if( data->markers == nullptr )
+		{
+			warn( "The CAM file has no markers for animation '" + std::string( name ) + "'; it is played without markers" );
+		}
+	}
+	if( data->markers != nullptr )
+	{
+		detail::AppendMarkerInfos( *data->markers, data->duration, data->markerInfos, data->rangeInfos );
+		// Animations of the network that play the same markers with the same times report them in the same way
+		for( uint32_t s = 0; s < compiled.markerSetCount; ++s )
+		{
+			const auto& set = compiled.markerSets[s];
+			const auto sameMarkers = set.markers == data->markers && set.markerCount == data->markerInfos.size() && set.rangeCount == data->rangeInfos.size();
+			const auto sameMarker = []( const detail::MarkerInfo& a, const detail::MarkerInfo& b ) { return a.marker == b.marker && a.time == b.time; };
+			const auto sameRange = []( const detail::RangeInfo& a, const detail::RangeInfo& b ) { return a.range == b.range && a.beginTime == b.beginTime && a.endTime == b.endTime; };
+			if( sameMarkers && std::equal( data->markerInfos.begin(), data->markerInfos.end(), compiled.markers + set.firstMarker, sameMarker ) && std::equal( data->rangeInfos.begin(), data->rangeInfos.end(), compiled.ranges + set.firstRange, sameRange ) )
+			{
+				data->compiledMarkerSet = s;
+				data->markerInfos.clear();
+				data->rangeInfos.clear();
+				break;
+			}
+		}
+	}
+	return std::shared_ptr<const RuntimeAnimation>( new RuntimeAnimation( std::move( data ) ) );
+}
+
+RuntimeAnimation::RuntimeAnimation( std::unique_ptr<detail::RuntimeAnimationData> data ) :
+	m_data( std::move( data ) )
+{
+}
+
+RuntimeAnimation::~RuntimeAnimation() = default;
+
+std::string_view RuntimeAnimation::GetName() const
+{
+	return m_data->name;
+}
+
+float RuntimeAnimation::GetDuration() const
+{
+	return m_data->duration;
+}
+
+bool RuntimeAnimation::HasMarkers() const
+{
+	return m_data->markers != nullptr;
 }
 
 AnimationNodeTypeInfo GetAnimationNodeTypeInfo( AnimationNodeType type )

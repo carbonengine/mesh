@@ -3,6 +3,7 @@
 #include "session.h"
 
 #include "blendSpaces.h"
+#include "runtimeAnimations.h"
 
 #include <algorithm>
 #include <cmath>
@@ -599,6 +600,11 @@ cmf::AnimationNodeId EditorSession::AddNode( cmf::AnimationNodeType type, Vec2 p
 	const auto id = graph.AddNode( type );
 	if( id.IsSet() )
 	{
+		if( type == cmf::AnimationNodeType::RuntimeAnimation )
+		{
+			// Names must be unique in the network
+			graph.SetRuntimeAnimationName( id, MakeUniqueRuntimeAnimationName( m_document->GetNetwork() ) );
+		}
 		m_document->SetNodePosition( graph, id, position );
 		Select( id );
 	}

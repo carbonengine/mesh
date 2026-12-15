@@ -11,6 +11,8 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <utility>
 
 namespace cmf
 {
@@ -35,10 +37,13 @@ struct EventRecord
 	float fraction = 0.f;
 	/** Marker markers: sum of the weights of the samples that crossed it. */
 	float weight = 0.f;
-	/** Index in CompiledNetwork::markers or ranges. */
+	/** Index in CompiledNetwork::markers or ranges, or in RuntimeAnimationData::markerInfos or rangeInfos of runtime. */
 	uint32_t index = 0;
-	/** Index in CompiledNetwork::markerSets. */
+	/** Index in CompiledNetwork::markerSets; unused for events of runtime. */
 	uint32_t set = 0;
+	/** The runtime animation with its own markers the event comes from, or nullptr for markers and ranges of the
+	* network. */
+	const RuntimeAnimationData* runtime = nullptr;
 	/** Number of times the sample crossed the marker earlier in the update; crossings of different samples with the
 	* same number are merged. */
 	uint32_t occurrence = 0;
@@ -118,6 +123,98 @@ struct MarkerWalk
 	}
 };
 
+/** The markers and ranges of a playing animation, a sample or a runtime animation, and where it keeps its range
+* states. */
+struct EventSource
+{
+	/** Markers sorted by time and ranges of the animation. */
+	const MarkerInfo* markers = nullptr;
+	uint32_t markerCount = 0;
+	const RangeInfo* ranges = nullptr;
+	uint32_t rangeCount = 0;
+	/** Index of the first marker and range in the arrays of the network, or of the runtime animation. */
+	uint32_t firstMarker = 0;
+	uint32_t firstRange = 0;
+	/** Index in CompiledNetwork::markerSets, unused for runtime animations with their own markers. */
+	uint32_t set = 0;
+	/** The runtime animation with its own markers, or nullptr. */
+	const RuntimeAnimationData* runtime = nullptr;
+	/** For each range, 1 if the animation is inside it. */
+	uint8_t* held = nullptr;
+	float duration = 0.f;
+	bool loop = false;
+	/** Weight of the animation in the pose decided by the update. */
+	float weight = 0.f;
+};
+
+/** A runtime animation is inside its ranges (see SampleEventState). */
+constexpr uint8_t RUNTIME_EVENT_ACTIVE = 1;
+/** A runtime animation started and hasn't moved since; the markers at its start fire when it becomes active. */
+constexpr uint8_t RUNTIME_EVENT_START_PENDING = 2;
+
+/** An animation played on a RuntimeAnimation node. */
+struct RuntimeSlot
+{
+	/** The animation, or nullptr for a free slot. */
+	std::shared_ptr<const RuntimeAnimation> animation;
+	/** Local time in the animation. */
+	float time = 0.f;
+	float speed = 1.f;
+	/** Blend times, scaled down to fit the playback time of non-looping animations. */
+	float blendInTime = 0.f;
+	float blendOutTime = 0.f;
+	/** Time since the animation started to blend in. */
+	float elapsed = 0.f;
+	/** While stopping: the highest weight the animation can have, falling by stopRate per second. */
+	float stopWeight = 1.f;
+	float stopRate = 0.f;
+	/** Weight over the pose input of the node, decided by the last update. */
+	float weight = 0.f;
+	/** Weight in the pose decided by the last update: weight, scaled by the weight of the node and by the animations
+	* above it that cover the pose. */
+	float poseWeight = 0.f;
+	/** Distance the animation moved in the current update. */
+	float travel = 0.f;
+	/** Local time at the end of the last update whose events were collected. */
+	float eventTime = 0.f;
+	bool loop = false;
+	/** The animation was in an update; it doesn't move in the first one. */
+	bool started = false;
+	bool stopping = false;
+	/** A non-looping animation reached its end. */
+	bool ended = false;
+	/** RUNTIME_EVENT_* flags. */
+	uint8_t eventFlags = 0;
+	/** For each range of the animation, 1 if the animation is inside it. */
+	std::vector<uint8_t> held;
+	std::vector<CurveEvaluationCache<Vector3>> vectorCaches;
+	std::vector<CurveEvaluationCache<Vector4>> quaternionCaches;
+	std::vector<CurveEvaluationCache<float>> blendShapeCaches;
+};
+
+/** Maximum number of animations a RuntimeAnimation node plays at the same time: the current one and the one it fades
+* out. */
+constexpr uint32_t MAX_RUNTIME_SLOTS = 2;
+
+/** State of a RuntimeAnimation node. */
+struct RuntimeNodeState
+{
+	enum class Command : uint8_t
+	{
+		None,
+		Play,
+		Stop,
+	};
+
+	/** The animations played on the node, the oldest first; the first slotCount slots are used. */
+	std::array<RuntimeSlot, MAX_RUNTIME_SLOTS> slots;
+	uint32_t slotCount = 0;
+	/** Play or Stop call to apply at the next update. */
+	Command command = Command::None;
+	std::shared_ptr<const RuntimeAnimation> pendingAnimation;
+	AnimationNetworkInstance::RuntimeAnimationSettings pendingSettings;
+	float pendingBlendOutTime = 0.f;
+};
 }
 
 namespace
@@ -324,6 +421,7 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 	{
 		Reroll( i );
 	}
+	m_runtimeNodes.resize( compiled.runtimeNodeCount );
 }
 
 AnimationNetworkInstance::~AnimationNetworkInstance() = default;
@@ -384,12 +482,15 @@ void AnimationNetworkInstance::Update( float deltaTime )
 		return;
 	}
 	m_time += deltaTime;
+	m_collectedEvents.clear();
 	BeginEventTracking();
+	ApplyRuntimeCommands();
 	// Parameters occupy the first float slots
 	std::copy( m_parameters, m_parameters + m_compiled->parameterCount, m_floats );
 	m_floats[m_compiled->networkTimeSlot] = m_time;
 	EvaluateFloats();
 	AdvancePlayheads( deltaTime );
+	AdvanceRuntimeAnimations( deltaTime );
 	UpdateBlendSpaces( deltaTime );
 	UpdateStateMachines( deltaTime );
 	// Expressions may read the state times that just advanced
@@ -401,6 +502,7 @@ void AnimationNetworkInstance::Update( float deltaTime )
 	CollectEvents();
 	ApplyEvents();
 	DispatchEvents();
+	ReleaseRuntimeSlots();
 }
 
 void AnimationNetworkInstance::AdvancePlayheads( float deltaTime )
@@ -734,6 +836,8 @@ AnimationNetworkInstance::OperationHandlers AnimationNetworkInstance::GetOperati
 		return { &Instance::MarkStateMachineInputs, &Instance::StateMachineCycles, &Instance::ExecuteStateMachine };
 	case detail::PoseOpType::BlendSpace:
 		return { &Instance::MarkBlendSpaceInputs, &Instance::BlendSpaceCycles, &Instance::ExecuteBlendSpace };
+	case detail::PoseOpType::RuntimeAnimation:
+		return { &Instance::MarkRuntimeAnimationInputs, &Instance::RuntimeAnimationCycles, &Instance::ExecuteRuntimeAnimation };
 	case detail::PoseOpType::Count:
 		break;
 	}
@@ -1661,6 +1765,412 @@ bool AnimationNetworkInstance::IsSyncLeader( uint32_t graphIndex, uint32_t nodeI
 	return false;
 }
 
+const detail::RuntimeAnimationData& AnimationNetworkInstance::GetRuntimeData( const RuntimeAnimation& animation )
+{
+	return *animation.m_data;
+}
+
+detail::RuntimeNodeState* AnimationNetworkInstance::GetRuntimeNode( uint32_t node )
+{
+	return IsValid() && node < m_runtimeNodes.size() ? &m_runtimeNodes[node] : nullptr;
+}
+
+const detail::RuntimeNodeState* AnimationNetworkInstance::GetRuntimeNode( uint32_t node ) const
+{
+	return IsValid() && node < m_runtimeNodes.size() ? &m_runtimeNodes[node] : nullptr;
+}
+
+uint32_t AnimationNetworkInstance::FindRuntimeAnimationNode( std::string_view name ) const
+{
+	if( !m_compiled )
+	{
+		return INVALID_RUNTIME_NODE;
+	}
+	for( uint32_t i = 0; i < m_compiled->runtimeNodeCount; ++i )
+	{
+		if( m_compiled->runtimeNodes[i].name == name )
+		{
+			return i;
+		}
+	}
+	return INVALID_RUNTIME_NODE;
+}
+
+bool AnimationNetworkInstance::PlayRuntimeAnimation( uint32_t node, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings )
+{
+	auto* state = GetRuntimeNode( node );
+	if( state == nullptr || animation == nullptr )
+	{
+		return false;
+	}
+	const auto& data = GetRuntimeData( *animation );
+	if( data.network != m_network || data.loadId != m_loadId )
+	{
+		return false;
+	}
+	state->command = detail::RuntimeNodeState::Command::Play;
+	state->pendingAnimation = animation;
+	state->pendingSettings = settings;
+	return true;
+}
+
+bool AnimationNetworkInstance::PlayRuntimeAnimation( std::string_view name, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings )
+{
+	return PlayRuntimeAnimation( FindRuntimeAnimationNode( name ), animation, settings );
+}
+
+bool AnimationNetworkInstance::StopRuntimeAnimation( uint32_t node, float blendOutTime )
+{
+	auto* state = GetRuntimeNode( node );
+	if( state == nullptr )
+	{
+		return false;
+	}
+	state->command = detail::RuntimeNodeState::Command::Stop;
+	state->pendingAnimation.reset();
+	state->pendingBlendOutTime = blendOutTime;
+	return true;
+}
+
+bool AnimationNetworkInstance::StopRuntimeAnimation( std::string_view name, float blendOutTime )
+{
+	return StopRuntimeAnimation( FindRuntimeAnimationNode( name ), blendOutTime );
+}
+
+bool AnimationNetworkInstance::IsRuntimeAnimationPlaying( uint32_t node ) const
+{
+	const auto* state = GetRuntimeNode( node );
+	return state != nullptr && ( state->command == detail::RuntimeNodeState::Command::Play || state->slotCount > 0 );
+}
+
+bool AnimationNetworkInstance::IsRuntimeAnimationPlaying( std::string_view name ) const
+{
+	return IsRuntimeAnimationPlaying( FindRuntimeAnimationNode( name ) );
+}
+
+bool AnimationNetworkInstance::GetRuntimeAnimationState( uint32_t node, RuntimeAnimationState& state ) const
+{
+	const auto* runtime = GetRuntimeNode( node );
+	if( runtime == nullptr )
+	{
+		return false;
+	}
+	state = {};
+	if( runtime->slotCount > 0 )
+	{
+		const auto& slot = *( runtime->slots.data() + runtime->slotCount - 1 );
+		state.animation = slot.animation.get();
+		state.time = slot.time;
+		state.weight = slot.weight;
+	}
+	return true;
+}
+
+// Applies the Play and Stop calls made since the last update
+void AnimationNetworkInstance::ApplyRuntimeCommands()
+{
+	for( uint32_t n = 0; n < m_runtimeNodes.size(); ++n )
+	{
+		auto& node = m_runtimeNodes[n];
+		const auto command = node.command;
+		node.command = detail::RuntimeNodeState::Command::None;
+		switch( command )
+		{
+		case detail::RuntimeNodeState::Command::Play:
+			StartRuntimeAnimation( n );
+			break;
+		case detail::RuntimeNodeState::Command::Stop:
+			for( uint32_t i = 0; i < node.slotCount; ++i )
+			{
+				StopRuntimeSlot( *( node.slots.data() + i ), node.pendingBlendOutTime );
+			}
+			break;
+		case detail::RuntimeNodeState::Command::None:
+			break;
+		}
+	}
+}
+
+// Starts the pending animation of a node: the animations the node plays fade out while it fades in
+void AnimationNetworkInstance::StartRuntimeAnimation( uint32_t nodeIndex )
+{
+	auto& node = m_runtimeNodes[nodeIndex];
+	const auto settings = node.pendingSettings;
+	for( uint32_t i = 0; i < node.slotCount; ++i )
+	{
+		StopRuntimeSlot( *( node.slots.data() + i ), settings.blendInTime );
+	}
+	if( node.slotCount == detail::MAX_RUNTIME_SLOTS )
+	{
+		// The oldest animation is fading out already
+		DropRuntimeSlot( node, 0 );
+	}
+	auto& slot = *( node.slots.data() + node.slotCount++ );
+	slot.animation = std::move( node.pendingAnimation );
+	const auto& data = GetRuntimeData( *slot.animation );
+	const float duration = data.duration;
+	slot.loop = settings.loop;
+	slot.speed = std::isfinite( settings.speed ) ? settings.speed : 0.f;
+	slot.time = ToLocalTime( std::isfinite( settings.startTime ) ? settings.startTime : 0.f, duration, slot.loop );
+	slot.blendInTime = settings.blendInTime > 0.f ? settings.blendInTime : 0.f;
+	slot.blendOutTime = settings.blendOutTime > 0.f && !slot.loop ? settings.blendOutTime : 0.f;
+	// Non-looping animations fade in and out within their playback time
+	const float blendTime = slot.blendInTime + slot.blendOutTime;
+	if( !slot.loop && slot.speed != 0.f && blendTime > 0.f )
+	{
+		const float playbackTime = ( slot.speed > 0.f ? duration - slot.time : slot.time ) / std::abs( slot.speed );
+		if( blendTime > playbackTime )
+		{
+			const float scale = playbackTime / blendTime;
+			slot.blendInTime *= scale;
+			slot.blendOutTime *= scale;
+		}
+	}
+	slot.elapsed = 0.f;
+	slot.stopping = false;
+	slot.stopWeight = 1.f;
+	slot.stopRate = 0.f;
+	slot.weight = 0.f;
+	slot.poseWeight = 0.f;
+	slot.started = false;
+	slot.ended = false;
+	slot.travel = 0.f;
+	slot.eventTime = slot.time;
+	slot.eventFlags = detail::RUNTIME_EVENT_START_PENDING;
+	const auto rangeCount = data.compiledMarkerSet != can::NO_INDEX ? m_compiled->markerSets[data.compiledMarkerSet].rangeCount : static_cast<uint32_t>( data.rangeInfos.size() );
+	slot.held.assign( rangeCount, 0 );
+	slot.vectorCaches.assign( data.vectorCurves.size(), {} );
+	slot.quaternionCaches.assign( data.quaternionCurves.size(), {} );
+	slot.blendShapeCaches.assign( data.blendShapeCurves.size(), {} );
+}
+
+// Fades an animation out over a time, from its current weight; an animation fading out faster keeps doing so
+void AnimationNetworkInstance::StopRuntimeSlot( detail::RuntimeSlot& slot, float time )
+{
+	if( !slot.stopping )
+	{
+		slot.stopping = true;
+		slot.stopWeight = slot.weight;
+		slot.stopRate = 0.f;
+	}
+	if( !( time > 0.f ) )
+	{
+		slot.stopWeight = 0.f;
+		return;
+	}
+	// Falls from its current weight to 0 over the time, unless it falls faster already
+	slot.stopRate = std::max( slot.stopRate, slot.stopWeight / time );
+}
+
+// Removes an animation from a node at once. It leaves its ranges, and the instance keeps the animation until the
+// events of the update are reported.
+void AnimationNetworkInstance::DropRuntimeSlot( detail::RuntimeNodeState& node, uint32_t slotIndex )
+{
+	auto& slot = *( node.slots.data() + slotIndex );
+	if( GetRuntimeData( *slot.animation ).markers )
+	{
+		ReleaseRanges( GetRuntimeEventSource( *m_compiled, slot ), 0.f );
+	}
+	m_droppedRuntimeAnimations.push_back( std::move( slot.animation ) );
+	slot.animation.reset();
+	for( uint32_t i = slotIndex; i + 1 < node.slotCount; ++i )
+	{
+		std::swap( *( node.slots.data() + i ), *( node.slots.data() + i + 1 ) );
+	}
+	--node.slotCount;
+}
+
+namespace
+{
+
+// Moves a runtime animation by the elapsed time. It doesn't move in the update it starts in, which shows its start time.
+void MoveRuntimeSlot( detail::RuntimeSlot& slot, float duration, float deltaTime )
+{
+	slot.travel = 0.f;
+	if( !slot.started )
+	{
+		slot.started = true;
+		return;
+	}
+	const float timeDelta = deltaTime * slot.speed;
+	if( slot.loop )
+	{
+		slot.travel = duration > 0.f ? timeDelta : 0.f;
+		slot.time = ToLocalTime( slot.time + timeDelta, duration, true );
+	}
+	else
+	{
+		const float time = std::clamp( slot.time + timeDelta, 0.f, duration );
+		slot.travel = time - slot.time;
+		slot.time = time;
+	}
+	slot.elapsed += deltaTime;
+	if( slot.stopping )
+	{
+		slot.stopWeight = std::max( slot.stopWeight - deltaTime * slot.stopRate, 0.f );
+	}
+}
+
+// Returns the weight of a runtime animation over the pose input of its node
+float GetRuntimeSlotWeight( const detail::RuntimeSlot& slot, float duration )
+{
+	if( slot.ended )
+	{
+		return 0.f;
+	}
+	float weight = slot.blendInTime > 0.f ? Clamp01( slot.elapsed / slot.blendInTime ) : 1.f;
+	if( !slot.loop && slot.blendOutTime > 0.f && slot.speed != 0.f )
+	{
+		// Fades out so that it reaches 0 at the end
+		const float remaining = ( slot.speed > 0.f ? duration - slot.time : slot.time ) / std::abs( slot.speed );
+		weight = std::min( weight, Clamp01( remaining / slot.blendOutTime ) );
+	}
+	return slot.stopping ? std::min( weight, slot.stopWeight ) : weight;
+}
+
+}
+
+// Advances the runtime animations and decides their weights over the pose inputs of their nodes
+void AnimationNetworkInstance::AdvanceRuntimeAnimations( float deltaTime )
+{
+	for( auto& node : m_runtimeNodes )
+	{
+		for( uint32_t i = 0; i < node.slotCount; ++i )
+		{
+			auto& slot = *( node.slots.data() + i );
+			const float duration = GetRuntimeData( *slot.animation ).duration;
+			MoveRuntimeSlot( slot, duration, deltaTime );
+			slot.ended = !slot.loop && ( slot.speed > 0.f ? slot.time >= duration : slot.speed < 0.f && slot.time <= 0.f );
+			slot.weight = GetRuntimeSlotWeight( slot, duration );
+		}
+	}
+}
+
+// Releases the animations that have faded out, once their events are reported
+void AnimationNetworkInstance::ReleaseRuntimeSlots()
+{
+	for( auto& node : m_runtimeNodes )
+	{
+		for( uint32_t i = node.slotCount; i-- > 0; )
+		{
+			const auto& slot = *( node.slots.data() + i );
+			if( slot.weight <= 0.f && ( slot.ended || slot.stopping ) )
+			{
+				// Its ranges were left when its weight reached 0
+				auto& freed = *( node.slots.data() + i );
+				freed.animation.reset();
+				for( uint32_t j = i; j + 1 < node.slotCount; ++j )
+				{
+					std::swap( *( node.slots.data() + j ), *( node.slots.data() + j + 1 ) );
+				}
+				--node.slotCount;
+			}
+		}
+	}
+	m_droppedRuntimeAnimations.clear();
+}
+
+// The input of a RuntimeAnimation node contributes where the animations don't cover it. Animations that animate the
+// whole pose hide the input by their weight; the others only replace a part of it, so the input keeps its weight for
+// the markers of its animations.
+void AnimationNetworkInstance::MarkRuntimeAnimationInputs( uint32_t opIndex, bool needed )
+{
+	const auto& op = m_compiled->poseOps[opIndex];
+	auto& node = m_runtimeNodes[op.data];
+	float visible = needed ? m_opWeights[opIndex] : 0.f;
+	bool hidden = false;
+	for( uint32_t i = node.slotCount; i-- > 0; )
+	{
+		auto& slot = *( node.slots.data() + i );
+		slot.poseWeight = visible * slot.weight;
+		if( GetRuntimeData( *slot.animation ).coversPose )
+		{
+			visible *= 1.f - slot.weight;
+			hidden = hidden || slot.weight >= 1.f;
+		}
+	}
+	if( needed && !hidden )
+	{
+		MarkInput( op.inputs[0], visible );
+	}
+}
+
+bool AnimationNetworkInstance::RuntimeAnimationCycles( uint32_t opIndex )
+{
+	// Runtime animations never finish a cycle of the network
+	return InputCycles( m_compiled->poseOps[opIndex].inputs[0] );
+}
+
+void AnimationNetworkInstance::ExecuteRuntimeAnimation( uint32_t opIndex )
+{
+	const auto& compiled = *m_compiled;
+	const auto& op = compiled.poseOps[opIndex];
+	auto& node = m_runtimeNodes[op.data];
+	bool playing = false;
+	bool hidden = false;
+	for( uint32_t i = 0; i < node.slotCount; ++i )
+	{
+		const auto& slot = *( node.slots.data() + i );
+		playing = playing || slot.weight > 0.f;
+		hidden = hidden || ( slot.weight >= 1.f && GetRuntimeData( *slot.animation ).coversPose );
+	}
+	if( !playing )
+	{
+		PassThrough( opIndex, op.inputs[0] );
+		return;
+	}
+	// A hidden input isn't evaluated; the animations replace all of the rest pose instead
+	const auto baseSlot = hidden ? detail::REST_POSE_SLOT : m_opOutputs[op.inputs[0]];
+	auto* output = GetPoseSlot( op.outputSlot );
+	auto* blendShapes = GetBlendShapeSlot( op.outputSlot );
+	const auto* baseTransforms = GetSlotTransforms( baseSlot );
+	if( baseTransforms != nullptr )
+	{
+		std::copy( baseTransforms, baseTransforms + compiled.boneCount, output );
+	}
+	const auto* baseShapes = GetSlotBlendShapes( baseSlot );
+	std::copy( baseShapes, baseShapes + compiled.blendShapeCount, blendShapes );
+	// The newer animations cover the older ones
+	for( uint32_t i = 0; i < node.slotCount; ++i )
+	{
+		auto& slot = *( node.slots.data() + i );
+		if( slot.weight > 0.f )
+		{
+			ApplyRuntimeSlot( slot, slot.weight, output, blendShapes );
+		}
+	}
+	m_opOutputs[opIndex] = op.outputSlot;
+}
+
+// Blends the bones and blend shapes a runtime animation animates towards their values in the animation
+void AnimationNetworkInstance::ApplyRuntimeSlot( detail::RuntimeSlot& slot, float weight, Transform* output, float* blendShapes )
+{
+	const auto& data = GetRuntimeData( *slot.animation );
+	const float time = slot.time;
+	for( size_t i = 0; i < data.blendShapeCurves.size(); ++i )
+	{
+		const auto& curve = data.blendShapeCurves[i];
+		const float value = detail::SampleCurve( curve.knots, curve.values, curve.interpolation, time, slot.blendShapeCaches[i] );
+		auto& shape = blendShapes[curve.bone];
+		shape += ( value - shape ) * weight;
+	}
+	for( size_t i = 0; i < data.vectorCurves.size(); ++i )
+	{
+		const auto& curve = data.vectorCurves[i];
+		const auto value = detail::SampleCurve( curve.knots, curve.values, curve.interpolation, time, slot.vectorCaches[i] );
+		auto& transform = output[curve.bone];
+		auto& target = curve.scale ? transform.scale : transform.position;
+		target = target + ( value - target ) * weight;
+	}
+	for( size_t i = 0; i < data.quaternionCurves.size(); ++i )
+	{
+		const auto& curve = data.quaternionCurves[i];
+		const auto value = detail::SampleQuaternionCurve( curve.knots, curve.values, curve.interpolation, time, slot.quaternionCaches[i] );
+		auto& rotation = output[curve.bone].rotation;
+		rotation = Slerp( rotation, value, weight );
+	}
+}
+
 uint32_t AnimationNetworkInstance::GetSwitchSelection( uint32_t opIndex ) const
 {
 	const auto& op = m_compiled->poseOps[opIndex];
@@ -1715,18 +2225,67 @@ void AnimationNetworkInstance::BeginEventTracking()
 
 void AnimationNetworkInstance::CollectEvents()
 {
-	m_collectedEvents.clear();
-	if( m_sampleEvents == nullptr )
+	if( m_sampleEvents != nullptr )
 	{
-		return;
-	}
-	for( uint32_t i = 0; i < m_compiled->sampleCount; ++i )
-	{
-		if( GetEventState( i ) != nullptr )
+		for( uint32_t i = 0; i < m_compiled->sampleCount; ++i )
 		{
-			CollectSampleEvents( i );
+			if( GetEventState( i ) != nullptr )
+			{
+				CollectSampleEvents( i );
+			}
 		}
 	}
+	CollectRuntimeEvents();
+}
+
+detail::EventSource AnimationNetworkInstance::GetSampleEventSource( uint32_t sampleIndex )
+{
+	const auto& compiled = *m_compiled;
+	const auto& sample = compiled.samples[sampleIndex];
+	const auto& set = compiled.markerSets[sample.markerSet];
+	detail::EventSource source;
+	source.markers = compiled.markers + set.firstMarker;
+	source.markerCount = set.markerCount;
+	source.ranges = compiled.ranges + set.firstRange;
+	source.rangeCount = set.rangeCount;
+	source.firstMarker = set.firstMarker;
+	source.firstRange = set.firstRange;
+	source.set = sample.markerSet;
+	source.held = m_rangeStates + sample.firstRangeState;
+	source.duration = sample.duration;
+	source.loop = m_floats[sample.loopSlot] != 0.f && sample.duration > 0.f;
+	source.weight = m_opWeights[sample.poseOp];
+	return source;
+}
+
+detail::EventSource AnimationNetworkInstance::GetRuntimeEventSource( const detail::CompiledNetwork& compiled, detail::RuntimeSlot& slot )
+{
+	const auto& data = GetRuntimeData( *slot.animation );
+	detail::EventSource source;
+	if( data.compiledMarkerSet != can::NO_INDEX )
+	{
+		const auto& set = compiled.markerSets[data.compiledMarkerSet];
+		source.markers = compiled.markers + set.firstMarker;
+		source.markerCount = set.markerCount;
+		source.ranges = compiled.ranges + set.firstRange;
+		source.rangeCount = set.rangeCount;
+		source.firstMarker = set.firstMarker;
+		source.firstRange = set.firstRange;
+		source.set = data.compiledMarkerSet;
+	}
+	else
+	{
+		source.markers = data.markerInfos.data();
+		source.markerCount = static_cast<uint32_t>( data.markerInfos.size() );
+		source.ranges = data.rangeInfos.data();
+		source.rangeCount = static_cast<uint32_t>( data.rangeInfos.size() );
+		source.runtime = &data;
+	}
+	source.held = slot.held.data();
+	source.duration = data.duration;
+	source.loop = slot.loop && data.duration > 0.f;
+	source.weight = slot.poseWeight;
+	return source;
 }
 
 // Collects the markers a sample crossed and the ranges it entered and left in the update. Samples that don't
@@ -1735,10 +2294,11 @@ void AnimationNetworkInstance::CollectSampleEvents( uint32_t sampleIndex )
 {
 	const auto& sample = m_compiled->samples[sampleIndex];
 	auto& events = m_sampleEvents[sampleIndex];
+	const auto source = GetSampleEventSource( sampleIndex );
 	const float previous = events.time;
 	const float current = GetSampleTime( sampleIndex );
-	const bool loop = m_floats[sample.loopSlot] != 0.f && sample.duration > 0.f;
-	const bool active = m_opWeights[sample.poseOp] > 0.f;
+	const bool loop = source.loop;
+	const bool active = source.weight > 0.f;
 	const bool wasActive = ( events.flags & detail::EVENT_ACTIVE ) != 0;
 	const bool restarted = ( events.flags & detail::EVENT_RESTARTED ) != 0;
 	const bool restartPending = ( events.flags & detail::EVENT_RESTART_PENDING ) != 0;
@@ -1749,30 +2309,30 @@ void AnimationNetworkInstance::CollectSampleEvents( uint32_t sampleIndex )
 	if( wasActive && active )
 	{
 		// Ranges ended by EndAllRanges begin again
-		JoinRanges( sampleIndex, previous, 0.f );
-		WalkMarkers( sampleIndex, previous, travel( restarted ? events.restartTime : current ), false, 0.f, 1.f );
+		JoinRanges( source, previous, 0.f );
+		WalkMarkers( source, previous, travel( restarted ? events.restartTime : current ), false, 0.f, 1.f );
 		if( restarted )
 		{
-			ReleaseRanges( sampleIndex, 1.f );
-			WalkMarkers( sampleIndex, 0.f, current, true, 1.f, 0.f );
+			ReleaseRanges( source, 1.f );
+			WalkMarkers( source, 0.f, current, true, 1.f, 0.f );
 		}
 	}
 	else if( wasActive )
 	{
 		// The sample left its ranges at its time in the last update
-		ReleaseRanges( sampleIndex, 0.f );
+		ReleaseRanges( source, 0.f );
 	}
 	else if( active && restarted )
 	{
-		WalkMarkers( sampleIndex, 0.f, current, true, 1.f, 0.f );
+		WalkMarkers( source, 0.f, current, true, 1.f, 0.f );
 	}
 	else if( active && restartPending )
 	{
-		WalkMarkers( sampleIndex, previous, travel( current ), true, 0.f, 1.f );
+		WalkMarkers( source, previous, travel( current ), true, 0.f, 1.f );
 	}
 	else if( active )
 	{
-		JoinRanges( sampleIndex, current, 1.f );
+		JoinRanges( source, current, 1.f );
 	}
 	NumberMarkerCrossings( firstEvent );
 
@@ -1780,6 +2340,53 @@ void AnimationNetworkInstance::CollectSampleEvents( uint32_t sampleIndex )
 	const bool keepPending = !active && ( restarted || ( restartPending && current == 0.f ) );
 	events.time = current;
 	events.flags = static_cast<uint8_t>( ( active ? detail::EVENT_ACTIVE : 0 ) | ( keepPending ? detail::EVENT_RESTART_PENDING : 0 ) );
+}
+
+// Collects the events of the runtime animations with markers, like CollectSampleEvents. Runtime animations move by
+// their own speed only, so the distance they moved is exact.
+void AnimationNetworkInstance::CollectRuntimeEvents()
+{
+	for( auto& node : m_runtimeNodes )
+	{
+		for( uint32_t i = 0; i < node.slotCount; ++i )
+		{
+			auto& slot = *( node.slots.data() + i );
+			if( !GetRuntimeData( *slot.animation ).markers )
+			{
+				continue;
+			}
+			const auto source = GetRuntimeEventSource( *m_compiled, slot );
+			const float previous = slot.eventTime;
+			const bool active = source.weight > 0.f;
+			const bool wasActive = ( slot.eventFlags & detail::RUNTIME_EVENT_ACTIVE ) != 0;
+			const bool startPending = ( slot.eventFlags & detail::RUNTIME_EVENT_START_PENDING ) != 0;
+			const auto firstEvent = m_collectedEvents.size();
+			if( wasActive && active )
+			{
+				JoinRanges( source, previous, 0.f );
+				WalkMarkers( source, previous, slot.travel, false, 0.f, 1.f );
+			}
+			else if( wasActive )
+			{
+				ReleaseRanges( source, 0.f );
+			}
+			else if( active && startPending )
+			{
+				// Animations can start inside their ranges
+				JoinRanges( source, previous, 0.f );
+				WalkMarkers( source, previous, slot.travel, true, 0.f, 1.f );
+			}
+			else if( active )
+			{
+				JoinRanges( source, slot.time, 1.f );
+			}
+			NumberMarkerCrossings( firstEvent );
+			// The start stays pending until the animation moves
+			const bool keepPending = !active && startPending && slot.travel == 0.f;
+			slot.eventTime = slot.time;
+			slot.eventFlags = static_cast<uint8_t>( ( active ? detail::RUNTIME_EVENT_ACTIVE : 0 ) | ( keepPending ? detail::RUNTIME_EVENT_START_PENDING : 0 ) );
+		}
+	}
 }
 
 // Numbers the crossings of each marker among the events collected for a sample, so that crossings of the same marker by
@@ -1790,7 +2397,8 @@ void AnimationNetworkInstance::NumberMarkerCrossings( size_t firstEvent )
 	for( auto it = first; it != m_collectedEvents.end(); ++it )
 	{
 		const auto index = it->index;
-		const auto sameMarker = [index]( const detail::EventRecord& other ) { return other.kind == detail::EventKind::Marker && other.index == index; };
+		const auto* runtime = it->runtime;
+		const auto sameMarker = [index, runtime]( const detail::EventRecord& other ) { return other.kind == detail::EventKind::Marker && other.index == index && other.runtime == runtime; };
 		if( it->kind == detail::EventKind::Marker )
 		{
 			it->occurrence = static_cast<uint32_t>( std::count_if( first, it, sameMarker ) );
@@ -1798,23 +2406,21 @@ void AnimationNetworkInstance::NumberMarkerCrossings( size_t firstEvent )
 	}
 }
 
-// Collects the markers a sample crosses when its playhead moves by a distance from a start time, and the ranges it
+// Collects the markers an animation crosses when its playhead moves by a distance from a start time, and the ranges it
 // enters and leaves. Looping animations are walked in unwrapped time, where cycle k covers [k * duration, (k + 1) *
 // duration]. A closed start crosses the markers and enters the ranges at the start time. Events get the fraction
 // fractionOffset + fractionScale * (part of the distance moved).
-void AnimationNetworkInstance::WalkMarkers( uint32_t sampleIndex, float start, float distance, bool closedStart, float fractionOffset, float fractionScale )
+void AnimationNetworkInstance::WalkMarkers( const detail::EventSource& source, float start, float distance, bool closedStart, float fractionOffset, float fractionScale )
 {
-	const auto& sample = m_compiled->samples[sampleIndex];
-	const bool loop = m_floats[sample.loopSlot] != 0.f && sample.duration > 0.f;
 	detail::MarkerWalk walk;
 	walk.start = start;
 	walk.closedStart = closedStart;
 	walk.fractionOffset = fractionOffset;
 	walk.fractionScale = fractionScale;
 	walk.distance = distance;
-	if( loop )
+	if( source.loop )
 	{
-		walk.cycle = sample.duration;
+		walk.cycle = source.duration;
 		const float maxDistance = MAX_EVENT_CYCLES * walk.cycle;
 		walk.distance = std::clamp( distance, -maxDistance, maxDistance );
 	}
@@ -1824,54 +2430,49 @@ void AnimationNetworkInstance::WalkMarkers( uint32_t sampleIndex, float start, f
 	}
 	walk.end = start + walk.distance;
 	walk.forward = walk.distance >= 0.f;
-	if( loop )
+	if( source.loop )
 	{
 		walk.firstCycle = static_cast<int>( std::floor( std::min( start, walk.end ) / walk.cycle ) ) - 1;
 		walk.lastCycle = static_cast<int>( std::floor( std::max( start, walk.end ) / walk.cycle ) );
 		walk.startCycle = static_cast<int>( std::floor( start / walk.cycle ) );
 	}
-	CollectCrossedMarkers( sampleIndex, walk );
-	CollectCrossedRanges( sampleIndex, walk );
+	CollectCrossedMarkers( source, walk );
+	CollectCrossedRanges( source, walk );
 }
 
-void AnimationNetworkInstance::CollectCrossedMarkers( uint32_t sampleIndex, const detail::MarkerWalk& walk )
+void AnimationNetworkInstance::CollectCrossedMarkers( const detail::EventSource& source, const detail::MarkerWalk& walk )
 {
-	const auto& compiled = *m_compiled;
-	const auto& sample = compiled.samples[sampleIndex];
-	const auto& set = compiled.markerSets[sample.markerSet];
 	for( int step = 0; step < walk.GetCycleCount(); ++step )
 	{
 		const int k = walk.GetCycle( step );
-		for( uint32_t m = 0; m < set.markerCount; ++m )
+		for( uint32_t m = 0; m < source.markerCount; ++m )
 		{
-			const auto index = set.firstMarker + ( walk.forward ? m : set.markerCount - 1 - m );
-			const float position = walk.GetPosition( compiled.markers[index].time, k );
+			const auto index = walk.forward ? m : source.markerCount - 1 - m;
+			const float position = walk.GetPosition( source.markers[index].time, k );
 			if( walk.Reaches( position, k ) )
 			{
 				detail::EventRecord event;
 				event.kind = detail::EventKind::Marker;
-				event.index = index;
-				event.set = sample.markerSet;
+				event.index = source.firstMarker + index;
+				event.set = source.set;
+				event.runtime = source.runtime;
 				event.fraction = walk.GetFraction( position );
-				event.weight = m_opWeights[sample.poseOp];
+				event.weight = source.weight;
 				m_collectedEvents.push_back( event );
 			}
 		}
 	}
 }
 
-void AnimationNetworkInstance::CollectCrossedRanges( uint32_t sampleIndex, const detail::MarkerWalk& walk )
+void AnimationNetworkInstance::CollectCrossedRanges( const detail::EventSource& source, const detail::MarkerWalk& walk )
 {
-	const auto& compiled = *m_compiled;
-	const auto& sample = compiled.samples[sampleIndex];
-	const auto& set = compiled.markerSets[sample.markerSet];
-	for( uint32_t r = 0; r < set.rangeCount; ++r )
+	for( uint32_t r = 0; r < source.rangeCount; ++r )
 	{
-		const auto& range = compiled.ranges[set.firstRange + r];
+		const auto& range = source.ranges[r];
 		if( walk.cycle > 0.f && range.beginTime <= 0.f && range.endTime >= walk.cycle )
 		{
 			// A range covering the whole looping animation contains every time
-			SetRangeHeld( sampleIndex, r, true, walk.GetFraction( walk.start ) );
+			SetRangeHeld( source, r, true, walk.GetFraction( walk.start ) );
 			continue;
 		}
 		for( int step = 0; step < walk.GetCycleCount(); ++step )
@@ -1882,47 +2483,42 @@ void AnimationNetworkInstance::CollectCrossedRanges( uint32_t sampleIndex, const
 			const float exit = walk.GetPosition( walk.forward ? range.endTime : range.beginTime, k );
 			if( walk.Reaches( entry, k ) )
 			{
-				SetRangeHeld( sampleIndex, r, true, walk.GetFraction( entry ) );
+				SetRangeHeld( source, r, true, walk.GetFraction( entry ) );
 			}
 			if( walk.PassesBeyond( exit ) )
 			{
-				SetRangeHeld( sampleIndex, r, false, walk.GetFraction( exit ) );
+				SetRangeHeld( source, r, false, walk.GetFraction( exit ) );
 			}
 		}
 	}
 }
 
-// Enters the ranges of a sample that contain a time
-void AnimationNetworkInstance::JoinRanges( uint32_t sampleIndex, float time, float fraction )
+// Enters the ranges of an animation that contain a time
+void AnimationNetworkInstance::JoinRanges( const detail::EventSource& source, float time, float fraction )
 {
-	const auto& compiled = *m_compiled;
-	const auto& sample = compiled.samples[sampleIndex];
-	const auto& set = compiled.markerSets[sample.markerSet];
-	for( uint32_t r = 0; r < set.rangeCount; ++r )
+	for( uint32_t r = 0; r < source.rangeCount; ++r )
 	{
-		const auto& range = compiled.ranges[set.firstRange + r];
+		const auto& range = source.ranges[r];
 		if( time >= range.beginTime && time <= range.endTime )
 		{
-			SetRangeHeld( sampleIndex, r, true, fraction );
+			SetRangeHeld( source, r, true, fraction );
 		}
 	}
 }
 
-// Leaves all ranges of a sample
-void AnimationNetworkInstance::ReleaseRanges( uint32_t sampleIndex, float fraction )
+// Leaves all ranges of an animation
+void AnimationNetworkInstance::ReleaseRanges( const detail::EventSource& source, float fraction )
 {
-	const auto& set = m_compiled->markerSets[m_compiled->samples[sampleIndex].markerSet];
-	for( uint32_t r = 0; r < set.rangeCount; ++r )
+	for( uint32_t r = 0; r < source.rangeCount; ++r )
 	{
-		SetRangeHeld( sampleIndex, r, false, fraction );
+		SetRangeHeld( source, r, false, fraction );
 	}
 }
 
-// Records that a sample entered or left a range of its marker set, if that changes whether it is inside
-void AnimationNetworkInstance::SetRangeHeld( uint32_t sampleIndex, uint32_t rangeIndex, bool held, float fraction )
+// Records that an animation entered or left one of its ranges, if that changes whether it is inside
+void AnimationNetworkInstance::SetRangeHeld( const detail::EventSource& source, uint32_t rangeIndex, bool held, float fraction )
 {
-	const auto& sample = m_compiled->samples[sampleIndex];
-	auto& state = m_rangeStates[sample.firstRangeState + rangeIndex];
+	auto& state = source.held[rangeIndex];
 	if( ( state != 0 ) == held )
 	{
 		return;
@@ -1930,14 +2526,32 @@ void AnimationNetworkInstance::SetRangeHeld( uint32_t sampleIndex, uint32_t rang
 	state = held ? 1 : 0;
 	detail::EventRecord event;
 	event.kind = held ? detail::EventKind::Enter : detail::EventKind::Leave;
-	event.index = m_compiled->markerSets[sample.markerSet].firstRange + rangeIndex;
-	event.set = sample.markerSet;
+	event.index = source.firstRange + rangeIndex;
+	event.set = source.set;
+	event.runtime = source.runtime;
 	event.fraction = fraction;
 	m_collectedEvents.push_back( event );
 }
 
+// Number of samples and runtime animations inside the range of an Enter or Leave event
+uint32_t& AnimationNetworkInstance::GetRangeCount( const detail::EventRecord& event )
+{
+	if( event.runtime == nullptr )
+	{
+		return m_rangeCounts[event.index];
+	}
+	const auto key = std::make_pair( event.runtime, event.index );
+	const auto it = std::find_if( m_runtimeRangeCounts.begin(), m_runtimeRangeCounts.end(), [&key]( const auto& entry ) { return entry.first == key; } );
+	if( it != m_runtimeRangeCounts.end() )
+	{
+		return it->second;
+	}
+	m_runtimeRangeCounts.emplace_back( key, 0 );
+	return m_runtimeRangeCounts.back().second;
+}
+
 // Turns the collected events into the events listeners receive, in the order they happened: crossings of the same
-// marker are merged, and a range begins when the first sample enters it and ends when the last one leaves it
+// marker are merged, and a range begins when the first animation enters it and ends when the last one leaves it
 void AnimationNetworkInstance::ApplyEvents()
 {
 	m_events.clear();
@@ -1947,7 +2561,7 @@ void AnimationNetworkInstance::ApplyEvents()
 		switch( event.kind )
 		{
 		case detail::EventKind::Marker: {
-			auto merged = std::find_if( m_events.begin(), m_events.end(), [&event]( const detail::EventRecord& other ) { return other.kind == detail::EventKind::Marker && other.index == event.index && other.occurrence == event.occurrence; } );
+			auto merged = std::find_if( m_events.begin(), m_events.end(), [&event]( const detail::EventRecord& other ) { return other.kind == detail::EventKind::Marker && other.index == event.index && other.runtime == event.runtime && other.occurrence == event.occurrence; } );
 			if( merged != m_events.end() )
 			{
 				merged->weight += event.weight;
@@ -1959,14 +2573,14 @@ void AnimationNetworkInstance::ApplyEvents()
 			break;
 		}
 		case detail::EventKind::Enter:
-			if( m_rangeCounts[event.index]++ == 0 )
+			if( GetRangeCount( event )++ == 0 )
 			{
 				m_events.push_back( event );
 				m_events.back().kind = detail::EventKind::RangeBegin;
 			}
 			break;
 		case detail::EventKind::Leave:
-			if( --m_rangeCounts[event.index] == 0 )
+			if( --GetRangeCount( event ) == 0 )
 			{
 				m_events.push_back( event );
 				m_events.back().kind = detail::EventKind::RangeEnd;
@@ -1977,6 +2591,8 @@ void AnimationNetworkInstance::ApplyEvents()
 			break;
 		}
 	}
+	// Ranges nobody is inside are forgotten, so that no count outlives its runtime animation
+	m_runtimeRangeCounts.erase( std::remove_if( m_runtimeRangeCounts.begin(), m_runtimeRangeCounts.end(), []( const auto& entry ) { return entry.second == 0; } ), m_runtimeRangeCounts.end() );
 }
 
 void AnimationNetworkInstance::DispatchEvents()
@@ -1989,12 +2605,13 @@ void AnimationNetworkInstance::DispatchEvents()
 	m_dispatching = true;
 	for( const auto& event : m_events )
 	{
-		const auto& file = *compiled.markerSets[event.set].markers;
+		const auto* runtime = event.runtime;
+		const auto& file = runtime ? *runtime->markers : *compiled.markerSets[event.set].markers;
 		AnimationMarkerEvent markerEvent;
 		AnimationMarkerRangeEvent rangeEvent;
 		if( event.kind == detail::EventKind::Marker )
 		{
-			const auto& info = compiled.markers[event.index];
+			const auto& info = runtime ? runtime->markerInfos[event.index] : compiled.markers[event.index];
 			markerEvent.name = ToStdStringView( info.marker->name );
 			markerEvent.stringArgument = ToStdStringView( info.marker->stringArgument );
 			markerEvent.numericArgument = info.marker->numericArgument;
@@ -2005,7 +2622,7 @@ void AnimationNetworkInstance::DispatchEvents()
 		}
 		else
 		{
-			const auto& info = compiled.ranges[event.index];
+			const auto& info = runtime ? runtime->rangeInfos[event.index] : compiled.ranges[event.index];
 			rangeEvent.name = ToStdStringView( info.range->name );
 			rangeEvent.stringArgument = ToStdStringView( info.range->stringArgument );
 			rangeEvent.numericArgument = info.range->numericArgument;
@@ -2039,16 +2656,30 @@ void AnimationNetworkInstance::DispatchEvents()
 
 void AnimationNetworkInstance::EndAllRanges()
 {
-	if( !IsValid() || m_sampleEvents == nullptr || m_dispatching )
+	if( !IsValid() || m_dispatching )
 	{
 		return;
 	}
 	m_collectedEvents.clear();
-	for( uint32_t i = 0; i < m_compiled->sampleCount; ++i )
+	if( m_sampleEvents != nullptr )
 	{
-		if( GetEventState( i ) != nullptr )
+		for( uint32_t i = 0; i < m_compiled->sampleCount; ++i )
 		{
-			ReleaseRanges( i, 0.f );
+			if( GetEventState( i ) != nullptr )
+			{
+				ReleaseRanges( GetSampleEventSource( i ), 0.f );
+			}
+		}
+	}
+	for( auto& node : m_runtimeNodes )
+	{
+		for( uint32_t i = 0; i < node.slotCount; ++i )
+		{
+			auto& slot = *( node.slots.data() + i );
+			if( GetRuntimeData( *slot.animation ).markers )
+			{
+				ReleaseRanges( GetRuntimeEventSource( *m_compiled, slot ), 0.f );
+			}
 		}
 	}
 	ApplyEvents();

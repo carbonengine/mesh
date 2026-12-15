@@ -3,6 +3,7 @@
 #include "nodeInfo.h"
 
 #include "blendSpaces.h"
+#include "runtimeAnimations.h"
 
 #include <algorithm>
 #include <array>
@@ -292,7 +293,7 @@ const std::vector<NodeCategory>& GetNodeCategories()
 {
 	static const std::vector<NodeCategory> categories = {
 		{ "Interface", IM_COL32( 90, 90, 110, 255 ), { Type::Output, Type::SubgraphInput } },
-		{ "Poses", IM_COL32( 150, 105, 40, 255 ), { Type::AnimationSample, Type::RestPose } },
+		{ "Poses", IM_COL32( 150, 105, 40, 255 ), { Type::AnimationSample, Type::RestPose, Type::RuntimeAnimation } },
 		{ "Blending", IM_COL32( 160, 70, 60, 255 ), { Type::Blend, Type::Blend1D, Type::Blend2D, Type::AdditiveBlend, Type::AdditiveBlend1D, Type::AdditiveBlend2D, Type::Switch, Type::RandomSwitch } },
 		{ "Values", IM_COL32( 60, 120, 70, 255 ), { Type::Parameter, Type::Expression } },
 		{ "Bone Weights", IM_COL32( 60, 90, 150, 255 ), { Type::NamedBoneWeights, Type::BoneWeights } },
@@ -383,6 +384,8 @@ const char* GetNodeDescription( cmf::AnimationNodeType type )
 		return "Blends additive animations placed along an axis by the value of its x input and adds them to a pose, scaled by alpha. Double-click to edit the animations.";
 	case Type::AdditiveBlend2D:
 		return "Blends additive animations placed in a plane by the values of its x and y inputs and adds them to a pose, scaled by alpha. Double-click to edit the animations.";
+	case Type::RuntimeAnimation:
+		return "Plays animations the game chooses at runtime over its pose input, found by its name. Passes the pose through while it plays nothing.";
 	}
 	return "";
 }
@@ -436,6 +439,10 @@ std::string GetNodeSummary( const cmf::AnimationGraphBuilder& graph, cmf::Animat
 	if( const auto* stateMachine = std::get_if<cmf::AnimationStateMachineSettings>( &data->settings ) )
 	{
 		return GetStateMachineSummary( *stateMachine );
+	}
+	if( const auto* runtime = std::get_if<cmf::AnimationRuntimeAnimationSettings>( &data->settings ) )
+	{
+		return runtime->name.empty() ? "<no name>" : runtime->name;
 	}
 	size_t count = 0;
 	if( !VisitBlendSpace( graph, node, [&count]( const auto& blend ) { count = blend.entries.size(); } ) )
@@ -588,6 +595,17 @@ NodeIssues DiagnoseNode( const cmf::AnimationGraphBuilder& graph, cmf::Animation
 	else if( const auto* reference = std::get_if<cmf::AnimationNetworkReferenceSettings>( &data->settings ) )
 	{
 		DiagnoseReference( graph, node, *reference, issues );
+	}
+	else if( const auto* runtime = std::get_if<cmf::AnimationRuntimeAnimationSettings>( &data->settings ) )
+	{
+		if( runtime->name.empty() )
+		{
+			issues.errors.emplace_back( "No name is set" );
+		}
+		else if( const auto count = CountRuntimeAnimationNames( network )[runtime->name]; count > 1 )
+		{
+			issues.errors.push_back( std::to_string( count ) + " RuntimeAnimation nodes are named '" + runtime->name + "'; names must be unique in the network" );
+		}
 	}
 	else if( const auto* stateMachine = std::get_if<cmf::AnimationStateMachineSettings>( &data->settings ) )
 	{

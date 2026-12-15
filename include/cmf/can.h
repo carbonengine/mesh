@@ -69,6 +69,7 @@ enum class SocketType : uint8_t
 * | Blend2D          | x, y (Float; named by the Blend2DNode), loop (Float), speed (Float) | pose (Pose)                    |
 * | AdditiveBlend1D  | x, loop, speed (Float, as Blend1D), pose (Pose), alpha (Float), weights (BoneWeights) | pose (Pose)  |
 * | AdditiveBlend2D  | x, y, loop, speed (Float, as Blend2D), pose (Pose), alpha (Float), weights (BoneWeights) | pose (Pose) |
+* | RuntimeAnimation | pose (Pose)                                                       | pose (Pose)                          |
 *
 * When adding a node type, the compiler reports every switch statement that needs a new case: switch statements
 * over node types have no default case, and the library is built with missing enum cases reported as errors
@@ -101,6 +102,7 @@ enum class NodeType : uint8_t
 	Blend2D,
 	AdditiveBlend1D,
 	AdditiveBlend2D,
+	RuntimeAnimation,
 };
 
 /** @brief Returns true if the value is one of the NodeType enumerators.
@@ -131,13 +133,14 @@ constexpr bool IsDefinedNodeType( NodeType type )
 	case NodeType::Blend2D:
 	case NodeType::AdditiveBlend1D:
 	case NodeType::AdditiveBlend2D:
+	case NodeType::RuntimeAnimation:
 		return true;
 	}
 	return false;
 }
 
 /** @brief All node types in enum order. The value of each node type is its index in the array. */
-constexpr std::array<NodeType, 19> NODE_TYPES = {
+constexpr std::array<NodeType, 20> NODE_TYPES = {
 	NodeType::Output,
 	NodeType::SubgraphInput,
 	NodeType::Parameter,
@@ -157,6 +160,7 @@ constexpr std::array<NodeType, 19> NODE_TYPES = {
 	NodeType::Blend2D,
 	NodeType::AdditiveBlend1D,
 	NodeType::AdditiveBlend2D,
+	NodeType::RuntimeAnimation,
 };
 
 namespace detail
@@ -1027,6 +1031,25 @@ struct AdditiveBlend2DNode
 	}
 };
 
+/** @brief Data of RuntimeAnimation nodes: play animations chosen at runtime over their pose input.
+*
+* The node passes its pose input through until an animation is played on it with
+* AnimationNetworkInstance::PlayRuntimeAnimation, which finds the node by name. Names are not empty and are unique
+* among the RuntimeAnimation nodes of all graphs of a network.
+*/
+struct RuntimeAnimationNode
+{
+	/** Name the node is played by. */
+	String name;
+
+	static constexpr std::string_view TypeName = "RuntimeAnimationNode";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, name, "name" );
+	}
+};
+
 /** @brief A graph of nodes: the root graph, the contents of a Subgraph node or a state of a StateMachine node. */
 struct Graph
 {
@@ -1053,6 +1076,7 @@ struct Graph
 	Span<Blend2DNode> blend2DNodes;
 	Span<AdditiveBlend1DNode> additiveBlend1DNodes;
 	Span<AdditiveBlend2DNode> additiveBlend2DNodes;
+	Span<RuntimeAnimationNode> runtimeAnimationNodes;
 
 	static constexpr std::string_view TypeName = "Graph";
 	template <typename T>
@@ -1077,6 +1101,7 @@ struct Graph
 		visitor( *this, blend2DNodes, "blend2DNodes" );
 		visitor( *this, additiveBlend1DNodes, "additiveBlend1DNodes" );
 		visitor( *this, additiveBlend2DNodes, "additiveBlend2DNodes" );
+		visitor( *this, runtimeAnimationNodes, "runtimeAnimationNodes" );
 	}
 };
 

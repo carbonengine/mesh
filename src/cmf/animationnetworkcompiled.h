@@ -16,6 +16,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -75,6 +76,8 @@ enum class PoseOpType : uint8_t
 	RandomSwitch,
 	StateMachine,
 	BlendSpace,
+	/** A RuntimeAnimation node: the animations played on the node over its pose input. */
+	RuntimeAnimation,
 	/** Number of operation types; not a valid operation type. */
 	Count,
 };
@@ -102,6 +105,7 @@ inline PoseOpTraits GetPoseOpTraits( PoseOpType type )
 	case PoseOpType::AdditiveBlend:
 	case PoseOpType::StateMachine:
 	case PoseOpType::BlendSpace:
+	case PoseOpType::RuntimeAnimation:
 		return { true, true };
 	case PoseOpType::Switch:
 	case PoseOpType::RandomSwitch:
@@ -118,14 +122,14 @@ struct PoseOp
 	PoseOpType type = PoseOpType::RestPose;
 	/** Pose slot receiving the result; REST_POSE_SLOT or can::NO_INDEX for operations that pass an input through. */
 	uint32_t outputSlot = can::NO_INDEX;
-	/** Blend: poseA, poseB; AdditiveBlend: pose, base, additive; additive BlendSpace: pose. */
+	/** Blend: poseA, poseB; AdditiveBlend: pose, base, additive; additive BlendSpace, RuntimeAnimation: pose. */
 	std::array<uint32_t, 3> inputs = { can::NO_INDEX, can::NO_INDEX, can::NO_INDEX };
 	/** Blend, AdditiveBlend, additive BlendSpace: alpha; Switch: selector. Float slot index. */
 	uint32_t floatSlot = can::NO_INDEX;
 	/** Blend, AdditiveBlend, additive BlendSpace: index of the bone weight array, or NO_INDEX. */
 	uint32_t boneWeights = can::NO_INDEX;
 	/** Sample: sample index; RandomSwitch: random switch index; StateMachine: state machine index; BlendSpace: blend
-	* space index. */
+	* space index; RuntimeAnimation: runtime node index. */
 	uint32_t data = can::NO_INDEX;
 	/** Switch, RandomSwitch, StateMachine, BlendSpace: number of pose inputs (one per state for StateMachine, one per
 	* animation for BlendSpace); their operation indices are in CompiledNetwork::switchInputs. */
@@ -372,6 +376,20 @@ struct BlendSpaceState
 	bool ended = false;
 };
 
+/** A RuntimeAnimation node of the root network. RuntimeAnimation nodes of referenced networks can't be played and pass
+* their pose input through. */
+struct RuntimeNodeInfo
+{
+	/** Name of the node; it points into the loaded file. A String can't be copied into the compiled block, because the
+	* file may store it relative to its own address. */
+	std::string_view name;
+	/** Graph and node index of the node in the CAN file. */
+	uint32_t graph = can::NO_INDEX;
+	uint32_t node = can::NO_INDEX;
+	/** Index of the RuntimeAnimation operation of the node. */
+	uint32_t poseOp = can::NO_INDEX;
+};
+
 /** Maximum number of states a state machine blends at the same time; when a transition with a duration is taken while
 * the stack is full, the oldest fading state is dropped. */
 constexpr uint32_t MAX_STATE_MACHINE_LAYERS = 8;
@@ -541,6 +559,9 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	const StateInfo* states = nullptr;
 	const TransitionInfo* transitions = nullptr;
 
+	const RuntimeNodeInfo* runtimeNodes = nullptr;
+	uint32_t runtimeNodeCount = 0;
+
 	const BlendSpaceInfo* blendSpaces = nullptr;
 	uint32_t blendSpaceCount = 0;
 	const BlendSpaceEntryInfo* blendSpaceEntries = nullptr;
@@ -565,6 +586,49 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 		return static_cast<size_t>( boneCount ) + blendShapeCount;
 	}
 };
+
+/** An animation prepared for the RuntimeAnimation nodes of a network (see AnimationNetwork::PrepareRuntimeAnimation):
+* its curves bound to the bones and blend shapes of the network and its markers. */
+struct RuntimeAnimationData
+{
+	/** The network the animation was prepared for, and its load; the bindings are only valid for it. */
+	const AnimationNetwork* network = nullptr;
+	uint32_t loadId = 0;
+	std::string_view name;
+	float duration = 0.f;
+	std::vector<CurveBinding<Vector3>> vectorCurves;
+	std::vector<CurveBinding<Vector4>> quaternionCurves;
+	std::vector<CurveBinding<float>> blendShapeCurves;
+	/** The animation animates every bone and every blend shape of the network, so it hides its pose input completely
+	* at full weight. */
+	bool coversPose = false;
+	/** Markers of the animation, or nullptr if it is played without markers. */
+	const cam::AnimationMarkers* markers = nullptr;
+	/** Index in CompiledNetwork::markerSets of a marker set with the same markers and times, or can::NO_INDEX. When it
+	* is set, the animation reports the markers and ranges of the network, so that crossings of the same marker and
+	* ranges held by animations of the network and runtime animations are merged; markerInfos and rangeInfos are empty
+	* then. */
+	uint32_t compiledMarkerSet = can::NO_INDEX;
+	/** Markers sorted by time and ranges, like the ones of a MarkerSetInfo. */
+	std::vector<MarkerInfo> markerInfos;
+	std::vector<RangeInfo> rangeInfos;
+};
+
+/** Returns the index of a blend shape in sorted blend shape names, or can::NO_INDEX. */
+uint32_t FindBlendShape( const std::vector<std::string>& blendShapeNames, std::string_view name );
+
+/** Binds the curves of an animation to the bones of a skeleton (which may be nullptr) and to the blend shapes of the
+* sorted blend shape names, appending them to the curve arrays. Channels of bones and blend shapes that are not found
+* are ignored. */
+void BindAnimationCurves( const Animation& animation, const Skeleton* skeleton, const std::vector<std::string>& blendShapeNames, std::vector<CurveBinding<Vector3>>& vectorCurves, std::vector<CurveBinding<Vector4>>& quaternionCurves, std::vector<CurveBinding<float>>& blendShapeCurves );
+
+/** Returns true for channels animating a blend shape weight with a scalar curve. */
+bool IsBlendShapeChannel( const Animation& animation, const AnimationChannel& channel );
+
+/** Appends the markers and ranges of an animation of a CAM file, with times clamped to the duration of the animation:
+* the markers sorted by time (markers at the same time in track order and then in file order), the ranges in track
+* order and then in file order. */
+void AppendMarkerInfos( const cam::AnimationMarkers& file, float duration, std::vector<MarkerInfo>& markers, std::vector<RangeInfo>& ranges );
 
 /** State of an asset requested by an AnimationNetwork. */
 enum class LoadState : uint8_t

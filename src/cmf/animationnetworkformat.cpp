@@ -71,6 +71,7 @@ constexpr std::array<SocketInfo, 7> ADDITIVE_BLEND_2D_INPUTS = { {
 	{ "alpha", can::SocketType::Float, 1.f },
 	{ "weights", can::SocketType::BoneWeights, 0.f },
 } };
+constexpr std::array<SocketInfo, 1> RUNTIME_ANIMATION_INPUTS = { { { "pose", can::SocketType::Pose, 0.f } } };
 
 /** Triangles of a Blend2D layout with a smaller area, in scaled units, come from positions on a line and are dropped. */
 constexpr float MIN_TRIANGLE_AREA = 1e-6f;
@@ -850,6 +851,8 @@ NodeTypeInfo GetNodeTypeInfo( can::NodeType type )
 		return MakeInfo( "AdditiveBlend1D", SocketLayout::Fixed, ADDITIVE_BLEND_1D_INPUTS, can::SocketType::Pose, "pose", true );
 	case can::NodeType::AdditiveBlend2D:
 		return MakeInfo( "AdditiveBlend2D", SocketLayout::Fixed, ADDITIVE_BLEND_2D_INPUTS, can::SocketType::Pose, "pose", true );
+	case can::NodeType::RuntimeAnimation:
+		return MakeInfo( "RuntimeAnimation", SocketLayout::Fixed, RUNTIME_ANIMATION_INPUTS, can::SocketType::Pose, "pose", true );
 	}
 	return MakeInfo( "Unknown", SocketLayout::Fixed, can::SocketType::Pose, "", false );
 }
@@ -1028,6 +1031,8 @@ size_t GetNodeTableSize( const can::Graph& graph, can::NodeType type )
 		return graph.additiveBlend1DNodes.size();
 	case can::NodeType::AdditiveBlend2D:
 		return graph.additiveBlend2DNodes.size();
+	case can::NodeType::RuntimeAnimation:
+		return graph.runtimeAnimationNodes.size();
 	case can::NodeType::RestPose:
 	case can::NodeType::Blend:
 	case can::NodeType::AdditiveBlend:

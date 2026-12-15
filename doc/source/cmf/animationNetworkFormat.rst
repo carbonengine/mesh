@@ -176,6 +176,9 @@ A ``Graph`` contains:
     * - AdditiveBlend2D
       - ``additiveBlend2DNodes``
       - Like Blend2D, with the base pose of each animation
+    * - RuntimeAnimation
+      - ``runtimeAnimationNodes``
+      - Name
 
 A ``StateMachineNode`` stores:
 
@@ -216,6 +219,10 @@ Its axes are smoothed independently: ``smoothingX`` and ``smoothingTimeX`` for x
 base pose of the animation: ``basePose``, ``RestPose`` or ``AnimationFrame`` (see ``can::AdditiveBasePose``), and
 ``baseTime``, the time in seconds of the base frame for ``AnimationFrame``. Base poses are not stored: networks sample
 them when they prepare the network.
+
+A ``RuntimeAnimationNode`` stores the ``name`` games play animations on the node by. The names of the RuntimeAnimation
+nodes of a network, in all of its graphs, must be non-empty and unique. A file that breaks this is well formed, but
+``cmf::AnimationNetwork::GetErrors`` reports it and the network doesn't become ready.
 
 Expressions, including the ones of transitions, are stored as text and compiled when the network is loaded, so files
 don't depend on the bytecode of the expression parser.

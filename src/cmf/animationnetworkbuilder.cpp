@@ -229,6 +229,8 @@ AnimationNodeSettings CreateSettings( AnimationNodeType type )
 		return AnimationAdditiveBlend1DSettings{};
 	case AnimationNodeType::AdditiveBlend2D:
 		return AnimationAdditiveBlend2DSettings{};
+	case AnimationNodeType::RuntimeAnimation:
+		return AnimationRuntimeAnimationSettings{};
 	case AnimationNodeType::RestPose:
 	case AnimationNodeType::Blend:
 	case AnimationNodeType::AdditiveBlend:
@@ -361,6 +363,24 @@ std::string GetStateLabel( const AnimationStateMachineSettings& settings, uint32
 	}
 	const auto& name = settings.stateNames[state];
 	return "state #" + std::to_string( state ) + ( name.empty() ? std::string() : " '" + name + "'" );
+}
+
+/** Adds the graphs nested in a node, the graph of a Subgraph node or the state graphs of a StateMachine node, with their
+* names for problem reports. */
+void AddNestedGraphs( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& graphName, std::vector<std::pair<const AnimationGraphBuilder*, std::string>>& graphs )
+{
+	const auto nodeName = graphName + "/" + GetNodeLabel( *graph.GetNode( id ), id );
+	if( const auto* subgraph = graph.GetSubgraph( id ) )
+	{
+		graphs.emplace_back( subgraph, nodeName );
+	}
+	if( const auto* stateMachine = graph.GetSettings<AnimationStateMachineSettings>( id ) )
+	{
+		for( uint32_t state = 0; state < stateMachine->stateNames.size(); ++state )
+		{
+			graphs.emplace_back( graph.GetStateGraph( id, state ), nodeName + "/" + GetStateLabel( *stateMachine, state ) );
+		}
+	}
 }
 
 ValidationResult ParseExpression( const std::string& expression, const std::vector<std::string>& inputNames )
@@ -1229,6 +1249,19 @@ ValidationResult AnimationGraphBuilder::SetBoneMask( AnimationNodeId node, std::
 	return Ok();
 }
 
+ValidationResult AnimationGraphBuilder::SetRuntimeAnimationName( AnimationNodeId node, std::string_view name )
+{
+	ValidationResult result;
+	auto* slot = FindSlot( node, AnimationNodeType::RuntimeAnimation, result );
+	if( !slot )
+	{
+		return result;
+	}
+	std::get<AnimationRuntimeAnimationSettings>( slot->node.settings ).name = name;
+	MarkModified();
+	return Ok();
+}
+
 ValidationResult AnimationGraphBuilder::SetMaskBlendShapeWeight( AnimationNodeId node, float weight )
 {
 	ValidationResult result;
@@ -2023,6 +2056,8 @@ void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsO
 	// Unused nodes are not saved, so their problems don't matter
 	const UsedNodes used( *m_rootGraph );
 	std::vector<detail::SyncGroupMember> syncMembers;
+	// Number of used RuntimeAnimation nodes with each name
+	std::map<std::string, uint32_t, std::less<>> runtimeNames;
 	std::vector<std::pair<const AnimationGraphBuilder*, std::string>> graphs = { { m_rootGraph.get(), "root" } };
 	while( !graphs.empty() )
 	{
@@ -2037,20 +2072,21 @@ void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsO
 			const auto label = graphName + ": " + GetNodeLabel( *graph->GetNode( id ), id );
 			ValidateNode( *graph, id, label + ": ", errors, warnings );
 			CollectSyncGroupMembers( *graph, id, label + ": ", syncMembers );
-			if( const auto* subgraph = graph->GetSubgraph( id ) )
+			if( const auto* runtime = graph->GetSettings<AnimationRuntimeAnimationSettings>( id ); runtime && !runtime->name.empty() )
 			{
-				graphs.emplace_back( subgraph, graphName + "/" + GetNodeLabel( *graph->GetNode( id ), id ) );
+				++runtimeNames[runtime->name];
 			}
-			if( const auto* stateMachine = graph->GetSettings<AnimationStateMachineSettings>( id ) )
-			{
-				for( uint32_t state = 0; state < stateMachine->stateNames.size(); ++state )
-				{
-					graphs.emplace_back( graph->GetStateGraph( id, state ), graphName + "/" + GetNodeLabel( *graph->GetNode( id ), id ) + "/" + GetStateLabel( *stateMachine, state ) );
-				}
-			}
+			AddNestedGraphs( *graph, id, graphName, graphs );
 		}
 	}
 	detail::ValidateSyncGroups( syncMembers, warnings );
+	for( const auto& [name, count] : runtimeNames )
+	{
+		if( count > 1 )
+		{
+			errors.push_back( "RuntimeAnimation name '" + name + "' is used by " + std::to_string( count ) + " nodes" );
+		}
+	}
 	if( errorsOut != nullptr )
 	{
 		*errorsOut = std::move( errors );
@@ -2505,6 +2541,10 @@ void AnimationNetworkBuilder::ValidateNode( const AnimationGraphBuilder& graph, 
 	else if( const auto* reference = std::get_if<AnimationNetworkReferenceSettings>( &node.settings ) )
 	{
 		ValidateNetworkReference( graph, id, *reference, prefix, errors, warnings );
+	}
+	else if( const auto* runtime = std::get_if<AnimationRuntimeAnimationSettings>( &node.settings ); runtime && runtime->name.empty() )
+	{
+		errors.push_back( prefix + "no name is set" );
 	}
 }
 
@@ -3177,6 +3217,13 @@ private:
 		data.maskName = m_allocator.AllocateString( settings.maskName );
 		data.blendShapeWeight = settings.blendShapeWeight;
 		return AddNodeData( graph.namedBoneWeightsNodes, data );
+	}
+
+	uint32_t WriteSettings( const AnimationRuntimeAnimationSettings& settings, can::Graph& graph )
+	{
+		can::RuntimeAnimationNode data;
+		data.name = m_allocator.AllocateString( settings.name );
+		return AddNodeData( graph.runtimeAnimationNodes, data );
 	}
 
 	uint32_t WriteSettings( const AnimationBoneWeightsSettings& settings, can::Graph& graph )

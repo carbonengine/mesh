@@ -9,6 +9,7 @@ set(CANEDIT_TEST_SOURCES
     loadertest.cpp
     main.cpp
     referencetest.cpp
+    runtimeanimationtest.cpp
     sessiontest.cpp
     settingstest.cpp
     statemachinetest.cpp

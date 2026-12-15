@@ -164,6 +164,7 @@ private:
 	std::vector<CcpParser::Program> m_programs;
 	std::vector<FloatOp> m_floatOps;
 	std::vector<StateMachineInfo> m_stateMachines;
+	std::vector<RuntimeNodeInfo> m_runtimeNodes;
 	std::vector<BlendSpaceInfo> m_blendSpaces;
 	std::vector<BlendSpaceEntryInfo> m_blendSpaceEntries;
 	std::vector<float> m_blendSpacePositions;
@@ -276,16 +277,9 @@ private:
 		}
 	}
 
-	// A channel animating a blend shape weight with a scalar curve
-	static bool IsBlendShapeChannel( const Animation& animation, const AnimationChannel& channel )
-	{
-		return channel.targetType == AnimationChannelTargetType::MorphTarget && !channel.target.empty() && channel.curveIndex < animation.curves.size() && animation.curves[channel.curveIndex].valueDimension == 1;
-	}
-
 	[[nodiscard]] uint32_t FindBlendShape( std::string_view name ) const
 	{
-		const auto it = std::lower_bound( m_blendShapeNames.begin(), m_blendShapeNames.end(), name, []( const std::string& a, std::string_view b ) { return a < b; } );
-		return it != m_blendShapeNames.end() && *it == name ? static_cast<uint32_t>( it - m_blendShapeNames.begin() ) : can::NO_INDEX;
+		return detail::FindBlendShape( m_blendShapeNames, name );
 	}
 
 	[[nodiscard]] uint32_t FindSkeletonBone( std::string_view name ) const
@@ -527,6 +521,8 @@ private:
 			return &Compiler::AddBlend1DOp<can::AdditiveBlend1DNode>;
 		case can::NodeType::AdditiveBlend2D:
 			return &Compiler::AddBlend2DOp<can::AdditiveBlend2DNode>;
+		case can::NodeType::RuntimeAnimation:
+			return &Compiler::AddRuntimeAnimationOp;
 		case can::NodeType::Output:
 		case can::NodeType::SubgraphInput:
 		case can::NodeType::Subgraph:
@@ -900,6 +896,29 @@ private:
 		return PushPoseOp( op );
 	}
 
+	// RuntimeAnimation nodes of the root network get an operation that plays the animations of the node over its pose
+	// input; the ones of referenced networks can't be played and pass their pose input through
+	uint32_t AddRuntimeAnimationOp( const NodeRef& ref )
+	{
+		const auto input = GetPoseOp( ref, RUNTIME_ANIMATION_POSE_INPUT );
+		if( ref.scope != 0 )
+		{
+			return input;
+		}
+		PoseOp op;
+		op.type = PoseOpType::RuntimeAnimation;
+		op.inputs[0] = input;
+		op.data = static_cast<uint32_t>( m_runtimeNodes.size() );
+		const auto opIndex = PushPoseOp( op );
+		RuntimeNodeInfo info;
+		info.name = ToStdStringView( GetNodeData<can::RuntimeAnimationNode>( GetGraph( ref ), GetNode( ref ) ).name );
+		info.graph = ref.graph;
+		info.node = ref.node;
+		info.poseOp = opIndex;
+		m_runtimeNodes.push_back( info );
+		return opIndex;
+	}
+
 	uint32_t AddRestPoseOp( const NodeRef& /*ref*/ )
 	{
 		PoseOp op;
@@ -1182,27 +1201,13 @@ private:
 		{
 			return existing->second;
 		}
-		const auto& file = *source.markers;
-		const auto clamp = [duration]( float time ) { return std::clamp( time, 0.f, std::max( duration, 0.f ) ); };
 		MarkerSetInfo set;
-		set.markers = &file;
+		set.markers = source.markers;
 		set.firstMarker = static_cast<uint32_t>( m_markers.size() );
 		set.firstRange = static_cast<uint32_t>( m_ranges.size() );
-		for( uint32_t t = 0; t < file.tracks.size(); ++t )
-		{
-			for( const auto& marker : file.tracks[t].markers )
-			{
-				m_markers.push_back( { clamp( marker.time ), t, &marker } );
-			}
-			for( const auto& range : file.tracks[t].ranges )
-			{
-				m_ranges.push_back( { clamp( range.beginTime ), clamp( range.endTime ), t, &range } );
-			}
-		}
+		AppendMarkerInfos( *source.markers, duration, m_markers, m_ranges );
 		set.markerCount = static_cast<uint32_t>( m_markers.size() ) - set.firstMarker;
 		set.rangeCount = static_cast<uint32_t>( m_ranges.size() ) - set.firstRange;
-		// Tracks are sorted on their own; merged, markers at the same time stay in track order
-		std::stable_sort( m_markers.begin() + set.firstMarker, m_markers.end(), []( const MarkerInfo& a, const MarkerInfo& b ) { return a.time < b.time; } );
 		const auto index = static_cast<uint32_t>( m_markerSets.size() );
 		m_markerSets.push_back( set );
 		m_markerSetsByAnimation.emplace( std::move( key ), index );
@@ -1223,31 +1228,7 @@ private:
 		sample.firstVectorCurve = static_cast<uint32_t>( m_vectorCurves.size() );
 		sample.firstQuaternionCurve = static_cast<uint32_t>( m_quaternionCurves.size() );
 		sample.firstBlendShapeCurve = static_cast<uint32_t>( m_blendShapeCurves.size() );
-		for( const auto& channel : animation.channels )
-		{
-			if( IsBlendShapeChannel( animation, channel ) )
-			{
-				const auto& curve = animation.curves[channel.curveIndex];
-				m_blendShapeCurves.push_back( { GetKnotStream( curve ), GetValueStream<float>( curve ), curve.interpolation, false, FindBlendShape( ToStdStringView( channel.target ) ) } );
-				continue;
-			}
-			const auto bone = FindSkeletonBone( ToStdStringView( channel.target ) );
-			if( !IsBoneTarget( channel.targetType ) || bone == can::NO_INDEX || channel.curveIndex >= animation.curves.size() )
-			{
-				// Channels of bones that are not in the network skeleton are ignored
-				continue;
-			}
-			const auto& curve = animation.curves[channel.curveIndex];
-			if( channel.targetType == AnimationChannelTargetType::BoneRotation )
-			{
-				m_quaternionCurves.push_back( { GetKnotStream( curve ), GetValueStream<Vector4>( curve ), curve.interpolation, false, bone } );
-			}
-			else
-			{
-				const bool scale = channel.targetType == AnimationChannelTargetType::BoneScale;
-				m_vectorCurves.push_back( { GetKnotStream( curve ), GetValueStream<Vector3>( curve ), curve.interpolation, scale, bone } );
-			}
-		}
+		BindAnimationCurves( animation, m_skeleton, m_blendShapeNames, m_vectorCurves, m_quaternionCurves, m_blendShapeCurves );
 		sample.vectorCurveCount = static_cast<uint32_t>( m_vectorCurves.size() ) - sample.firstVectorCurve;
 		sample.quaternionCurveCount = static_cast<uint32_t>( m_quaternionCurves.size() ) - sample.firstQuaternionCurve;
 		sample.blendShapeCurveCount = static_cast<uint32_t>( m_blendShapeCurves.size() ) - sample.firstBlendShapeCurve;
@@ -1366,6 +1347,7 @@ private:
 		const auto stateMachines = layout.Add<StateMachineInfo>( m_stateMachines.size() );
 		const auto states = layout.Add<StateInfo>( m_states.size() );
 		const auto transitions = layout.Add<TransitionInfo>( m_transitions.size() );
+		const auto runtimeNodes = layout.Add<RuntimeNodeInfo>( m_runtimeNodes.size() );
 		const auto blendSpaces = layout.Add<BlendSpaceInfo>( m_blendSpaces.size() );
 		const auto blendSpaceEntries = layout.Add<BlendSpaceEntryInfo>( m_blendSpaceEntries.size() );
 		const auto blendSpacePositions = layout.Add<float>( m_blendSpacePositions.size() );
@@ -1405,6 +1387,8 @@ private:
 		compiled.stateMachineCount = static_cast<uint32_t>( m_stateMachines.size() );
 		compiled.states = Copy( compiled, states, m_states );
 		compiled.transitions = Copy( compiled, transitions, m_transitions );
+		compiled.runtimeNodes = Copy( compiled, runtimeNodes, m_runtimeNodes );
+		compiled.runtimeNodeCount = static_cast<uint32_t>( m_runtimeNodes.size() );
 		compiled.blendSpaces = Copy( compiled, blendSpaces, m_blendSpaces );
 		compiled.blendSpaceCount = static_cast<uint32_t>( m_blendSpaces.size() );
 		compiled.blendSpaceEntries = Copy( compiled, blendSpaceEntries, m_blendSpaceEntries );
@@ -1474,6 +1458,69 @@ private:
 	static constexpr uint32_t EXPRESSION_SLOT_FLAG = 0x80000000;
 };
 
+}
+
+bool IsBlendShapeChannel( const Animation& animation, const AnimationChannel& channel )
+{
+	return channel.targetType == AnimationChannelTargetType::MorphTarget && !channel.target.empty() && channel.curveIndex < animation.curves.size() && animation.curves[channel.curveIndex].valueDimension == 1;
+}
+
+uint32_t FindBlendShape( const std::vector<std::string>& blendShapeNames, std::string_view name )
+{
+	const auto it = std::lower_bound( blendShapeNames.begin(), blendShapeNames.end(), name, []( const std::string& a, std::string_view b ) { return a < b; } );
+	return it != blendShapeNames.end() && *it == name ? static_cast<uint32_t>( it - blendShapeNames.begin() ) : can::NO_INDEX;
+}
+
+void BindAnimationCurves( const Animation& animation, const Skeleton* skeleton, const std::vector<std::string>& blendShapeNames, std::vector<CurveBinding<Vector3>>& vectorCurves, std::vector<CurveBinding<Vector4>>& quaternionCurves, std::vector<CurveBinding<float>>& blendShapeCurves )
+{
+	for( const auto& channel : animation.channels )
+	{
+		if( IsBlendShapeChannel( animation, channel ) )
+		{
+			const auto shape = FindBlendShape( blendShapeNames, ToStdStringView( channel.target ) );
+			if( shape != can::NO_INDEX )
+			{
+				const auto& curve = animation.curves[channel.curveIndex];
+				blendShapeCurves.push_back( { GetKnotStream( curve ), GetValueStream<float>( curve ), curve.interpolation, false, shape } );
+			}
+			continue;
+		}
+		const auto bone = skeleton ? FindBone( *skeleton, ToStdStringView( channel.target ) ) : can::NO_INDEX;
+		if( !IsBoneTarget( channel.targetType ) || bone == can::NO_INDEX || channel.curveIndex >= animation.curves.size() )
+		{
+			// Channels of bones that are not in the skeleton are ignored
+			continue;
+		}
+		const auto& curve = animation.curves[channel.curveIndex];
+		if( channel.targetType == AnimationChannelTargetType::BoneRotation )
+		{
+			quaternionCurves.push_back( { GetKnotStream( curve ), GetValueStream<Vector4>( curve ), curve.interpolation, false, bone } );
+		}
+		else
+		{
+			const bool scale = channel.targetType == AnimationChannelTargetType::BoneScale;
+			vectorCurves.push_back( { GetKnotStream( curve ), GetValueStream<Vector3>( curve ), curve.interpolation, scale, bone } );
+		}
+	}
+}
+
+void AppendMarkerInfos( const cam::AnimationMarkers& file, float duration, std::vector<MarkerInfo>& markers, std::vector<RangeInfo>& ranges )
+{
+	const auto clamp = [duration]( float time ) { return std::clamp( time, 0.f, std::max( duration, 0.f ) ); };
+	const auto firstMarker = markers.size();
+	for( uint32_t t = 0; t < file.tracks.size(); ++t )
+	{
+		for( const auto& marker : file.tracks[t].markers )
+		{
+			markers.push_back( { clamp( marker.time ), t, &marker } );
+		}
+		for( const auto& range : file.tracks[t].ranges )
+		{
+			ranges.push_back( { clamp( range.beginTime ), clamp( range.endTime ), t, &range } );
+		}
+	}
+	// Tracks are sorted on their own; merged, markers at the same time stay in track order
+	std::stable_sort( markers.begin() + static_cast<std::ptrdiff_t>( firstMarker ), markers.end(), []( const MarkerInfo& a, const MarkerInfo& b ) { return a.time < b.time; } );
 }
 
 void CollectExpressionErrors( const can::NetworkData& data, const std::string& prefix, std::vector<std::string>& errors )

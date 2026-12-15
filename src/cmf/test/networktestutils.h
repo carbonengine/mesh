@@ -231,6 +231,13 @@ public:
 		m_camReleases.emplace_back( path );
 	}
 
+	/** Returns the registered CAM file at a path, the same data loads of the path get, or nullptr. */
+	[[nodiscard]] const cmf::cam::MarkerFile* GetCamFile( const std::string& path ) const
+	{
+		auto it = m_cams.find( path );
+		return it == m_cams.end() ? nullptr : &cmf::cam::GetMarkerFile( it->second.data() );
+	}
+
 	/** Paths passed to RequestLoadCam, in call order. */
 	[[nodiscard]] const std::vector<std::string>& GetCamRequests() const
 	{

@@ -289,6 +289,21 @@ TEST_F( EditorFixture, BlendShapeWeightsSurviveSavingAndLoading )
 	EXPECT_EQ( loadedMask->blendShapeWeight, BLEND_WEIGHT );
 }
 
+TEST_F( EditorFixture, RuntimeAnimationNamesSurviveSavingAndLoading )
+{
+	const auto node = Root().AddNode( cmf::AnimationNodeType::RuntimeAnimation );
+	ASSERT_TRUE( Root().SetRuntimeAnimationName( node, "Action" ) );
+	const auto path = directory.GetPath() / "network.cane";
+	std::string error;
+	ASSERT_TRUE( document.SaveFile( path, error ) ) << error;
+	canedit::Document loaded( loader, resolver );
+	ASSERT_TRUE( loaded.LoadFile( path, error ) ) << error;
+	const auto* settings = FindSettings<cmf::AnimationRuntimeAnimationSettings>( loaded.GetNetwork().GetRootGraph() );
+	ASSERT_NE( settings, nullptr );
+	EXPECT_EQ( settings->name, "Action" );
+}
+
+
 TEST_F( EditorFixture, DocumentWithoutSkeletonIsNotLocked )
 {
 	document.GetNetwork().SetSkeleton( "", "" );

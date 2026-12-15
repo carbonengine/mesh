@@ -13,6 +13,7 @@ set(CMF_TEST_SOURCES
     animationnetworkbuilder.cpp
     animationnetworkinstance.cpp
     animationnetworkreference.cpp
+    animationruntime.cpp
     animationstatemachine.cpp
     animationsyncgroup.cpp
     networktestutils.h

@@ -502,6 +502,10 @@ Node Reference
       - The inputs of Blend2D, pose (Pose), alpha (Float, default 1), weights (BoneWeights)
       - Pose
       - The settings of Blend2D, and the base pose and base time of each animation
+    * - RuntimeAnimation
+      - pose (Pose)
+      - Pose
+      - Name, unique in the network
 
 The nodes behave as follows:
 
@@ -529,6 +533,10 @@ The nodes behave as follows:
 * **AdditiveBlend1D** and **AdditiveBlend2D** blend the differences of their animations to their base poses like
   Blend1D and Blend2D nodes, and add the result to ``pose``, see `Additive Blends`_. A node without animations passes
   ``pose`` through.
+* **RuntimeAnimation** plays animations that the game chooses at runtime over ``pose``, and passes ``pose`` through
+  while it plays none, see `Runtime Animations`_. Its name must not be empty, and no other RuntimeAnimation node in any
+  graph of the network may have the same name. RuntimeAnimation nodes of referenced networks always pass ``pose``
+  through.
 
 Building Networks
 -----------------
@@ -986,6 +994,59 @@ the first to ``cmf::GetBlend1DWeights`` to get the weights of its animations. ``
 x and y values of a Blend2D or AdditiveBlend2D node, for ``cmf::GetBlend2DWeights``. ``GetSampleState`` returns the
 local time and the weight of an AnimationSample node, for example to draw its markers with a playhead.
 
+Runtime Animations
+^^^^^^^^^^^^^^^^^^
+
+RuntimeAnimation nodes play animations that are not part of the network, for example emotes or interactions chosen by
+the game. Prepare an animation for a network once with ``AnimationNetwork::PrepareRuntimeAnimation``, then play it on
+any number of instances by the name of the node:
+
+.. code-block:: cpp
+
+    // Once the network is ready; the CMF data (and the CAM file, if any) must outlive the prepared animation
+    std::vector<std::string> warnings;
+    std::shared_ptr<const cmf::RuntimeAnimation> wave = network.PrepareRuntimeAnimation( cmfData.animations[0], camFile, &warnings );
+
+    const uint32_t upperBody = instance.FindRuntimeAnimationNode( "UpperBody" ); // look up once
+
+    cmf::AnimationNetworkInstance::RuntimeAnimationSettings settings;
+    settings.blendInTime = 0.2f;
+    settings.blendOutTime = 0.3f;
+    instance.PlayRuntimeAnimation( upperBody, wave, settings );
+
+    // Later, for example when the player moves
+    instance.StopRuntimeAnimation( upperBody, 0.3f );
+
+Preparing binds the curves of the animation to the bones and blend shapes of the network by name; curves of unknown
+bones and blend shapes are ignored. It returns nullptr, with a warning, if the network isn't ready or the animation
+animates none of its bones and blend shapes. With a CAM file, the markers of the entry named like the animation are
+used; without such an entry the animation plays without markers, with a warning. A prepared animation doesn't change,
+so instances on several threads can play it at the same time. It only fits the network that prepared it, until the
+network loads another file: ``PlayRuntimeAnimation`` rejects other animations and returns false.
+
+Playback follows these rules:
+
+* ``PlayRuntimeAnimation`` and ``StopRuntimeAnimation`` take effect at the next ``Update``; when they are called
+  several times on a node before it, only the last call counts. The update that starts an animation shows it at its
+  start time without advancing it.
+* The animation replaces the bones and blend shapes it animates; the others keep ``pose``. It fades in linearly over
+  ``blendInTime``. A non-looping animation fades out over ``blendOutTime`` so that it reaches weight 0 at its end; if
+  the blend times add up to more than its playback time, both are scaled down to fit. A looping animation plays until
+  it is stopped or replaced. ``StopRuntimeAnimation`` fades it out from its current weight over the given time.
+* ``speed`` scales the playback like the speed of AnimationSample nodes; a negative speed plays backwards, and a
+  non-looping animation then ends at its start. ``startTime`` is clamped to the animation, or wrapped if it loops.
+* Playing another animation on a node fades the previous one out over the ``blendInTime`` of the new one. A node plays
+  at most two animations: a third one drops the one that is fading out at once.
+* The animation keeps playing while the node doesn't contribute to the pose. Runtime animations don't count as
+  finishing an animation cycle (for RandomSwitch nodes) and don't join sync groups.
+* Animations with markers report them like AnimationSample nodes, with their weight on the node (see
+  `Animation Markers`_). A range ends when the animation has faded out. An animation prepared with the same CAM file
+  the network loaded shares its markers and ranges with the nodes of the network that play the same animation.
+
+``IsRuntimeAnimationPlaying`` tells whether a node plays an animation, including one that is fading in or out or
+starts at the next update, and ``GetRuntimeAnimationState`` returns the animation a node started last with its local
+time and weight. The instance keeps a reference to the animations it plays until they have faded out.
+
 Marker Events
 ^^^^^^^^^^^^^
 
@@ -1145,6 +1206,9 @@ Memory and Threads
 * Instances of networks that play animations with markers also keep an event buffer. ``Update`` grows it while it is
   too small for the events of an update and reuses it afterwards, so it stops allocating once it has seen the busiest
   update. Listeners are stored in the instance; adding them allocates.
+* The first ``Update`` that plays a runtime animation on a node allocates the curve caches and range states of the
+  animation, and reuses them for animations that need no more. ``PlayRuntimeAnimation`` and ``StopRuntimeAnimation``
+  don't allocate. ``PrepareRuntimeAnimation`` allocates the bindings of the animation.
 * Instances of the same network can be used on different threads at the same time. A single instance must not be
   used by several threads at once.
 * The network must outlive its instances. Loading another file into a network invalidates its instances

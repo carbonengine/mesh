@@ -65,6 +65,7 @@ constexpr uint32_t ADDITIVE_BLEND_1D_WEIGHTS_INPUT = 5;
 constexpr uint32_t ADDITIVE_BLEND_2D_POSE_INPUT = 4;
 constexpr uint32_t ADDITIVE_BLEND_2D_ALPHA_INPUT = 5;
 constexpr uint32_t ADDITIVE_BLEND_2D_WEIGHTS_INPUT = 6;
+constexpr uint32_t RUNTIME_ANIMATION_POSE_INPUT = 0;
 
 /** Returns 1 for Blend1D and AdditiveBlend1D nodes, 2 for Blend2D and AdditiveBlend2D nodes and 0 for other nodes. */
 constexpr uint32_t GetBlendSpaceDimensions( can::NodeType type )
@@ -256,10 +257,14 @@ const Span<T>& GetNodeTable( const can::Graph& graph )
 	{
 		return graph.additiveBlend1DNodes;
 	}
+	else if constexpr( std::is_same_v<T, can::AdditiveBlend2DNode> )
+	{
+		return graph.additiveBlend2DNodes;
+	}
 	else
 	{
-		static_assert( std::is_same_v<T, can::AdditiveBlend2DNode>, "Unknown node data type" );
-		return graph.additiveBlend2DNodes;
+		static_assert( std::is_same_v<T, can::RuntimeAnimationNode>, "Unknown node data type" );
+		return graph.runtimeAnimationNodes;
 	}
 }
 

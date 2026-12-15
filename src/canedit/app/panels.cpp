@@ -942,6 +942,10 @@ void PropertiesPanel::DrawSettings( AppContext& context, cmf::AnimationGraphBuil
 	{
 		DrawNetworkReference( context, graph, node, *reference );
 	}
+	else if( const auto* runtime = std::get_if<cmf::AnimationRuntimeAnimationSettings>( &settings ) )
+	{
+		DrawRuntimeAnimation( context, graph, node, *runtime );
+	}
 	else
 	{
 		VisitBlendSpace( graph, node, [this, &context, &graph, node]( const auto& blend ) {
@@ -1672,6 +1676,18 @@ void PropertiesPanel::DrawNamedWeights( AppContext& context, std::vector<cmf::An
 		weights.push_back( { names.empty() ? std::string() : names.front(), 1.f } );
 		ReportResult( context, set( weights, defaultWeight ) );
 	}
+}
+
+void PropertiesPanel::DrawRuntimeAnimation( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationRuntimeAnimationSettings& settings )
+{
+	auto& session = *context.session;
+	std::string name;
+	if( CommitText( m_text, "runtimeName", "Runtime name", settings.name, name ) )
+	{
+		const ScopedEdit edit( session );
+		ReportResult( context, graph.SetRuntimeAnimationName( node, name ) );
+	}
+	HintText( "The game plays animations on the node by this name; it must be unique in the network." );
 }
 
 void PropertiesPanel::DrawExpression( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationExpressionSettings& settings )

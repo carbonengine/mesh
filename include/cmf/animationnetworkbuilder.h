@@ -380,10 +380,18 @@ struct AnimationStateMachineSettings
 	bool resumeOnActivate = false;
 };
 
+/** @brief Settings of RuntimeAnimation nodes. */
+struct AnimationRuntimeAnimationSettings
+{
+	/** Name AnimationNetworkInstance::PlayRuntimeAnimation finds the node by. It must not be empty and must be unique
+	* among the RuntimeAnimation nodes of the network; GetErrors reports names that are not. */
+	std::string name;
+};
+
 /** @brief Type specific node settings. Node types without settings (RestPose, Blend, AdditiveBlend, Subgraph) hold
 * std::monostate; the graph of a Subgraph node is accessed with AnimationGraphBuilder::GetSubgraph and the state graphs
 * of a StateMachine node with AnimationGraphBuilder::GetStateGraph. */
-using AnimationNodeSettings = std::variant<std::monostate, AnimationInterfaceSettings, AnimationParameterSettings, AnimationSampleSettings, AnimationSwitchSettings, AnimationRandomSwitchSettings, AnimationNamedBoneWeightsSettings, AnimationBoneWeightsSettings, AnimationExpressionSettings, AnimationStateMachineSettings, AnimationNetworkReferenceSettings, AnimationBlend1DSettings, AnimationBlend2DSettings, AnimationAdditiveBlend1DSettings, AnimationAdditiveBlend2DSettings>;
+using AnimationNodeSettings = std::variant<std::monostate, AnimationInterfaceSettings, AnimationParameterSettings, AnimationSampleSettings, AnimationSwitchSettings, AnimationRandomSwitchSettings, AnimationNamedBoneWeightsSettings, AnimationBoneWeightsSettings, AnimationExpressionSettings, AnimationStateMachineSettings, AnimationNetworkReferenceSettings, AnimationBlend1DSettings, AnimationBlend2DSettings, AnimationAdditiveBlend1DSettings, AnimationAdditiveBlend2DSettings, AnimationRuntimeAnimationSettings>;
 
 /** @brief An animation network node. */
 struct AnimationNode
@@ -568,6 +576,11 @@ public:
 	/** @brief Sets all settings of an AdditiveBlend2D node. Fails if the smoothing or blend mode or a base pose is not
 	* an enumerator. Like SetBlend2D, it accepts settings that can't be evaluated; GetErrors reports them. */
 	CARBON_MESH_EXPORT ValidationResult SetAdditiveBlend2D( AnimationNodeId node, AnimationAdditiveBlend2DSettings settings );
+
+	/** @brief Sets the name of a RuntimeAnimation node, which AnimationNetworkInstance::PlayRuntimeAnimation finds the
+	* node by. Empty names and names used by other RuntimeAnimation nodes are accepted so that editors can pass through
+	* them while the user edits; GetErrors reports them. */
+	CARBON_MESH_EXPORT ValidationResult SetRuntimeAnimationName( AnimationNodeId node, std::string_view name );
 
 	/** @brief Sets the number of pose inputs of a Switch or RandomSwitch node. Edges to removed inputs are removed. */
 	CARBON_MESH_EXPORT ValidationResult SetPoseInputCount( AnimationNodeId node, uint32_t count );

@@ -224,6 +224,18 @@ A network can't play itself, also not through other networks: references that fo
 of the document counts as the path of the network, so a referenced network that references the exported file is
 reported too.
 
+Runtime Animations
+^^^^^^^^^^^^^^^^^^
+
+A RuntimeAnimation node, in the **Poses** category of the palette, plays animations that the game chooses at runtime
+over its pose input (see :doc:`../cmf/animationNetwork`). The game finds the node by its name, which the
+**Properties** panel edits as **Runtime name**. New nodes get a name no other node of the network has:
+``RuntimeAnimation``, ``RuntimeAnimation2`` and so on. A node without a name, or with the name of another
+RuntimeAnimation node in any graph of the network, is an error. Pasted nodes keep their names, so rename them after
+pasting.
+
+The preview doesn't play runtime animations: it shows the pose input of the node.
+
 Sync Groups
 ^^^^^^^^^^^
 
