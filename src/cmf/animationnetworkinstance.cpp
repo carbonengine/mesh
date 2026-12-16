@@ -39,8 +39,6 @@ struct EventRecord
 	float weight = 0.f;
 	/** Index in CompiledNetwork::markers or ranges, or in RuntimeAnimationData::markerInfos or rangeInfos of runtime. */
 	uint32_t index = 0;
-	/** Index in CompiledNetwork::markerSets; unused for events of runtime. */
-	uint32_t set = 0;
 	/** The runtime animation with its own markers the event comes from, or nullptr for markers and ranges of the
 	* network. */
 	const RuntimeAnimationData* runtime = nullptr;
@@ -135,8 +133,6 @@ struct EventSource
 	/** Index of the first marker and range in the arrays of the network, or of the runtime animation. */
 	uint32_t firstMarker = 0;
 	uint32_t firstRange = 0;
-	/** Index in CompiledNetwork::markerSets, unused for runtime animations with their own markers. */
-	uint32_t set = 0;
 	/** The runtime animation with its own markers, or nullptr. */
 	const RuntimeAnimationData* runtime = nullptr;
 	/** For each range, 1 if the animation is inside it. */
@@ -2250,7 +2246,6 @@ detail::EventSource AnimationNetworkInstance::GetSampleEventSource( uint32_t sam
 	source.rangeCount = set.rangeCount;
 	source.firstMarker = set.firstMarker;
 	source.firstRange = set.firstRange;
-	source.set = sample.markerSet;
 	source.held = m_rangeStates + sample.firstRangeState;
 	source.duration = sample.duration;
 	source.loop = m_floats[sample.loopSlot] != 0.f && sample.duration > 0.f;
@@ -2271,7 +2266,6 @@ detail::EventSource AnimationNetworkInstance::GetRuntimeEventSource( const detai
 		source.rangeCount = set.rangeCount;
 		source.firstMarker = set.firstMarker;
 		source.firstRange = set.firstRange;
-		source.set = data.compiledMarkerSet;
 	}
 	else
 	{
@@ -2454,7 +2448,6 @@ void AnimationNetworkInstance::CollectCrossedMarkers( const detail::EventSource&
 				detail::EventRecord event;
 				event.kind = detail::EventKind::Marker;
 				event.index = source.firstMarker + index;
-				event.set = source.set;
 				event.runtime = source.runtime;
 				event.fraction = walk.GetFraction( position );
 				event.weight = source.weight;
@@ -2527,7 +2520,6 @@ void AnimationNetworkInstance::SetRangeHeld( const detail::EventSource& source, 
 	detail::EventRecord event;
 	event.kind = held ? detail::EventKind::Enter : detail::EventKind::Leave;
 	event.index = source.firstRange + rangeIndex;
-	event.set = source.set;
 	event.runtime = source.runtime;
 	event.fraction = fraction;
 	m_collectedEvents.push_back( event );
@@ -2606,7 +2598,6 @@ void AnimationNetworkInstance::DispatchEvents()
 	for( const auto& event : m_events )
 	{
 		const auto* runtime = event.runtime;
-		const auto& file = runtime ? *runtime->markers : *compiled.markerSets[event.set].markers;
 		AnimationMarkerEvent markerEvent;
 		AnimationMarkerRangeEvent rangeEvent;
 		if( event.kind == detail::EventKind::Marker )
@@ -2617,8 +2608,6 @@ void AnimationNetworkInstance::DispatchEvents()
 			markerEvent.numericArgument = info.marker->numericArgument;
 			markerEvent.time = info.time;
 			markerEvent.weight = event.weight;
-			markerEvent.track = ToStdStringView( file.tracks[info.track].name );
-			markerEvent.animation = ToStdStringView( file.animationName );
 		}
 		else
 		{
@@ -2628,8 +2617,6 @@ void AnimationNetworkInstance::DispatchEvents()
 			rangeEvent.numericArgument = info.range->numericArgument;
 			rangeEvent.beginTime = info.beginTime;
 			rangeEvent.endTime = info.endTime;
-			rangeEvent.track = ToStdStringView( file.tracks[info.track].name );
-			rangeEvent.animation = ToStdStringView( file.animationName );
 		}
 		// Listeners added by listeners are called from the next event on; the vector may grow during the calls
 		const auto count = m_listeners.size();

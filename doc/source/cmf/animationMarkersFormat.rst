@@ -22,7 +22,7 @@ library doesn't interpret: a string and a number, which games use for any purpos
 footstep and its loudness.
 
 Markers and ranges are grouped in **tracks**. Tracks only organize them, for example one track for footsteps and one
-for sounds; the track name is passed along with the events of its markers.
+for sounds; events of an animation network don't carry the track.
 
 File Structure
 --------------

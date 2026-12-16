@@ -1508,15 +1508,15 @@ void AppendMarkerInfos( const cam::AnimationMarkers& file, float duration, std::
 {
 	const auto clamp = [duration]( float time ) { return std::clamp( time, 0.f, std::max( duration, 0.f ) ); };
 	const auto firstMarker = markers.size();
-	for( uint32_t t = 0; t < file.tracks.size(); ++t )
+	for( const auto& track : file.tracks )
 	{
-		for( const auto& marker : file.tracks[t].markers )
+		for( const auto& marker : track.markers )
 		{
-			markers.push_back( { clamp( marker.time ), t, &marker } );
+			markers.push_back( { clamp( marker.time ), &marker } );
 		}
-		for( const auto& range : file.tracks[t].ranges )
+		for( const auto& range : track.ranges )
 		{
-			ranges.push_back( { clamp( range.beginTime ), clamp( range.endTime ), t, &range } );
+			ranges.push_back( { clamp( range.beginTime ), clamp( range.endTime ), &range } );
 		}
 	}
 	// Tracks are sorted on their own; merged, markers at the same time stay in track order

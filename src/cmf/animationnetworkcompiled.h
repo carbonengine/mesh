@@ -202,8 +202,6 @@ struct MarkerInfo
 {
 	/** Time of the marker, clamped to the duration of the animation. */
 	float time = 0.f;
-	/** Index of the track in the CAM file. */
-	uint32_t track = 0;
 	const cam::Marker* marker = nullptr;
 };
 
@@ -213,8 +211,6 @@ struct RangeInfo
 	/** Times of the range, clamped to the duration of the animation. */
 	float beginTime = 0.f;
 	float endTime = 0.f;
-	/** Index of the track in the CAM file. */
-	uint32_t track = 0;
 	const cam::MarkerRange* range = nullptr;
 };
 

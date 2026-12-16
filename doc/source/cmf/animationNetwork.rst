@@ -1070,8 +1070,7 @@ removes it again:
     instance.RemoveRangeEndListener( endId );
 
 Events carry the name and arguments of the marker or range, its time (or begin and end time), clamped to the
-animation, and the names of its track and animation. Marker events also carry the weight of the animations that
-crossed the marker. The strings point into the CAM file and are valid while the network is loaded; copy them to keep
+animation. Marker events also carry the weight of the animations that crossed the marker. The strings point into the CAM file and are valid while the network is loaded; copy them to keep
 them longer.
 
 ``Update`` calls the listeners after it made all decisions, in the order the events happened during the update.

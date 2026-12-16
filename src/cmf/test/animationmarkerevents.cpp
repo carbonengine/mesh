@@ -216,12 +216,9 @@ TEST_F( EventFixture, EventsCarryTheMarkerData )
 	EXPECT_FLOAT_EQ( marker.numericArgument, 7.f );
 	EXPECT_FLOAT_EQ( marker.time, 0.5f );
 	EXPECT_FLOAT_EQ( marker.weight, 1.f );
-	EXPECT_EQ( marker.track, "Track" );
-	EXPECT_EQ( marker.animation, MOVE_ANIMATION );
 	ASSERT_EQ( rangeEvents.size(), 1u );
 	EXPECT_FLOAT_EQ( rangeEvents[0].beginTime, 0.25f );
 	EXPECT_FLOAT_EQ( rangeEvents[0].endTime, 1.f );
-	EXPECT_EQ( rangeEvents[0].track, "Track" );
 }
 
 TEST_F( EventFixture, MarkersPastTheEndAreClamped )

@@ -51,10 +51,6 @@ struct AnimationMarkerEvent
 	/** Sum of the weights in the pose of the animations that crossed the marker in the update; in (0, 1] unless the
 	* network uses an animation several times. */
 	float weight = 0.f;
-	/** Name of the track of the marker. */
-	std::string_view track;
-	/** Name of the animation in the CMF file. */
-	std::string_view animation;
 };
 
 /** @brief The begin or end of a marker range of an animation played with a CAM file; see
@@ -69,10 +65,6 @@ struct AnimationMarkerRangeEvent
 	/** Times of the range in the animation, clamped to the duration of the animation. */
 	float beginTime = 0.f;
 	float endTime = 0.f;
-	/** Name of the track of the range. */
-	std::string_view track;
-	/** Name of the animation in the CMF file. */
-	std::string_view animation;
 };
 
 /** @brief Evaluates an AnimationNetwork for one animated object.

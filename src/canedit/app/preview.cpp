@@ -78,11 +78,10 @@ ImU32 GetEventColor( char kind )
 	}
 }
 
-/** Describes the arguments, track and animation of a marker or range for the event log. */
-std::string DescribeEvent( std::string_view name, std::string_view stringArgument, float numericArgument, std::string_view track, std::string_view animation )
+/** Describes the arguments of a marker or range for the event log. */
+std::string DescribeEvent( std::string_view name, std::string_view stringArgument, float numericArgument )
 {
 	std::string text( name );
-	text += "  [" + std::string( animation ) + " / " + std::string( track ) + "]";
 	// Arguments are only shown when they are set
 	if( !stringArgument.empty() )
 	{
@@ -175,10 +174,10 @@ void PreviewController::StartInstance()
 	}
 	m_instance = std::make_unique<cmf::AnimationNetworkInstance>( m_network );
 	m_instance->AddMarkerListener( [this]( const cmf::AnimationMarkerEvent& event ) {
-		LogEvent( 'M', DescribeEvent( event.name, event.stringArgument, event.numericArgument, event.track, event.animation ) + "  (weight " + FormatNumber( event.weight ) + ")" );
+		LogEvent( 'M', DescribeEvent( event.name, event.stringArgument, event.numericArgument ) + "  (weight " + FormatNumber( event.weight ) + ")" );
 	} );
-	m_instance->AddRangeBeginListener( [this]( const cmf::AnimationMarkerRangeEvent& event ) { LogEvent( 'B', DescribeEvent( event.name, event.stringArgument, event.numericArgument, event.track, event.animation ) ); } );
-	m_instance->AddRangeEndListener( [this]( const cmf::AnimationMarkerRangeEvent& event ) { LogEvent( 'E', DescribeEvent( event.name, event.stringArgument, event.numericArgument, event.track, event.animation ) ); } );
+	m_instance->AddRangeBeginListener( [this]( const cmf::AnimationMarkerRangeEvent& event ) { LogEvent( 'B', DescribeEvent( event.name, event.stringArgument, event.numericArgument ) ); } );
+	m_instance->AddRangeEndListener( [this]( const cmf::AnimationMarkerRangeEvent& event ) { LogEvent( 'E', DescribeEvent( event.name, event.stringArgument, event.numericArgument ) ); } );
 	m_hasMarkers = false;
 	if( const auto* data = m_network.GetData() )
 	{
