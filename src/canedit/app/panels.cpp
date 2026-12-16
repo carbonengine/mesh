@@ -693,6 +693,11 @@ void BlendSpaceEntriesPanel::DrawBaseColumns( AppContext& context, Entry& entry,
 void PropertiesPanel::Draw( AppContext& context )
 {
 	auto& session = *context.session;
+	if( const auto signal = session.GetSelectedSignal() )
+	{
+		DrawSignal( context, *signal );
+		return;
+	}
 	auto& graph = session.GetGraph();
 	const auto stateMachine = session.GetStateMachine();
 	if( stateMachine.IsSet() )
@@ -1224,7 +1229,7 @@ void PropertiesPanel::DrawState( AppContext& context, cmf::AnimationGraphBuilder
 		}
 		any = true;
 		ImGui::PushID( static_cast<int>( i ) );
-		const auto label = "to " + GetStateTitle( settings, transition.toState ) + ": " + GetTransitionSummary( transition );
+		const auto label = "to " + GetStateTitle( settings, transition.toState ) + ": " + GetTransitionSummary( graph.GetNetwork(), transition );
 		if( ImGui::Selectable( label.c_str() ) )
 		{
 			session.SelectTransition( i );
@@ -1259,7 +1264,7 @@ void PropertiesPanel::DrawTransition( AppContext& context, cmf::AnimationGraphBu
 	ImGui::BeginDisabled( !session.CanEdit() );
 	SectionHeader( "Condition" );
 	const auto apply = [&]( const cmf::AnimationTransition& changed ) { ReportResult( context, graph.SetTransition( node, index, changed ) ); };
-	constexpr std::array<const char*, 3> conditionNames = { "Expression", "Animation finished", "Timeout" };
+	constexpr std::array<const char*, 4> conditionNames = { "Expression", "Animation finished", "Timeout", "Signal" };
 	const auto conditionIndex = static_cast<size_t>( transition.condition );
 	if( ImGui::BeginCombo( "Condition", conditionNames.at( conditionIndex ) ) )
 	{
@@ -1298,6 +1303,9 @@ void PropertiesPanel::DrawTransition( AppContext& context, cmf::AnimationGraphBu
 		}
 		TrackEdit( session );
 		break;
+	case cmf::AnimationTransitionCondition::Signal:
+		DrawSignalCondition( context, transition, index, apply );
+		break;
 	}
 
 	SectionHeader( "Blend" );
@@ -1323,6 +1331,203 @@ void PropertiesPanel::DrawTransition( AppContext& context, cmf::AnimationGraphBu
 	{
 		SectionHeader( "Problems" );
 		ImGui::TextColored( ERROR_TEXT, "%s", error->c_str() );
+	}
+}
+
+void PropertiesPanel::DrawSignal( AppContext& context, uint32_t index )
+{
+	auto& session = *context.session;
+	auto& network = context.document->GetNetwork();
+	// Copy: editing the signal may reallocate the list
+	const auto signal = network.GetSignals()[index];
+	const auto apply = [&context, &network, index]( const cmf::AnimationSignal& changed ) { ReportResult( context, network.SetSignal( index, changed ) ); };
+
+	ImGui::BeginDisabled( !session.CanEdit() );
+	SectionHeader( "Signal" );
+	std::string text;
+	if( CommitText( m_text, "signalName", "Name", signal.name, text ) )
+	{
+		const ScopedEdit edit( session );
+		auto changed = signal;
+		changed.name = text;
+		apply( changed );
+	}
+	if( CommitText( m_text, "signalArguments", "Arguments", Join( signal.argumentNames ), text ) )
+	{
+		const ScopedEdit edit( session );
+		auto changed = signal;
+		changed.argumentNames = SplitNames( text );
+		apply( changed );
+	}
+	HintText( "Up to 3 comma separated names of float arguments. The code that triggers the signal passes their values; the actions and the guards of transitions use them by name." );
+	for( const auto& argument : signal.argumentNames )
+	{
+		if( network.FindParameter( argument ) != cmf::AnimationNetworkBuilder::INVALID_PARAMETER )
+		{
+			ImGui::TextColored( WARNING_TEXT, "Argument '%s' hides the parameter with the same name.", argument.c_str() );
+		}
+		else if( argument == "networkTime" || argument == "stateTime" )
+		{
+			ImGui::TextColored( WARNING_TEXT, "Argument '%s' hides the built-in variable.", argument.c_str() );
+		}
+	}
+
+	SectionHeader( "Actions" );
+	DrawSignalActions( context, signal, apply );
+
+	ImGui::Spacing();
+	if( ImGui::Button( "Delete Signal" ) )
+	{
+		session.RemoveSignal( index );
+	}
+	ImGui::EndDisabled();
+}
+
+namespace
+{
+
+// Draws the up, down and remove buttons of action i of count actions, and sets the action to move up or remove
+void DrawActionButtons( size_t i, size_t count, std::optional<size_t>& movedUp, std::optional<size_t>& removed )
+{
+	ImGui::SameLine();
+	ImGui::BeginDisabled( i == 0 );
+	if( ImGui::ArrowButton( "##up", ImGuiDir_Up ) )
+	{
+		movedUp = i;
+	}
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	ImGui::BeginDisabled( i + 1 == count );
+	if( ImGui::ArrowButton( "##down", ImGuiDir_Down ) )
+	{
+		movedUp = i + 1;
+	}
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	if( ImGui::SmallButton( "Remove" ) )
+	{
+		removed = i;
+	}
+}
+
+// Draws the problems of an action of a signal
+void DrawActionProblems( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationSignal& signal, const cmf::AnimationSignalAction& action )
+{
+	if( action.parameterIndex >= network.GetParameters().size() )
+	{
+		ImGui::TextColored( ERROR_TEXT, "No parameter is set" );
+	}
+	if( action.expression.empty() )
+	{
+		ImGui::TextColored( ERROR_TEXT, "No value is set" );
+	}
+	else if( const auto result = network.ValidateSignalExpression( signal.argumentNames, action.expression ); !result )
+	{
+		ImGui::TextColored( ERROR_TEXT, "%s", result.error.c_str() );
+	}
+}
+
+}
+
+void PropertiesPanel::DrawSignalActions( AppContext& context, const cmf::AnimationSignal& signal, const std::function<void( const cmf::AnimationSignal& )>& apply )
+{
+	auto& session = *context.session;
+	const auto& network = context.document->GetNetwork();
+	const auto& parameters = network.GetParameters();
+	std::string text;
+	std::vector<std::string> parameterNames;
+	parameterNames.reserve( parameters.size() );
+	for( const auto& parameter : parameters )
+	{
+		parameterNames.push_back( parameter.name );
+	}
+	std::optional<size_t> removed;
+	std::optional<size_t> movedUp;
+	for( size_t i = 0; i < signal.actions.size(); ++i )
+	{
+		const auto& action = signal.actions[i];
+		ImGui::PushID( static_cast<int>( i ) );
+		ImGui::Text( "%zu. Set parameter", i + 1 );
+		DrawActionButtons( i, signal.actions.size(), movedUp, removed );
+		const auto current = action.parameterIndex < parameters.size() ? parameters[action.parameterIndex].name : std::string();
+		std::string selected;
+		if( NameCombo( "Parameter", current, parameterNames, "<none>", selected ) )
+		{
+			const ScopedEdit edit( session );
+			auto changed = signal;
+			changed.actions[i].parameterIndex = selected.empty() ? cmf::can::NO_INDEX : network.FindParameter( selected );
+			apply( changed );
+		}
+		if( CommitText( m_text, "actionValue" + std::to_string( i ), "Value", action.expression, text ) )
+		{
+			const ScopedEdit edit( session );
+			auto changed = signal;
+			changed.actions[i].expression = text;
+			apply( changed );
+		}
+		DrawActionProblems( network, signal, action );
+		ImGui::Spacing();
+		ImGui::PopID();
+	}
+	if( removed || movedUp )
+	{
+		const ScopedEdit edit( session );
+		auto changed = signal;
+		if( removed )
+		{
+			changed.actions.erase( changed.actions.begin() + static_cast<std::ptrdiff_t>( *removed ) );
+		}
+		else
+		{
+			std::swap( changed.actions[*movedUp - 1], changed.actions[*movedUp] );
+		}
+		apply( changed );
+	}
+	if( ImGui::Button( "Add Action" ) )
+	{
+		const ScopedEdit edit( session );
+		auto changed = signal;
+		cmf::AnimationSignalAction action;
+		action.parameterIndex = parameters.empty() ? cmf::can::NO_INDEX : 0;
+		action.expression = "0";
+		changed.actions.push_back( action );
+		apply( changed );
+	}
+	HintText( "When the signal is triggered, its actions run in order. Set parameter sets a parameter to the value of an expression over the parameters, networkTime and the arguments, clamped to the range of the parameter. Use a number for a constant value." );
+}
+
+void PropertiesPanel::DrawSignalCondition( AppContext& context, cmf::AnimationTransition transition, uint32_t index, const std::function<void( const cmf::AnimationTransition& )>& apply )
+{
+	auto& session = *context.session;
+	const auto& signals = context.document->GetNetwork().GetSignals();
+	std::vector<std::string> names;
+	names.reserve( signals.size() );
+	for( const auto& signal : signals )
+	{
+		names.push_back( signal.name );
+	}
+	const auto* current = transition.signal < signals.size() ? &signals[transition.signal] : nullptr;
+	std::string selected;
+	if( NameCombo( "Signal", current ? current->name : std::string(), names, "<none>", selected ) )
+	{
+		const ScopedEdit edit( session );
+		transition.signal = selected.empty() ? cmf::can::NO_INDEX : static_cast<uint32_t>( std::find( names.begin(), names.end(), selected ) - names.begin() );
+		apply( transition );
+	}
+	ImGui::TextUnformatted( "Guard (optional)" );
+	std::string guard;
+	if( CommitText( m_text, "transitionGuard" + std::to_string( index ), "##transitionGuard", transition.expression, guard, true ) )
+	{
+		const ScopedEdit edit( session );
+		transition.expression = guard;
+		apply( transition );
+	}
+	std::string hint = "Taken in the update after the signal is triggered, if the guard is empty or not 0. The guard can use parameter names, stateTime, networkTime";
+	hint += current && !current->argumentNames.empty() ? " and the arguments of the signal: " + Join( current->argumentNames ) + "." : ".";
+	HintText( hint.c_str() );
+	if( signals.empty() )
+	{
+		HintText( "Add signals in the Signals panel." );
 	}
 }
 
@@ -1933,6 +2138,114 @@ void ParametersPanel::DrawAddParameter( AppContext& context )
 	}
 	ImGui::EndDisabled();
 	HintText( "Drag a parameter onto the graph to use it." );
+}
+
+// Signals
+
+void SignalsPanel::Draw( AppContext& context )
+{
+	auto& session = *context.session;
+	const auto& signals = context.document->GetNetwork().GetSignals();
+	const auto& selected = session.GetSelectedSignal();
+	if( ImGui::BeginTable( "signals", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp ) )
+	{
+		ImGui::TableSetupColumn( "Name", ImGuiTableColumnFlags_WidthStretch, 1.f );
+		ImGui::TableSetupColumn( "Arguments", ImGuiTableColumnFlags_WidthStretch, VALUE_COLUMN_WEIGHT );
+		ImGui::TableSetupColumn( "", ImGuiTableColumnFlags_WidthFixed );
+		std::set<std::string> declared;
+		for( uint32_t i = 0; i < signals.size(); ++i )
+		{
+			// Copy: selecting may change the document through the properties panel later in the frame
+			const auto signal = signals[i];
+			declared.insert( signal.name );
+			ImGui::PushID( static_cast<int>( i ) );
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			if( ImGui::Selectable( signal.name.c_str(), selected && *selected == i ) )
+			{
+				session.SelectSignal( i );
+			}
+			DrawFireColumns( context, signal.name, signal.argumentNames );
+			ImGui::PopID();
+		}
+		// Signals that only referenced networks react to
+		for( const auto& signal : context.preview->GetSignals() )
+		{
+			if( declared.count( signal.name ) != 0 )
+			{
+				continue;
+			}
+			ImGui::PushID( signal.name.c_str() );
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextDisabled( "%s", signal.name.c_str() );
+			if( ImGui::IsItemHovered() )
+			{
+				ImGui::SetTooltip( "Declared by a referenced network" );
+			}
+			DrawFireColumns( context, signal.name, signal.argumentNames );
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+	DrawAddSignal( context );
+	const bool focused = ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ) && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive();
+	if( focused && selected && session.CanEdit() && ImGui::IsKeyPressed( ImGuiKey_Delete ) )
+	{
+		session.DeleteSelection();
+	}
+}
+
+void SignalsPanel::DrawFireColumns( AppContext& context, const std::string& name, const std::vector<std::string>& argumentNames )
+{
+	auto& values = m_arguments[name];
+	ImGui::TableNextColumn();
+	const auto count = std::min( argumentNames.size(), values.size() );
+	if( count > 0 )
+	{
+		const auto spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+		const auto width = ( ImGui::GetContentRegionAvail().x - spacing * static_cast<float>( count - 1 ) ) / static_cast<float>( count );
+		for( size_t a = 0; a < count; ++a )
+		{
+			if( a > 0 )
+			{
+				ImGui::SameLine( 0.f, spacing );
+			}
+			ImGui::PushID( static_cast<int>( a ) );
+			ImGui::SetNextItemWidth( width );
+			ImGui::DragFloat( "##argument", &values.at( a ), DRAG_SPEED, 0.f, 0.f, ( argumentNames[a] + " %.3f" ).c_str() );
+			ImGui::PopID();
+		}
+	}
+	ImGui::TableNextColumn();
+	ImGui::BeginDisabled( !context.preview->IsNetworkReady() );
+	if( ImGui::Button( "Fire" ) )
+	{
+		context.preview->TriggerSignal( name, values );
+	}
+	ImGui::EndDisabled();
+}
+
+void SignalsPanel::DrawAddSignal( AppContext& context )
+{
+	auto& session = *context.session;
+	ImGui::BeginDisabled( !session.CanEdit() );
+	ImGui::SetNextItemWidth( -ImGui::CalcTextSize( "Add" ).x - ImGui::GetStyle().FramePadding.x * TWO_SIDES - ImGui::GetStyle().ItemSpacing.x );
+	const bool enter = ImGui::InputTextWithHint( "##newSignal", "New signal name", &m_newName, ImGuiInputTextFlags_EnterReturnsTrue );
+	ImGui::SameLine();
+	if( ( ImGui::Button( "Add" ) || enter ) && !m_newName.empty() )
+	{
+		if( session.AddSignal( m_newName ) == cmf::AnimationNetworkBuilder::INVALID_SIGNAL )
+		{
+			context.SetStatus( "A signal named '" + m_newName + "' already exists", true );
+		}
+		else
+		{
+			m_newName.clear();
+		}
+	}
+	ImGui::EndDisabled();
+	HintText( "Select a signal to edit its arguments and actions. Fire triggers it in the preview." );
 }
 
 // Assets and problems

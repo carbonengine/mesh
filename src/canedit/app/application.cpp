@@ -689,7 +689,7 @@ void Application::DrawEditMenu()
 	{
 		m_canvas->PasteFromClipboard();
 	}
-	const bool hasStateSelection = !m_session->GetSelectedStates().empty() || m_session->GetSelectedTransition();
+	const bool hasStateSelection = !m_session->GetSelectedStates().empty() || m_session->GetSelectedTransition() || m_session->GetSelectedSignal();
 	if( ImGui::MenuItem( "Delete", "Del", false, canEdit && ( hasSelection || m_session->GetSelectedEdge() || hasStateSelection ) ) )
 	{
 		m_session->DeleteSelection();
@@ -972,21 +972,22 @@ void Application::DrawLayout()
 	}
 	ImGui::SameLine();
 
-	// Right column: preview, parameters, marker events (while the preview plays animations with markers) and problems
+	// Right column: preview, parameters, signals, marker events (while the preview plays animations with markers) and
+	// problems
 	ImGui::BeginChild( "##right", { rightWidth, mainHeight } );
 	{
 		const bool events = m_preview->HasMarkers();
 		// Each splitter has item spacing above and below it
-		const auto splitterCount = events ? 3.f : 2.f;
+		const auto splitterCount = events ? 4.f : 3.f;
 		const auto height = ( ImGui::GetContentRegionAvail().y - 2.f * splitterCount * spacing.y - splitterCount * splitter ) / scale;
 		const auto eventsHeight = events ? settings.markerEventsHeight : 0.f;
-		const auto maxPreview = height - settings.parametersHeight - eventsHeight - MIN_PANEL_SIZE;
+		const auto maxPreview = height - settings.parametersHeight - settings.signalsHeight - eventsHeight - MIN_PANEL_SIZE;
 		settings.previewHeight = std::clamp( settings.previewHeight, MIN_PANEL_SIZE, std::max( MIN_PANEL_SIZE, maxPreview ) );
 		ImGui::BeginChild( "Preview", { 0.f, settings.previewHeight * scale }, panelFlags, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse );
 		m_preview->DrawViewport();
 		ImGui::EndChild();
 		Splitter( "##previewSplitter", false, rightWidth, settings.previewHeight, MIN_PANEL_SIZE, maxPreview );
-		const auto maxParameters = height - settings.previewHeight - eventsHeight - MIN_PANEL_SIZE;
+		const auto maxParameters = height - settings.previewHeight - settings.signalsHeight - eventsHeight - MIN_PANEL_SIZE;
 		settings.parametersHeight = std::clamp( settings.parametersHeight, MIN_PANEL_SIZE, std::max( MIN_PANEL_SIZE, maxParameters ) );
 		ImGui::BeginChild( "Parameters", { 0.f, settings.parametersHeight * scale }, panelFlags );
 		ImGui::SeparatorText( "Parameters" );
@@ -998,9 +999,16 @@ void Application::DrawLayout()
 		}
 		ImGui::EndChild();
 		Splitter( "##parametersSplitter", false, rightWidth, settings.parametersHeight, MIN_PANEL_SIZE, maxParameters );
+		const auto maxSignals = height - settings.previewHeight - settings.parametersHeight - eventsHeight - MIN_PANEL_SIZE;
+		settings.signalsHeight = std::clamp( settings.signalsHeight, MIN_PANEL_SIZE, std::max( MIN_PANEL_SIZE, maxSignals ) );
+		ImGui::BeginChild( "Signals", { 0.f, settings.signalsHeight * scale }, panelFlags );
+		ImGui::SeparatorText( "Signals" );
+		m_signals.Draw( m_context );
+		ImGui::EndChild();
+		Splitter( "##signalsSplitter", false, rightWidth, settings.signalsHeight, MIN_PANEL_SIZE, maxSignals );
 		if( events )
 		{
-			const auto maxEvents = height - settings.previewHeight - settings.parametersHeight - MIN_PANEL_SIZE;
+			const auto maxEvents = height - settings.previewHeight - settings.parametersHeight - settings.signalsHeight - MIN_PANEL_SIZE;
 			settings.markerEventsHeight = std::clamp( settings.markerEventsHeight, MIN_PANEL_SIZE, std::max( MIN_PANEL_SIZE, maxEvents ) );
 			ImGui::BeginChild( "Marker Events", { 0.f, settings.markerEventsHeight * scale }, panelFlags, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse );
 			ImGui::SeparatorText( "Marker Events" );

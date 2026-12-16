@@ -491,7 +491,7 @@ std::string GetStateTitle( const cmf::AnimationStateMachineSettings& settings, u
 	return name.empty() ? "State #" + std::to_string( state ) : name;
 }
 
-std::string GetTransitionSummary( const cmf::AnimationTransition& transition )
+std::string GetTransitionSummary( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationTransition& transition )
 {
 	std::string summary;
 	switch( transition.condition )
@@ -506,6 +506,15 @@ std::string GetTransitionSummary( const cmf::AnimationTransition& transition )
 		std::array<char, SUMMARY_BUFFER_SIZE> buffer{};
 		std::snprintf( buffer.data(), buffer.size(), "after %gs", static_cast<double>( transition.timeout ) ); // NOLINT(cppcoreguidelines-pro-type-vararg): formatting a number
 		summary = buffer.data();
+		break;
+	}
+	case cmf::AnimationTransitionCondition::Signal: {
+		const auto& signals = network.GetSignals();
+		summary = transition.signal < signals.size() ? "signal " + signals[transition.signal].name : "<no signal>";
+		if( !transition.expression.empty() )
+		{
+			summary += " if " + transition.expression;
+		}
 		break;
 	}
 	}
@@ -543,6 +552,10 @@ std::optional<std::string> DiagnoseTransition( const cmf::AnimationGraphBuilder&
 	if( transition.condition == cmf::AnimationTransitionCondition::Expression && transition.expression.empty() )
 	{
 		return std::string( "No expression is set" );
+	}
+	if( transition.condition == cmf::AnimationTransitionCondition::Signal && transition.signal >= graph.GetNetwork().GetSignals().size() )
+	{
+		return std::string( "No signal is set" );
 	}
 	const auto result = graph.ValidateTransition( node, transition );
 	if( !result )

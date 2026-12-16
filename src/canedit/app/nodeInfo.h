@@ -65,8 +65,8 @@ NodeIssues DiagnoseNode( const cmf::AnimationGraphBuilder& graph, cmf::Animation
 /** Returns the state name, or "State #n" if it has none. */
 std::string GetStateTitle( const cmf::AnimationStateMachineSettings& settings, uint32_t state );
 
-/** Returns a one line description of the condition and blend of a transition. */
-std::string GetTransitionSummary( const cmf::AnimationTransition& transition );
+/** Returns a one line description of the condition and blend of a transition of a network. */
+std::string GetTransitionSummary( const cmf::AnimationNetworkBuilder& network, const cmf::AnimationTransition& transition );
 
 /** Returns the problems of a state of a StateMachine node that prevent evaluation. */
 std::vector<std::string> DiagnoseState( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, uint32_t state );

@@ -21,6 +21,7 @@ struct EditorSettings
 	static constexpr float DEFAULT_PARAMETERS_HEIGHT = 260.f;
 	static constexpr float DEFAULT_PALETTE_HEIGHT = 280.f;
 	static constexpr float DEFAULT_MARKER_EVENTS_HEIGHT = 200.f;
+	static constexpr float DEFAULT_SIGNALS_HEIGHT = 160.f;
 
 	/** Path prefixes of CanEdit versions that stored them here. They are only read, to copy them to the prefixes
 	* shared by the editors (see editorcommon::GetSharedPrefixesPath) when those don't exist yet. */
@@ -36,6 +37,8 @@ struct EditorSettings
 	float paletteHeight = DEFAULT_PALETTE_HEIGHT;
 	/** Height of the Marker Events panel, shown while the preview plays animations with markers. */
 	float markerEventsHeight = DEFAULT_MARKER_EVENTS_HEIGHT;
+	/** Height of the Signals panel. */
+	float signalsHeight = DEFAULT_SIGNALS_HEIGHT;
 
 	/** Moves a file to the front of the recent files. */
 	void AddRecentFile( const std::string& path );

@@ -48,6 +48,28 @@ struct Scope // NOLINT(bugprone-exception-escape): the implicit move constructor
 	std::vector<std::pair<uint32_t, uint32_t>> parents;
 	/** Scope of each NetworkReference node (graph and node index) whose network is played. */
 	std::map<std::pair<uint32_t, uint32_t>, uint32_t> children;
+	/** Referenced networks: index in Compiler::m_overrides of each parameter a signal action sets. */
+	std::map<uint32_t, uint32_t> overrides;
+	/** Index in Compiler::m_signals of each signal of the network. */
+	std::vector<uint32_t> signals;
+};
+
+/** A parameter of a referenced network that signal actions set. It gets its own float slot, a copy of the input that
+* feeds the parameter, so that an action can replace the value for one update. */
+struct ParameterOverride
+{
+	uint32_t scope = 0;
+	uint32_t parameter = 0;
+	/** Float slot of the copy, or NO_INDEX until it is created. */
+	uint32_t slot = can::NO_INDEX;
+};
+
+/** An expression of a signal action or transition guard waiting to be parsed. */
+struct PendingExpression
+{
+	std::string text;
+	/** Names of the arguments of the signal. */
+	std::vector<std::string> arguments;
 };
 
 /** Where the value of an input socket comes from after inlining subgraphs. */
@@ -61,6 +83,8 @@ struct Source
 		Constant,
 		/** The input is connected to the output of a node. */
 		Node,
+		/** The input is fed by a parameter of a referenced network that signal actions set; see ParameterOverride. */
+		Override,
 	};
 
 	Kind kind = Kind::None;
@@ -69,7 +93,20 @@ struct Source
 	/** The constant is the value of a parameter of a referenced network. Like the parameters of the root network, it
 	* counts as a connected value, for example for the time input of AnimationSample nodes. */
 	bool parameter = false;
+	/** Override: index in Compiler::m_overrides. */
+	uint32_t override = can::NO_INDEX;
 };
+
+std::vector<std::string> GetSignalArgumentNames( const can::Signal& signal )
+{
+	std::vector<std::string> names;
+	names.reserve( signal.argumentNames.size() );
+	for( const auto& name : signal.argumentNames )
+	{
+		names.push_back( ToStdString( name ) );
+	}
+	return names;
+}
 
 /** The markers an animation is played with, from a CAM file. */
 struct MarkerSource
@@ -99,9 +136,11 @@ public:
 
 	std::unique_ptr<CompiledNetwork> Compile()
 	{
+		CollectSignals();
 		const auto& root = m_data->graphs[0];
 		const auto output = ResolveInput( { 0, 0, root.interfaceOutputs[0] }, 0 );
 		VisitDependencies( output.node );
+		AddSignalActions();
 		const auto firstExpressionSlot = m_parameterCount + static_cast<uint32_t>( m_constants.size() );
 		ResolveExpressionSlots( firstExpressionSlot );
 		const auto firstStateTimeSlot = firstExpressionSlot + static_cast<uint32_t>( m_floatOps.size() );
@@ -110,8 +149,10 @@ public:
 			m_stateMachines[i].stateTimeSlot = firstStateTimeSlot + i;
 		}
 		m_networkTimeSlot = firstStateTimeSlot + static_cast<uint32_t>( m_stateMachines.size() );
+		m_signalArgumentSlot = m_networkTimeSlot + 1;
 		ParseExpressions();
 		ParseTransitionExpressions();
+		ParseActionExpressions();
 		if( !m_errors->empty() )
 		{
 			return nullptr;
@@ -141,6 +182,17 @@ private:
 	std::vector<std::vector<uint32_t>> m_expressionInputs;
 	/** Float slot holding the network time; it follows the state time slots. */
 	uint32_t m_networkTimeSlot = 0;
+	/** First float slot holding the arguments of a signal; they follow the network time slot. */
+	uint32_t m_signalArgumentSlot = 0;
+	std::vector<ParameterOverride> m_overrides;
+	std::vector<SignalInfo> m_signals;
+	/** Index in m_signals of each signal by name. */
+	std::map<std::string_view, uint32_t> m_signalIndices;
+	std::vector<SignalActionInfo> m_signalActions;
+	/** Value expression of each action in m_signalActions and the parameters of the network of the action, bound to
+	* their float slots. */
+	std::vector<PendingExpression> m_actionExpressions;
+	std::vector<std::vector<std::pair<std::string, uint32_t>>> m_actionVariables;
 	std::vector<PoseOp> m_poseOps;
 	std::vector<uint32_t> m_switchInputs;
 	std::vector<SampleInfo> m_samples;
@@ -178,8 +230,9 @@ private:
 	uint32_t m_inverseRestBase = can::NO_INDEX;
 	std::vector<StateInfo> m_states;
 	std::vector<TransitionInfo> m_transitions;
-	/** Expression text of each Expression transition in m_transitions, with the index of its state machine. */
-	std::vector<std::pair<uint32_t, std::string>> m_transitionExpressions;
+	/** Expression text of each Expression transition and of each Signal transition with a guard in m_transitions, with
+	* the index of its state machine. */
+	std::vector<std::pair<uint32_t, PendingExpression>> m_transitionExpressions;
 	std::vector<uint32_t> m_transitionExpressionTargets;
 	/** Variables of the transition expressions of each state machine: the parameters of its network and their float
 	* slots. */
@@ -195,6 +248,19 @@ private:
 		scope.network = network;
 		scope.data = &data;
 		scope.reference = reference;
+		// Parameters of the root network have their own float slots; the others are fed by the inputs of their
+		// NetworkReference node, so the parameters that actions set get a copy
+		for( const auto& signal : data.signals )
+		{
+			for( const auto& action : signal.actions )
+			{
+				if( index != 0 && scope.overrides.find( action.parameterIndex ) == scope.overrides.end() )
+				{
+					scope.overrides[action.parameterIndex] = static_cast<uint32_t>( m_overrides.size() );
+					m_overrides.push_back( { index, action.parameterIndex, can::NO_INDEX } );
+				}
+			}
+		}
 		scope.results.resize( data.graphs.size() );
 		scope.parents.resize( data.graphs.size(), { can::NO_INDEX, can::NO_INDEX } );
 		std::vector<std::pair<uint32_t, uint32_t>> references;
@@ -376,9 +442,25 @@ private:
 		}
 	}
 
-	// Returns the source of a parameter of a referenced network: the input of the NetworkReference node with the same
-	// name if it is connected or overridden, otherwise the default value of the parameter
+	// Returns the source of a parameter of a referenced network: its copy if signal actions set it, otherwise the
+	// source of its input (see ResolveParameterInput)
 	[[nodiscard]] Source ResolveParameter( uint32_t scopeIndex, uint32_t parameterIndex ) const // NOLINT(misc-no-recursion): each step continues in the parent scope, which ends at the root
+	{
+		const auto& overrides = m_scopes[scopeIndex].overrides;
+		if( const auto it = overrides.find( parameterIndex ); it != overrides.end() )
+		{
+			Source source;
+			source.kind = Source::Kind::Override;
+			source.parameter = true;
+			source.override = it->second;
+			return source;
+		}
+		return ResolveParameterInput( scopeIndex, parameterIndex );
+	}
+
+	// Returns the source of the input feeding a parameter of a referenced network: the input of the NetworkReference
+	// node with the same name if it is connected or overridden, otherwise the default value of the parameter
+	[[nodiscard]] Source ResolveParameterInput( uint32_t scopeIndex, uint32_t parameterIndex ) const // NOLINT(misc-no-recursion): each step continues in the parent scope, which ends at the root
 	{
 		const auto& scope = m_scopes[scopeIndex];
 		const auto& parameter = scope.data->parameters[parameterIndex];
@@ -448,7 +530,7 @@ private:
 	}
 
 	// Returns the float slot holding a value, compiling the node producing it if needed
-	uint32_t GetFloatSlot( const Source& source )
+	uint32_t GetFloatSlot( const Source& source ) // NOLINT(misc-no-recursion): overrides continue with the source of their input, which isn't an override of the same parameter
 	{
 		if( source.kind == Source::Kind::Node )
 		{
@@ -457,6 +539,19 @@ private:
 				VisitDependencies( source.node );
 			}
 			return Result( source.node );
+		}
+		if( source.kind == Source::Kind::Override )
+		{
+			if( m_overrides[source.override].slot == can::NO_INDEX )
+			{
+				const auto& entry = m_overrides[source.override];
+				const auto inputSlot = GetFloatSlot( ResolveParameterInput( entry.scope, entry.parameter ) );
+				// The copy is added after the operations its input depends on, so it is evaluated after them
+				const auto index = static_cast<uint32_t>( m_floatOps.size() );
+				m_floatOps.push_back( { can::NO_INDEX, index, inputSlot, source.override } );
+				m_overrides[source.override].slot = EXPRESSION_SLOT_FLAG | index;
+			}
+			return m_overrides[source.override].slot;
 		}
 		m_constants.push_back( source.constant );
 		return m_parameterCount + static_cast<uint32_t>( m_constants.size() - 1 );
@@ -556,9 +651,10 @@ private:
 		}
 		// Expressions are parsed once the final float slot indices are known, see ParseExpressions
 		const auto index = static_cast<uint32_t>( m_floatOps.size() );
+		const auto program = static_cast<uint32_t>( m_expressionNodes.size() );
 		m_expressionNodes.push_back( ref );
 		m_expressionInputs.push_back( std::move( inputSlots ) );
-		m_floatOps.push_back( { index, index } );
+		m_floatOps.push_back( { program, index } );
 		return EXPRESSION_SLOT_FLAG | index;
 	}
 
@@ -1043,8 +1139,18 @@ private:
 				info.timeout = transition.timeout;
 				if( transition.condition == can::TransitionCondition::Expression )
 				{
-					m_transitionExpressions.emplace_back( machineIndex, ToStdString( transition.expression ) );
+					m_transitionExpressions.emplace_back( machineIndex, PendingExpression{ ToStdString( transition.expression ), {} } );
 					m_transitionExpressionTargets.push_back( static_cast<uint32_t>( m_transitions.size() ) );
+				}
+				else if( transition.condition == can::TransitionCondition::Signal )
+				{
+					const auto& signal = m_scopes[ref.scope].data->signals[transition.signalIndex];
+					info.signal = m_scopes[ref.scope].signals[transition.signalIndex];
+					if( !transition.expression.empty() )
+					{
+						m_transitionExpressions.emplace_back( machineIndex, PendingExpression{ ToStdString( transition.expression ), GetSignalArgumentNames( signal ) } );
+						m_transitionExpressionTargets.push_back( static_cast<uint32_t>( m_transitions.size() ) );
+					}
 				}
 				m_transitions.push_back( info );
 			}
@@ -1064,12 +1170,18 @@ private:
 	// scope, bound to their float slots
 	std::vector<std::pair<std::string, uint32_t>> GetTransitionVariables( uint32_t scope, const can::StateMachineNode& data )
 	{
-		std::vector<std::pair<std::string, uint32_t>> variables;
-		const bool hasExpressions = std::any_of( data.transitions.begin(), data.transitions.end(), []( const can::StateMachineTransition& transition ) { return transition.condition == can::TransitionCondition::Expression; } );
+		const bool hasExpressions = std::any_of( data.transitions.begin(), data.transitions.end(), []( const can::StateMachineTransition& transition ) { return transition.condition == can::TransitionCondition::Expression || ( transition.condition == can::TransitionCondition::Signal && !transition.expression.empty() ); } );
 		if( !hasExpressions )
 		{
-			return variables;
+			return {};
 		}
+		return GetParameterVariables( scope );
+	}
+
+	// Returns the parameters of the network of a scope, bound to their float slots
+	std::vector<std::pair<std::string, uint32_t>> GetParameterVariables( uint32_t scope )
+	{
+		std::vector<std::pair<std::string, uint32_t>> variables;
 		const auto& parameters = m_scopes[scope].data->parameters;
 		for( uint32_t i = 0; i < parameters.size(); ++i )
 		{
@@ -1077,6 +1189,138 @@ private:
 			variables.emplace_back( ToStdString( parameters[i].name ), slot );
 		}
 		return variables;
+	}
+
+	// Merges the signals of all scopes by name: the signals of the root network first, then the signals of the
+	// referenced networks with names not seen before, in scope order
+	void CollectSignals()
+	{
+		for( auto& scope : m_scopes )
+		{
+			for( const auto& signal : scope.data->signals )
+			{
+				const auto name = ToStdStringView( signal.name );
+				auto [it, added] = m_signalIndices.emplace( name, static_cast<uint32_t>( m_signals.size() ) );
+				if( added )
+				{
+					SignalInfo info;
+					info.name = name;
+					info.argumentCount = static_cast<uint32_t>( signal.argumentNames.size() );
+					for( uint32_t a = 0; a < info.argumentCount; ++a )
+					{
+						info.argumentNames[a] = ToStdStringView( signal.argumentNames[a] ); // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): validated networks have at most MAX_SIGNAL_ARGUMENTS arguments
+					}
+					m_signals.push_back( info );
+				}
+				scope.signals.push_back( it->second );
+			}
+		}
+	}
+
+	// Adds the actions of the signals of all scopes, grouped by signal
+	void AddSignalActions()
+	{
+		for( uint32_t s = 0; s < m_signals.size(); ++s )
+		{
+			m_signals[s].firstAction = static_cast<uint32_t>( m_signalActions.size() );
+			for( uint32_t scopeIndex = 0; scopeIndex < m_scopes.size(); ++scopeIndex )
+			{
+				const auto& scope = m_scopes[scopeIndex];
+				const auto local = std::find( scope.signals.begin(), scope.signals.end(), s );
+				if( local == scope.signals.end() )
+				{
+					continue;
+				}
+				const auto& signal = scope.data->signals[static_cast<size_t>( local - scope.signals.begin() )];
+				if( signal.actions.empty() )
+				{
+					continue;
+				}
+				auto variables = GetParameterVariables( scopeIndex );
+				for( const auto& action : signal.actions )
+				{
+					const auto& parameter = scope.data->parameters[action.parameterIndex];
+					SignalActionInfo info;
+					info.minValue = parameter.minValue;
+					info.maxValue = parameter.maxValue;
+					if( scopeIndex == 0 )
+					{
+						info.parameter = action.parameterIndex;
+						info.slot = action.parameterIndex;
+					}
+					else
+					{
+						const auto source = ResolveParameter( scopeIndex, action.parameterIndex );
+						info.override = source.override;
+						info.slot = GetFloatSlot( source );
+					}
+					m_signalActions.push_back( info );
+					m_actionExpressions.push_back( { ToStdString( action.expression ), GetSignalArgumentNames( signal ) } );
+					m_actionVariables.push_back( variables );
+				}
+			}
+			m_signals[s].actionCount = static_cast<uint32_t>( m_signalActions.size() ) - m_signals[s].firstAction;
+		}
+	}
+
+	// Returns the variables of an expression of a signal action or transition: the arguments of the signal bound to
+	// the argument slots, the parameters no argument hides and the built-in variables none of them hides. The names
+	// point into the arguments and parameters.
+	[[nodiscard]] std::vector<CcpParser::Variable> MakeVariables( const PendingExpression& expression, const std::vector<std::pair<std::string, uint32_t>>& parameters, uint32_t stateTimeSlot ) const
+	{
+		const auto offset = []( uint32_t slot ) { return static_cast<CcpParser::OffsetType>( slot * sizeof( float ) ); };
+		std::vector<CcpParser::Variable> variables;
+		std::set<std::string_view> names;
+		for( uint32_t a = 0; a < expression.arguments.size(); ++a )
+		{
+			names.insert( expression.arguments[a] );
+			variables.push_back( { expression.arguments[a].c_str(), 0, offset( m_signalArgumentSlot + a ) } );
+		}
+		for( const auto& [name, slot] : parameters )
+		{
+			if( names.insert( name ).second )
+			{
+				variables.push_back( { name.c_str(), 0, offset( slot ) } );
+			}
+		}
+		if( stateTimeSlot != can::NO_INDEX && names.insert( STATE_TIME_VARIABLE ).second )
+		{
+			variables.push_back( { STATE_TIME_VARIABLE, 0, offset( stateTimeSlot ) } );
+		}
+		if( names.insert( NETWORK_TIME_VARIABLE ).second )
+		{
+			variables.push_back( { NETWORK_TIME_VARIABLE, 0, offset( m_networkTimeSlot ) } );
+		}
+		return variables;
+	}
+
+	// Parses an expression with the given variables into a new program and returns its index
+	uint32_t ParseProgram( const std::string& text, const std::vector<CcpParser::Variable>& variables, const char* kind )
+	{
+		std::array<CcpParser::VariableView, 1> variableViews;
+		variableViews[0] = variables;
+		CcpParser::Externals externals;
+		externals.variables.data = variableViews.data();
+		externals.variables.count = variableViews.size();
+
+		const auto index = static_cast<uint32_t>( m_programs.size() );
+		m_programs.emplace_back();
+		const auto result = CcpParser::Parse( text.c_str(), externals, m_programs.back() );
+		if( !result )
+		{
+			m_errors->push_back( std::string( "Invalid " ) + kind + " '" + text + "': " + CcpParser::ToString( result, text.c_str() ) );
+		}
+		return index;
+	}
+
+	// Parses the value expressions of the signal actions
+	void ParseActionExpressions()
+	{
+		for( size_t a = 0; a < m_signalActions.size(); ++a )
+		{
+			const auto variables = MakeVariables( m_actionExpressions[a], m_actionVariables[a], can::NO_INDEX );
+			m_signalActions[a].program = ParseProgram( m_actionExpressions[a].text, variables, "signal action expression" );
+		}
 	}
 
 	StateInfo CompileState( uint32_t scope, uint32_t graphIndex )
@@ -1117,44 +1361,15 @@ private:
 		return state;
 	}
 
-	// Parses the transition conditions with variables bound to the parameter slots and the state time slot
+	// Parses the transition conditions and guards with variables bound to the parameter slots, the state time slot and
+	// the argument slots
 	void ParseTransitionExpressions()
 	{
 		for( size_t e = 0; e < m_transitionExpressions.size(); ++e )
 		{
-			const auto& [machineIndex, text] = m_transitionExpressions[e];
-			const auto& parameters = m_transitionVariables[machineIndex];
-			std::vector<CcpParser::Variable> variables;
-			variables.reserve( parameters.size() + 2 );
-			bool stateTimeHidden = false;
-			bool networkTimeHidden = false;
-			for( const auto& [name, slot] : parameters )
-			{
-				stateTimeHidden = stateTimeHidden || name == STATE_TIME_VARIABLE;
-				networkTimeHidden = networkTimeHidden || name == NETWORK_TIME_VARIABLE;
-				variables.push_back( { name.c_str(), 0, static_cast<CcpParser::OffsetType>( slot * sizeof( float ) ) } );
-			}
-			if( !stateTimeHidden )
-			{
-				variables.push_back( { STATE_TIME_VARIABLE, 0, static_cast<CcpParser::OffsetType>( m_stateMachines[machineIndex].stateTimeSlot * sizeof( float ) ) } );
-			}
-			if( !networkTimeHidden )
-			{
-				variables.push_back( { NETWORK_TIME_VARIABLE, 0, static_cast<CcpParser::OffsetType>( m_networkTimeSlot * sizeof( float ) ) } );
-			}
-			std::array<CcpParser::VariableView, 1> variableViews;
-			variableViews[0] = variables;
-			CcpParser::Externals externals;
-			externals.variables.data = variableViews.data();
-			externals.variables.count = variableViews.size();
-
-			m_transitions[m_transitionExpressionTargets[e]].program = static_cast<uint32_t>( m_programs.size() );
-			m_programs.emplace_back();
-			const auto result = CcpParser::Parse( text.c_str(), externals, m_programs.back() );
-			if( !result )
-			{
-				m_errors->push_back( "Invalid transition expression '" + text + "': " + CcpParser::ToString( result, text.c_str() ) );
-			}
+			const auto& [machineIndex, expression] = m_transitionExpressions[e];
+			const auto variables = MakeVariables( expression, m_transitionVariables[machineIndex], m_stateMachines[machineIndex].stateTimeSlot );
+			m_transitions[m_transitionExpressionTargets[e]].program = ParseProgram( expression.text, variables, "transition expression" );
 		}
 	}
 
@@ -1320,8 +1535,12 @@ private:
 		compiled.parameters = m_data->parameters.data();
 		compiled.parameterCount = m_parameterCount;
 		compiled.constantCount = static_cast<uint32_t>( m_constants.size() );
-		compiled.floatSlotCount = m_networkTimeSlot + 1;
+		compiled.floatSlotCount = m_signalArgumentSlot + can::MAX_SIGNAL_ARGUMENTS;
 		compiled.networkTimeSlot = m_networkTimeSlot;
+		compiled.signalArgumentSlot = m_signalArgumentSlot;
+		compiled.overrideCount = static_cast<uint32_t>( m_overrides.size() );
+		compiled.signals = std::move( m_signals );
+		compiled.signalActions = std::move( m_signalActions );
 		for( const auto& program : m_programs )
 		{
 			compiled.arenaSize = std::max( compiled.arenaSize, program.GetTempArenaSize() );
@@ -1424,6 +1643,18 @@ private:
 		for( auto& op : m_floatOps )
 		{
 			op.outputSlot += firstExpressionSlot;
+			resolve( op.source );
+		}
+		for( auto& action : m_signalActions )
+		{
+			resolve( action.slot );
+		}
+		for( auto& variables : m_actionVariables )
+		{
+			for( auto& variable : variables )
+			{
+				resolve( variable.second );
+			}
 		}
 		for( auto& op : m_poseOps )
 		{
@@ -1523,33 +1754,69 @@ void AppendMarkerInfos( const cam::AnimationMarkers& file, float duration, std::
 	std::stable_sort( markers.begin() + static_cast<std::ptrdiff_t>( firstMarker ), markers.end(), []( const MarkerInfo& a, const MarkerInfo& b ) { return a.time < b.time; } );
 }
 
+namespace
+{
+
+// Reports an expression that doesn't parse with the given variable names. Variables are bound to dummy offsets; only
+// the syntax and the variable names are checked.
+void CheckExpression( const std::string& text, const std::vector<std::string>& names, const std::string& prefix, std::vector<std::string>& errors )
+{
+	std::vector<CcpParser::Variable> variables;
+	variables.reserve( names.size() );
+	for( const auto& name : names )
+	{
+		variables.push_back( { name.c_str(), 0, 0 } );
+	}
+	std::array<CcpParser::VariableView, 1> variableViews;
+	variableViews[0] = variables;
+	CcpParser::Externals externals;
+	externals.variables.data = variableViews.data();
+	externals.variables.count = variableViews.size();
+	CcpParser::Program program;
+	const auto result = CcpParser::Parse( text.c_str(), externals, program );
+	if( !result )
+	{
+		errors.push_back( prefix + "invalid expression '" + text + "': " + CcpParser::ToString( result, text.c_str() ) );
+	}
+}
+
+// Reports the transition guards and action values of signals that don't parse
+void CollectSignalExpressionErrors( const can::NetworkData& data, const std::vector<std::string>& parameterNames, const std::string& prefix, std::vector<std::string>& errors )
+{
+	for( const auto& graph : data.graphs )
+	{
+		for( const auto& stateMachine : graph.stateMachineNodes )
+		{
+			for( const auto& transition : stateMachine.transitions )
+			{
+				if( transition.condition == can::TransitionCondition::Signal && !transition.expression.empty() )
+				{
+					CheckExpression( ToStdString( transition.expression ), GetExpressionVariableNames( GetSignalArgumentNames( data.signals[transition.signalIndex] ), parameterNames, true ), prefix, errors );
+				}
+			}
+		}
+	}
+	for( const auto& signal : data.signals )
+	{
+		const auto names = GetExpressionVariableNames( GetSignalArgumentNames( signal ), parameterNames, false );
+		for( const auto& action : signal.actions )
+		{
+			CheckExpression( ToStdString( action.expression ), names, prefix, errors );
+		}
+	}
+}
+
+}
+
 void CollectExpressionErrors( const can::NetworkData& data, const std::string& prefix, std::vector<std::string>& errors )
 {
-	// Variables are bound to dummy offsets; only the syntax and the variable names are checked
-	const auto check = [&errors, &prefix]( const std::string& text, const std::vector<std::string>& names ) {
-		std::vector<CcpParser::Variable> variables;
-		variables.reserve( names.size() );
-		for( const auto& name : names )
-		{
-			variables.push_back( { name.c_str(), 0, 0 } );
-		}
-		std::array<CcpParser::VariableView, 1> variableViews;
-		variableViews[0] = variables;
-		CcpParser::Externals externals;
-		externals.variables.data = variableViews.data();
-		externals.variables.count = variableViews.size();
-		CcpParser::Program program;
-		const auto result = CcpParser::Parse( text.c_str(), externals, program );
-		if( !result )
-		{
-			errors.push_back( prefix + "invalid expression '" + text + "': " + CcpParser::ToString( result, text.c_str() ) );
-		}
-	};
+	const auto check = [&errors, &prefix]( const std::string& text, const std::vector<std::string>& names ) { CheckExpression( text, names, prefix, errors ); };
 	std::vector<std::string> parameterNames;
 	for( const auto& parameter : data.parameters )
 	{
 		parameterNames.push_back( ToStdString( parameter.name ) );
 	}
+	const auto rawParameterNames = parameterNames;
 	AddBuiltInVariable( parameterNames, STATE_TIME_VARIABLE );
 	AddBuiltInVariable( parameterNames, NETWORK_TIME_VARIABLE );
 	for( const auto& graph : data.graphs )
@@ -1578,6 +1845,7 @@ void CollectExpressionErrors( const can::NetworkData& data, const std::string& p
 			}
 		}
 	}
+	CollectSignalExpressionErrors( data, rawParameterNames, prefix, errors );
 }
 
 InstanceLayout ComputeInstanceLayout( const CompiledNetwork& compiled )
@@ -1605,6 +1873,7 @@ InstanceLayout ComputeInstanceLayout( const CompiledNetwork& compiled )
 	result.sampleEventStates = layout.Add<SampleEventState>( compiled.markerSetCount > 0 ? compiled.sampleCount : 0 );
 	result.rangeStates = layout.Add<uint8_t>( compiled.rangeStateCount );
 	result.rangeCounts = layout.Add<uint32_t>( compiled.rangeCount );
+	result.overrides = layout.Add<uint8_t>( compiled.overrideCount );
 	result.arena = layout.Add<std::byte>( compiled.arenaSize );
 	result.size = layout.GetSize();
 	return result;

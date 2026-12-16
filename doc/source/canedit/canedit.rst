@@ -97,6 +97,9 @@ Parameters
    pressing Add, and drag a parameter onto the graph to create a Parameter node for it. The ``...`` button edits its
    default value and range, or removes it. Parameters used by Parameter nodes can't be removed.
 
+Signals
+   The **Signals** panel, below the **Parameters** panel, lists the signals of the network (see `Editing Signals`_).
+
 Undo
    Every change can be undone and redone. Dragging nodes or changing a value counts as one step.
 
@@ -125,13 +128,37 @@ The start state has a green border and an arrow pointing at it; set it with **Se
 of a state or in the **Properties** panel. While the preview plays, the current state is highlighted.
 
 With a state selected, the **Properties** panel edits its name and lists its transitions. With a transition selected,
-it edits the condition: an expression over the parameters, ``stateTime`` and ``networkTime``, the end of the animation of the state, or
-a timeout. It also edits the blend duration. Transitions with problems, such as an expression that doesn't parse, are
+it edits the condition: an expression over the parameters, ``stateTime`` and ``networkTime``, the end of the animation of the state,
+a timeout, or a signal with an optional guard expression that can also use the arguments of the signal (see
+`Editing Signals`_). It also edits the blend duration. Transitions with problems, such as an expression that doesn't parse, are
 drawn red and explained in the panel. With nothing selected, the panel edits the node: its name, its start state and
 whether it resumes its previous state when it becomes active again.
 
 Copying a StateMachine node copies its states, their graphs and its transitions, together with the parameters its
-transition expressions use. States themselves can't be copied.
+transition expressions use and the signals of its Signal transitions, with the parameters their actions use. Signals
+and parameters that don't exist in the target network are added. States themselves can't be copied.
+
+Editing Signals
+^^^^^^^^^^^^^^^
+
+Signals are triggered on the network by the game, for example when the character is hit, and can set parameters and
+switch states (see :doc:`../cmf/animationNetwork` for how they behave). The **Signals** panel lists them:
+
+* Add a signal by typing its name and pressing Add.
+* Click a signal to select it. The **Properties** panel edits its name, its arguments, up to three comma separated
+  names, and its actions. A hint warns when an argument hides a parameter or ``networkTime``.
+* **Add Action** adds an action that sets a parameter. Choose the parameter and type the value: a number, or an
+  expression over the parameters, ``networkTime`` and the arguments, for example ``strength * 2``. The arrows change
+  the order in which the actions run, and **Remove** removes one. Problems, such as an expression that doesn't parse or
+  a removed parameter, are shown below the action.
+* **Delete Signal**, or Delete with the signal selected, removes it. Transitions with a Signal condition for it keep
+  no signal until another one is chosen.
+* **Fire** triggers the signal in the preview, with the argument values typed next to it; the values are not saved.
+  Signals that only referenced networks declare are listed in gray and can be fired too. Parameters set by the
+  actions of a fired signal move their sliders in the **Parameters** panel, also while the preview is paused.
+
+Signals of transitions are chosen in the **Properties** panel of the transition, by setting its condition to
+**Signal**.
 
 Editing 1D Blends
 ^^^^^^^^^^^^^^^^^

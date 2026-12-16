@@ -4,6 +4,7 @@
 
 #include "appContext.h"
 
+#include <array>
 #include <functional>
 #include <map>
 #include <optional>
@@ -75,6 +76,12 @@ private:
 	void DrawStateMachineView( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
 	void DrawState( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, uint32_t state );
 	void DrawTransition( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, uint32_t index );
+	/** Draws the signal and guard of a transition with a Signal condition; apply sets the edited transition. */
+	void DrawSignalCondition( AppContext& context, cmf::AnimationTransition transition, uint32_t index, const std::function<void( const cmf::AnimationTransition& )>& apply );
+	/** Draws the name, arguments and actions of a signal of the network. */
+	void DrawSignal( AppContext& context, uint32_t index );
+	/** Draws the actions of a signal; apply sets the edited signal. */
+	void DrawSignalActions( AppContext& context, const cmf::AnimationSignal& signal, const std::function<void( const cmf::AnimationSignal& )>& apply );
 
 	/** Text being edited, so that it is applied when editing ends. Keyed by field. */
 	std::map<std::string, std::string> m_text;
@@ -123,6 +130,23 @@ private:
 	std::string m_newName;
 	/** Names being edited, keyed by field. */
 	std::map<std::string, std::string> m_text;
+};
+
+/** Signals of the network: selecting one shows it in the properties panel, and Fire triggers it in the preview with
+* the argument values of its row. Signals of referenced networks that the network doesn't declare can be fired too. */
+class SignalsPanel
+{
+public:
+	void Draw( AppContext& context );
+
+private:
+	/** Draws the argument values and the Fire button of a signal in the current table row. */
+	void DrawFireColumns( AppContext& context, const std::string& name, const std::vector<std::string>& argumentNames );
+	void DrawAddSignal( AppContext& context );
+
+	std::string m_newName;
+	/** Argument values to fire the signals with, by signal name. */
+	std::map<std::string, std::array<float, cmf::can::MAX_SIGNAL_ARGUMENTS>> m_arguments;
 };
 
 /** Problems of the network and its assets, and embedded assets. */

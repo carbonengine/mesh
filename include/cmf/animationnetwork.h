@@ -381,6 +381,28 @@ public:
 	* network is loaded again or destroyed. */
 	[[nodiscard]] CARBON_MESH_EXPORT std::string_view GetBlendShapeName( uint32_t index ) const;
 
+	/** @brief Returns the number of signals the network reacts to, or 0 if the network isn't ready.
+	*
+	* The signals are those of the network (can::NetworkData::signals) followed by the signals with other names of the
+	* networks played by its NetworkReference nodes, directly or through other referenced networks. A signal triggered
+	* on an instance (see AnimationNetworkInstance::TriggerSignal) reaches every network that declares a signal with its
+	* name. Instances number signals the same way.
+	*/
+	[[nodiscard]] CARBON_MESH_EXPORT uint32_t GetSignalCount() const;
+
+	/** @brief Returns the name of a signal, or an empty string if the index is out of range. The string is valid until
+	* the network is loaded again or destroyed. */
+	[[nodiscard]] CARBON_MESH_EXPORT std::string_view GetSignalName( uint32_t index ) const;
+
+	/** @brief Returns the number of arguments of a signal, or 0 if the index is out of range. When several networks
+	* declare the signal, the arguments are those of the first declaration (the network itself before the networks it
+	* references); the arguments are passed to all of them by position. */
+	[[nodiscard]] CARBON_MESH_EXPORT uint32_t GetSignalArgumentCount( uint32_t index ) const;
+
+	/** @brief Returns the name of an argument of a signal, or an empty string if an index is out of range. The string
+	* is valid like the one of GetSignalName. */
+	[[nodiscard]] CARBON_MESH_EXPORT std::string_view GetSignalArgumentName( uint32_t index, uint32_t argument ) const;
+
 	/** @brief Returns the animation sampled by an AnimationSample node of the root network: the embedded one, or the
 	* external one if its asset is loaded and the animation is found. Returns nullptr otherwise. For a CAM asset, the
 	* animation is looked up in the CMF file the CAM file references. */

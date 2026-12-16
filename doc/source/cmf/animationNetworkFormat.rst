@@ -68,6 +68,10 @@ embedded in the file for NetworkReference nodes (see `Embedded Networks`_).
 * ``parameters``: the control parameters, with name, default value and range.
 * ``graphs``: the graphs of the network. ``graphs[0]`` is the root graph; the others are subgraphs and state graphs,
   each referenced by exactly one Subgraph node or one state of a StateMachine node.
+* ``signals``: the signals the network reacts to. Each ``Signal`` has a unique, non-empty name, up to
+  ``MAX_SIGNAL_ARGUMENTS`` (3) unique, non-empty argument names, and its actions in the order they run. A
+  ``SignalAction`` has a type (``SetParameter`` is the only one), the index of the parameter it sets and the expression
+  of the value, which can use the arguments of the signal by name.
 
 The skeleton of an embedded network or of a network in an external CAN file isn't used: referenced networks are played
 with the skeleton of the root network. Its reference is kept to report networks made for a different skeleton.
@@ -188,8 +192,9 @@ A ``StateMachineNode`` stores:
 * ``states``: one ``StateMachineState`` per state, with the index of its graph in ``NetworkData::graphs`` and its
   name.
 * ``transitions``: one ``StateMachineTransition`` per transition, with the indices of its source and destination
-  states, its condition (``Expression``, ``AnimationFinished`` or ``Timeout``), the blend duration and the timeout in
-  seconds, and the expression text.
+  states, its condition (``Expression``, ``AnimationFinished``, ``Timeout`` or ``Signal``), the blend duration and the
+  timeout in seconds, the expression text, which is the guard of a ``Signal`` condition, and ``signalIndex``, the index
+  of the signal in ``NetworkData::signals`` for a ``Signal`` condition and ``NO_INDEX`` otherwise.
 
 A ``NetworkReferenceNode`` stores, besides the referenced network, one ``ReferenceInput`` per input socket: the name
 of the parameter of the referenced network that the input feeds, and the flag ``REFERENCE_INPUT_OVERRIDDEN`` if the

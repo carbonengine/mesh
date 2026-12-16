@@ -506,6 +506,12 @@ std::string Document::Serialize( const std::filesystem::path& baseDirectory ) co
 	{
 		parameters.push_back( WriteParameterJson( parameter ) );
 	}
+	auto& signals = json["signals"];
+	signals = Json::array();
+	for( const auto& signal : m_network.GetSignals() )
+	{
+		signals.push_back( WriteSignalJson( signal, m_network ) );
+	}
 	if( !m_network.GetMetadata().empty() )
 	{
 		json["metadata"] = m_network.GetMetadata();
@@ -561,6 +567,14 @@ void Document::Read( std::string_view text, std::vector<std::string>& warnings, 
 		if( m_network.AddParameter( definition ) == cmf::AnimationNetworkBuilder::INVALID_PARAMETER )
 		{
 			warnings.push_back( "Parameter '" + definition.name + "' skipped: its name is empty or used twice" );
+		}
+	}
+	for( const auto& signalJson : json.value( "signals", Json::array() ) )
+	{
+		const auto signal = ReadSignalJson( signalJson, m_network, warnings );
+		if( m_network.AddSignal( signal ) == cmf::AnimationNetworkBuilder::INVALID_SIGNAL )
+		{
+			warnings.push_back( "Signal '" + signal.name + "' skipped: its name is empty or used twice, or its arguments are invalid" );
 		}
 	}
 	const auto metadata = json.value( "metadata", Json::object() );

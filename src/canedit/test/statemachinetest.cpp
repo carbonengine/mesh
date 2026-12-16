@@ -79,6 +79,21 @@ struct StateMachineFixture : public EditorFixture
 		transition.duration = BLEND_DURATION;
 		ASSERT_TRUE( Root().SetTransition( machine, 0, transition ) );
 	}
+
+	/** Adds a signal "jump" with an argument that sets the parameter "jumping", which only the signal uses, and a
+	* transition from Run back to Idle on the signal. Call after BuildIdleAndRun. */
+	void AddJumpSignal()
+	{
+		auto& network = document.GetNetwork();
+		const auto jumping = network.AddParameter( { "jumping", 0.f, 0.f, 10.f } );
+		ASSERT_NE( jumping, cmf::AnimationNetworkBuilder::INVALID_PARAMETER );
+		const cmf::AnimationSignal signal{ "jump", { "height" }, { { cmf::AnimationSignalActionType::SetParameter, jumping, "height * 2" } } };
+		const auto index = network.AddSignal( signal );
+		ASSERT_EQ( index, 0u );
+		const cmf::AnimationTransition transition{ 1, 0, cmf::AnimationTransitionCondition::Signal, "height > speed", 0.f, 0.f, index };
+		ASSERT_NE( Root().AddTransition( machine, transition ), cmf::AnimationGraphBuilder::INVALID_INDEX );
+		ASSERT_TRUE( network.GetErrors().empty() ) << network.GetErrors().front();
+	}
 };
 
 }
@@ -278,6 +293,124 @@ TEST_F( StateMachineFixture, StateMachinesArePastedWithTheirContents )
 	ASSERT_TRUE( session.EnterSubgraph( machine ) );
 	EXPECT_FALSE( session.Paste( text, PASTE_ORIGIN ).error.empty() );
 	EXPECT_TRUE( session.CopySelection().empty() );
+}
+
+TEST_F( StateMachineFixture, SignalsSurviveSavingAndLoading )
+{
+	BuildIdleAndRun();
+	AddJumpSignal();
+	const auto savedNetwork = networktest::SaveNetwork( document.GetNetwork() );
+
+	const auto path = directory.GetPath() / "signals.cane";
+	std::string error;
+	ASSERT_TRUE( document.SaveFile( path, error ) ) << error;
+	const auto json = nlohmann::json::parse( ReadText( path ) );
+	ASSERT_EQ( json["signals"].size(), 1u );
+	EXPECT_EQ( json["signals"][0]["name"], "jump" );
+	EXPECT_EQ( json["signals"][0]["arguments"][0], "height" );
+	EXPECT_EQ( json["signals"][0]["actions"][0]["type"], "SetParameter" );
+	EXPECT_EQ( json["signals"][0]["actions"][0]["parameter"], "jumping" );
+	EXPECT_EQ( json["signals"][0]["actions"][0]["value"], "height * 2" );
+	const auto& transition = json["graph"]["nodes"][1]["transitions"][1];
+	EXPECT_EQ( transition["condition"], "Signal" );
+	EXPECT_EQ( transition["signal"], "jump" );
+	EXPECT_EQ( transition["expression"], "height > speed" );
+
+	canedit::Document loaded( loader, resolver );
+	std::vector<std::string> warnings;
+	ASSERT_TRUE( loaded.LoadFile( path, error, &warnings ) ) << error;
+	EXPECT_TRUE( warnings.empty() ) << warnings.front();
+	EXPECT_EQ( networktest::SaveNetwork( loaded.GetNetwork() ), savedNetwork ) << "the signals are stored completely";
+}
+
+TEST_F( StateMachineFixture, UnknownSignalReferencesAreReported )
+{
+	BuildIdleAndRun();
+	AddJumpSignal();
+	auto json = nlohmann::json::parse( document.Serialize() );
+	json["graph"]["nodes"][1]["transitions"][1]["signal"] = "land";
+	json["signals"][0]["actions"][0]["parameter"] = "flying";
+	json["signals"][0]["actions"].push_back( { { "type", "Notify" } } );
+	std::string error;
+	std::vector<std::string> warnings;
+	ASSERT_TRUE( document.Deserialize( json.dump(), error, &warnings ) ) << error;
+	ASSERT_EQ( warnings.size(), 3u );
+	EXPECT_EQ( warnings[0], "Signal 'jump': action sets unknown parameter 'flying'" );
+	EXPECT_EQ( warnings[1], "Signal 'jump': action of unknown type 'Notify' skipped" );
+	EXPECT_EQ( warnings[2], "Transition references unknown signal 'land'" );
+	// Both are kept without their reference, and reported as problems of the network
+	ASSERT_EQ( Settings().transitions.size(), 2u );
+	EXPECT_EQ( Settings().transitions[1].signal, cmf::can::NO_INDEX );
+	ASSERT_EQ( document.GetNetwork().GetSignals()[0].actions.size(), 1u );
+	EXPECT_EQ( document.GetNetwork().GetSignals()[0].actions[0].parameterIndex, cmf::can::NO_INDEX );
+	EXPECT_EQ( document.GetNetwork().GetErrors().size(), 2u );
+}
+
+TEST_F( StateMachineFixture, SignalOperationsAreUndoable )
+{
+	BuildIdleAndRun();
+	AddJumpSignal();
+	const auto land = session.AddSignal( "land" );
+	ASSERT_EQ( land, 1u );
+	EXPECT_EQ( session.GetSelectedSignal(), std::optional<uint32_t>( land ) );
+	EXPECT_EQ( session.AddSignal( "land" ), cmf::AnimationNetworkBuilder::INVALID_SIGNAL );
+	EXPECT_EQ( document.GetNetwork().GetSignals().size(), 2u );
+
+	// Deleting the selected signal clears the transition that referenced it
+	session.SelectSignal( 0 );
+	EXPECT_TRUE( session.GetSelectedStates().empty() );
+	session.DeleteSelection();
+	ASSERT_EQ( document.GetNetwork().GetSignals().size(), 1u );
+	EXPECT_EQ( document.GetNetwork().GetSignals()[0].name, "land" );
+	EXPECT_FALSE( session.GetSelectedSignal().has_value() );
+	EXPECT_EQ( Settings().transitions[1].signal, cmf::can::NO_INDEX );
+
+	ASSERT_TRUE( session.Undo() );
+	ASSERT_EQ( document.GetNetwork().GetSignals().size(), 2u );
+	EXPECT_EQ( document.GetNetwork().GetSignals()[0].name, "jump" );
+	EXPECT_EQ( Settings().transitions[1].signal, 0u );
+	EXPECT_EQ( session.GetSelectedSignal(), std::optional<uint32_t>( 0 ) );
+
+	// Selecting anything else clears the selected signal
+	session.SelectState( 0 );
+	EXPECT_FALSE( session.GetSelectedSignal().has_value() );
+}
+
+TEST_F( StateMachineFixture, StateMachinesArePastedWithTheirSignals )
+{
+	BuildIdleAndRun();
+	AddJumpSignal();
+	ASSERT_TRUE( session.LeaveSubgraph() );
+	session.SetSelection( { machine } );
+	const auto text = session.CopySelection();
+	ASSERT_FALSE( text.empty() );
+
+	// The pasted network gets the signal and the parameters its actions and the guard use
+	canedit::Document other( loader, resolver );
+	other.New();
+	other.GetNetwork().SetSkeleton( CHARACTER_REFERENCE, networktest::SKELETON_NAME );
+	const auto result = canedit::PasteNodes( other, other.GetNetwork().GetRootGraph(), text, PASTE_ORIGIN );
+	ASSERT_TRUE( result.error.empty() ) << result.error;
+	EXPECT_TRUE( result.warnings.empty() ) << result.warnings.front();
+	const auto& network = other.GetNetwork();
+	ASSERT_EQ( network.GetSignals().size(), 1u );
+	const auto& signal = network.GetSignals()[0];
+	EXPECT_EQ( signal.name, "jump" );
+	EXPECT_EQ( signal.argumentNames, std::vector<std::string>{ "height" } );
+	ASSERT_EQ( signal.actions.size(), 1u );
+	EXPECT_EQ( signal.actions[0].parameterIndex, network.FindParameter( "jumping" ) );
+	EXPECT_NE( network.FindParameter( "speed" ), cmf::AnimationNetworkBuilder::INVALID_PARAMETER );
+	const auto* settings = network.GetRootGraph().GetSettings<cmf::AnimationStateMachineSettings>( result.nodes[0] );
+	ASSERT_NE( settings, nullptr );
+	ASSERT_EQ( settings->transitions.size(), 2u );
+	EXPECT_EQ( settings->transitions[1].signal, 0u );
+	// The pasted node isn't connected to the Output node, which is the only problem
+	EXPECT_EQ( network.GetErrors().size(), 1u );
+
+	// Pasting again uses the existing signal
+	const auto again = canedit::PasteNodes( other, other.GetNetwork().GetRootGraph(), text, PASTE_ORIGIN );
+	ASSERT_TRUE( again.error.empty() ) << again.error;
+	EXPECT_EQ( network.GetSignals().size(), 1u );
 }
 
 TEST_F( StateMachineFixture, ExportedStateMachinesRun )

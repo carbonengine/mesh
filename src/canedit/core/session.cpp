@@ -301,6 +301,7 @@ bool EditorSession::IsSelected( cmf::AnimationNodeId node ) const
 void EditorSession::Select( cmf::AnimationNodeId node, bool add )
 {
 	m_selectedEdge.reset();
+	m_selectedSignal.reset();
 	if( !add )
 	{
 		m_selection.clear();
@@ -319,6 +320,7 @@ void EditorSession::Deselect( cmf::AnimationNodeId node )
 void EditorSession::SetSelection( std::vector<cmf::AnimationNodeId> nodes )
 {
 	m_selectedEdge.reset();
+	m_selectedSignal.reset();
 	const auto& graph = GetGraph();
 	nodes.erase( std::remove_if( nodes.begin(), nodes.end(), [&graph]( cmf::AnimationNodeId id ) { return !graph.IsValid( id ); } ), nodes.end() );
 	m_selection = std::move( nodes );
@@ -353,6 +355,7 @@ const std::optional<cmf::AnimationSocketRef>& EditorSession::GetSelectedEdge() c
 void EditorSession::SelectEdge( cmf::AnimationSocketRef input )
 {
 	m_selection.clear();
+	m_selectedSignal.reset();
 	m_selectedEdge = input;
 }
 
@@ -379,6 +382,7 @@ bool EditorSession::IsStateSelected( uint32_t state ) const
 void EditorSession::SelectState( uint32_t state, bool add )
 {
 	m_selectedTransition.reset();
+	m_selectedSignal.reset();
 	if( !add )
 	{
 		m_selectedStates.clear();
@@ -397,6 +401,7 @@ void EditorSession::DeselectState( uint32_t state )
 void EditorSession::SetSelectedStates( std::vector<uint32_t> states )
 {
 	m_selectedTransition.reset();
+	m_selectedSignal.reset();
 	const auto count = GetStateCount();
 	states.erase( std::remove_if( states.begin(), states.end(), [count]( uint32_t state ) { return state >= count; } ), states.end() );
 	m_selectedStates = std::move( states );
@@ -410,6 +415,7 @@ const std::optional<uint32_t>& EditorSession::GetSelectedTransition() const
 void EditorSession::SelectTransition( uint32_t transition )
 {
 	m_selectedStates.clear();
+	m_selectedSignal.reset();
 	m_selectedTransition = transition;
 }
 
@@ -425,7 +431,52 @@ void EditorSession::SelectBlendSpaceEntry( std::optional<uint32_t> entry )
 	{
 		entry.reset();
 	}
+	if( entry )
+	{
+		m_selectedSignal.reset();
+	}
 	m_selectedBlendSpaceEntry = entry;
+}
+
+const std::optional<uint32_t>& EditorSession::GetSelectedSignal() const
+{
+	return m_selectedSignal;
+}
+
+void EditorSession::SelectSignal( std::optional<uint32_t> signal )
+{
+	ClearAllSelections();
+	if( signal && *signal < m_document->GetNetwork().GetSignals().size() )
+	{
+		m_selectedSignal = signal;
+	}
+}
+
+uint32_t EditorSession::AddSignal( const std::string& name )
+{
+	const ScopedEdit edit( *this );
+	cmf::AnimationSignal signal;
+	signal.name = name;
+	const auto index = m_document->GetNetwork().AddSignal( signal );
+	if( index != cmf::AnimationNetworkBuilder::INVALID_SIGNAL )
+	{
+		SelectSignal( index );
+	}
+	return index;
+}
+
+bool EditorSession::RemoveSignal( uint32_t signal )
+{
+	const ScopedEdit edit( *this );
+	if( !m_document->GetNetwork().RemoveSignal( signal ) )
+	{
+		return false;
+	}
+	if( m_selectedSignal && *m_selectedSignal >= signal )
+	{
+		m_selectedSignal = *m_selectedSignal == signal ? std::nullopt : std::optional<uint32_t>( *m_selectedSignal - 1 );
+	}
+	return true;
 }
 
 void EditorSession::ClearAllSelections()
@@ -435,6 +486,7 @@ void EditorSession::ClearAllSelections()
 	m_selectedStates.clear();
 	m_selectedTransition.reset();
 	m_selectedBlendSpaceEntry.reset();
+	m_selectedSignal.reset();
 }
 
 Snapshot EditorSession::Capture()
@@ -452,6 +504,7 @@ Snapshot EditorSession::Capture()
 	}
 	snapshot.selectedStates = m_selectedStates;
 	snapshot.selectedTransition = m_selectedTransition;
+	snapshot.selectedSignal = m_selectedSignal;
 	return snapshot;
 }
 
@@ -508,6 +561,10 @@ void EditorSession::Restore( const Snapshot& snapshot )
 	if( snapshot.selectedTransition && stateMachine.IsSet() && *snapshot.selectedTransition < GetGraph().GetSettings<cmf::AnimationStateMachineSettings>( stateMachine )->transitions.size() )
 	{
 		m_selectedTransition = snapshot.selectedTransition;
+	}
+	if( snapshot.selectedSignal )
+	{
+		SelectSignal( snapshot.selectedSignal );
 	}
 }
 
@@ -618,6 +675,11 @@ void EditorSession::DeleteSelection()
 		return;
 	}
 	const ScopedEdit edit( *this );
+	if( m_selectedSignal )
+	{
+		RemoveSignal( *m_selectedSignal );
+		return;
+	}
 	if( GetStateMachine().IsSet() )
 	{
 		DeleteStateSelection();

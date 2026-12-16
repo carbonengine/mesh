@@ -337,7 +337,7 @@ std::string ValidateInterface( const can::Graph& graph, bool root )
 	return {};
 }
 
-std::string ValidateStateMachine( const can::StateMachineNode& stateMachine )
+std::string ValidateStateMachine( const can::NetworkData& data, const can::StateMachineNode& stateMachine )
 {
 	const auto stateCount = stateMachine.states.size();
 	if( stateCount > 0 && stateMachine.startState >= stateCount )
@@ -350,9 +350,13 @@ std::string ValidateStateMachine( const can::StateMachineNode& stateMachine )
 		{
 			return "transition references an invalid state";
 		}
-		if( static_cast<uint8_t>( transition.condition ) > static_cast<uint8_t>( can::TransitionCondition::Timeout ) )
+		if( !can::IsDefinedTransitionCondition( transition.condition ) )
 		{
 			return "invalid transition condition";
+		}
+		if( transition.condition == can::TransitionCondition::Signal && transition.signalIndex >= data.signals.size() )
+		{
+			return "transition references an invalid signal";
 		}
 		if( !( transition.duration >= 0.f ) )
 		{
@@ -510,7 +514,7 @@ std::string ValidateNode( const can::NetworkData& data, size_t networkCount, con
 	}
 	if( node.type == can::NodeType::StateMachine )
 	{
-		auto error = ValidateStateMachine( GetNodeData<can::StateMachineNode>( graph, node ) );
+		auto error = ValidateStateMachine( data, GetNodeData<can::StateMachineNode>( graph, node ) );
 		if( !error.empty() )
 		{
 			return error;
@@ -652,9 +656,58 @@ std::string ValidateAssetKinds( const can::NetworkData& data )
 }
 
 // Validates one network of a file; networkCount is the number of networks in the file
-std::string ValidateNetworkData( const can::NetworkData& data, size_t networkCount )
+std::string ValidateSignals( const can::NetworkData& data )
+{
+	std::set<std::string_view> names;
+	for( const auto& signal : data.signals )
+	{
+		const auto name = ToStdStringView( signal.name );
+		if( name.empty() || !names.insert( name ).second )
+		{
+			return "signal names must be unique and not empty";
+		}
+		if( signal.argumentNames.size() > can::MAX_SIGNAL_ARGUMENTS )
+		{
+			return "signal '" + std::string( name ) + "' has too many arguments";
+		}
+		std::set<std::string_view> argumentNames;
+		for( const auto& argument : signal.argumentNames )
+		{
+			if( argument.empty() || !argumentNames.insert( ToStdStringView( argument ) ).second )
+			{
+				return "signal '" + std::string( name ) + "': argument names must be unique and not empty";
+			}
+		}
+		for( const auto& action : signal.actions )
+		{
+			if( !can::IsDefinedSignalActionType( action.type ) )
+			{
+				return "signal '" + std::string( name ) + "': invalid action type";
+			}
+			if( action.parameterIndex >= data.parameters.size() )
+			{
+				return "signal '" + std::string( name ) + "': invalid parameter index";
+			}
+		}
+	}
+	return {};
+}
+
+namespace
+{
+
+// Validates what the network declares besides its graphs: assets and signals
+std::string ValidateDeclarations( const can::NetworkData& data )
 {
 	auto error = ValidateAssets( data );
+	return error.empty() ? ValidateSignals( data ) : error;
+}
+
+}
+
+std::string ValidateNetworkData( const can::NetworkData& data, size_t networkCount )
+{
+	auto error = ValidateDeclarations( data );
 	for( uint32_t i = 0; i < data.graphs.size() && error.empty(); ++i )
 	{
 		error = ValidateNodeData( data.graphs[i] );

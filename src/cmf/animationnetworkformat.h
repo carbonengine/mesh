@@ -6,6 +6,7 @@
 #include "cmf/cmf.h"
 #include "cmf/utils.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -302,6 +303,27 @@ inline void AddBuiltInVariable( std::vector<std::string>& names, const char* nam
 		}
 	}
 	names.emplace_back( name );
+}
+
+/** Returns the variable names of an expression of a signal action (withStateTime false) or of a transition
+* (withStateTime true): the argument names of the signal, then the parameter names no argument hides, then the built-in
+* variables none of them hides. Names are unique, so the position of a name can be its variable index. */
+inline std::vector<std::string> GetExpressionVariableNames( const std::vector<std::string>& argumentNames, const std::vector<std::string>& parameterNames, bool withStateTime )
+{
+	auto names = argumentNames;
+	for( const auto& name : parameterNames )
+	{
+		if( std::find( argumentNames.begin(), argumentNames.end(), name ) == argumentNames.end() )
+		{
+			names.push_back( name );
+		}
+	}
+	if( withStateTime )
+	{
+		AddBuiltInVariable( names, STATE_TIME_VARIABLE );
+	}
+	AddBuiltInVariable( names, NETWORK_TIME_VARIABLE );
+	return names;
 }
 
 /** Socket queries on nodes stored in a CAN file, including Subgraph nodes. The data must be valid. */

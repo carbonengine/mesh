@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <set>
 #include <string>
 #include <vector>
 
@@ -55,6 +56,10 @@ private:
 	uint32_t ReadGridCount( const nlohmann::json& json, const char* key );
 	uint32_t FindParameter( const nlohmann::json& json );
 	uint32_t FindOrAddParameter( const nlohmann::json& json );
+	/** Returns the signal a transition references by name, reporting unknown signals. */
+	uint32_t FindSignal( const std::string& name );
+	/** Adds a signal stored by a copied state machine unless the network has a signal with its name. */
+	void FindOrAddSignal( const nlohmann::json& json );
 	void Check( const cmf::ValidationResult& result );
 
 	Document* m_document;
@@ -65,5 +70,14 @@ private:
 /** Converts parameters to and from JSON. Non-finite limits are stored as null, because JSON has no infinity. */
 [[nodiscard]] nlohmann::json WriteParameterJson( const cmf::AnimationParameter& parameter );
 [[nodiscard]] cmf::AnimationParameter ReadParameterJson( const nlohmann::json& json );
+
+/** Converts signals to and from JSON. Actions reference parameters by name; an action whose parameter the network
+* doesn't have keeps no parameter (can::NO_INDEX) and is reported as a warning, like an action of an unknown type,
+* which is skipped. */
+[[nodiscard]] nlohmann::json WriteSignalJson( const cmf::AnimationSignal& signal, const cmf::AnimationNetworkBuilder& network );
+[[nodiscard]] cmf::AnimationSignal ReadSignalJson( const nlohmann::json& json, const cmf::AnimationNetworkBuilder& network, std::vector<std::string>& warnings );
+
+/** Returns the identifiers in an expression, for example the parameter names it may use. */
+[[nodiscard]] std::set<std::string> GetExpressionIdentifiers( const std::string& expression );
 
 }

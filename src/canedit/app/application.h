@@ -101,6 +101,7 @@ private:
 	BlendSpaceEntriesPanel m_blendSpaceEntries;
 	PropertiesPanel m_properties;
 	ParametersPanel m_parameters;
+	SignalsPanel m_signals;
 	SyncHighlight m_syncHighlight;
 	bool m_highlightSyncGroups = false;
 

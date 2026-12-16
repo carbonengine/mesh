@@ -487,7 +487,17 @@ enum class TransitionCondition : uint8_t
 	AnimationFinished,
 	/** Satisfied when the state machine has been in the source state for at least the timeout. */
 	Timeout,
+	/** Satisfied in the update after a signal was triggered on the instance (see Signal). An optional guard expression
+	* over the network parameters, stateTime, networkTime and the arguments of the signal must not be zero for one of the
+	* times the signal was triggered. */
+	Signal,
 };
+
+/** @brief Returns true if the value is one of the TransitionCondition enumerators. */
+constexpr bool IsDefinedTransitionCondition( TransitionCondition condition )
+{
+	return static_cast<uint8_t>( condition ) <= static_cast<uint8_t>( TransitionCondition::Signal );
+}
 
 /** @brief A state of a StateMachine node. */
 struct StateMachineState
@@ -524,9 +534,10 @@ struct StateMachineTransition
 	float duration = 0.f;
 	/** Timeout condition: time in seconds after which the transition is taken. */
 	float timeout = 0.f;
-	/** Reserved, always 0. */
-	uint32_t reserved3 = 0;
-	/** Expression condition: expression source text. */
+	/** Signal condition: index in NetworkData::signals of the signal; NO_INDEX for the other conditions. */
+	uint32_t signalIndex = NO_INDEX;
+	/** Expression condition: expression source text. Signal condition: guard expression, empty if the transition has
+	* no guard. */
 	String expression;
 
 	static constexpr std::string_view TypeName = "StateMachineTransition";
@@ -538,6 +549,7 @@ struct StateMachineTransition
 		visitor( *this, condition, "condition" );
 		visitor( *this, duration, "duration" );
 		visitor( *this, timeout, "timeout" );
+		visitor( *this, signalIndex, "signalIndex" );
 		visitor( *this, expression, "expression" );
 	}
 };
@@ -1126,6 +1138,73 @@ struct Parameter
 	}
 };
 
+/** Maximum number of float arguments of a signal. */
+constexpr uint32_t MAX_SIGNAL_ARGUMENTS = 3;
+
+/** @brief Kind of action a signal handler executes. */
+enum class SignalActionType : uint8_t
+{
+	/** Sets a parameter of the network to the value of an expression, clamped to the range of the parameter. */
+	SetParameter,
+};
+
+/** @brief Returns true if the value is one of the SignalActionType enumerators. */
+constexpr bool IsDefinedSignalActionType( SignalActionType type )
+{
+	return static_cast<uint8_t>( type ) <= static_cast<uint8_t>( SignalActionType::SetParameter );
+}
+
+/** @brief An action executed when a signal is triggered. */
+struct SignalAction
+{
+	SignalActionType type = SignalActionType::SetParameter;
+	/** Reserved, always 0. Keeps the structure free of implicit padding. */
+	uint8_t reserved0 = 0;
+	uint8_t reserved1 = 0;
+	uint8_t reserved2 = 0;
+	/** SetParameter: index in NetworkData::parameters of the parameter to set. */
+	uint32_t parameterIndex = NO_INDEX;
+	/** SetParameter: expression computing the value over the network parameters, networkTime and the arguments of the
+	* signal. A constant value is a literal, for example `0.5`. */
+	String expression;
+
+	static constexpr std::string_view TypeName = "SignalAction";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, type, "type" );
+		visitor( *this, parameterIndex, "parameterIndex" );
+		visitor( *this, expression, "expression" );
+	}
+};
+
+/** @brief A signal the network reacts to: a named notification that code triggers on network instances, with up to
+* MAX_SIGNAL_ARGUMENTS float arguments.
+*
+* When the signal is triggered, its actions are executed in order (its handler), and transitions with a Signal
+* condition for it can be taken. Signals are identified by name: an instance passes them to the networks played by
+* NetworkReference nodes that declare a signal with the same name.
+*/
+struct Signal
+{
+	/** Signal name, unique within the network. */
+	String name;
+	/** Names of the arguments, at most MAX_SIGNAL_ARGUMENTS; expressions of the actions and of transition guards use
+	* them as variables. Arguments hide parameters and built-in variables with the same name. */
+	Span<String> argumentNames;
+	/** Actions executed in order when the signal is triggered. */
+	Span<SignalAction> actions;
+
+	static constexpr std::string_view TypeName = "Signal";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, name, "name" );
+		visitor( *this, argumentNames, "argumentNames" );
+		visitor( *this, actions, "actions" );
+	}
+};
+
 /** @brief External file referenced by the network, loaded through the asset loader: a CMF file with the skeleton or
 * animations, or a CAN file referenced by NetworkReference nodes. */
 struct Asset
@@ -1162,6 +1241,8 @@ struct NetworkData
 	/** Graphs; graphs[0] is the root graph, the rest are subgraphs referenced by Subgraph nodes and state graphs
 	* referenced by StateMachine nodes. */
 	Span<Graph> graphs;
+	/** Signals the network reacts to. */
+	Span<Signal> signals;
 
 	static constexpr std::string_view TypeName = "NetworkData";
 	template <typename T>
@@ -1174,6 +1255,7 @@ struct NetworkData
 		visitor( *this, animations, "animations" );
 		visitor( *this, parameters, "parameters" );
 		visitor( *this, graphs, "graphs" );
+		visitor( *this, signals, "signals" );
 	}
 };
 
@@ -1199,6 +1281,7 @@ static_assert( sizeof( BoneWeightsNode ) == offsetof( BoneWeightsNode, blendShap
 static_assert( sizeof( AnimationSampleNode ) == offsetof( AnimationSampleNode, reserved3 ) + sizeof( uint32_t ), "AnimationSampleNode must not have implicit padding" );
 static_assert( sizeof( StateMachineState ) == offsetof( StateMachineState, name ) + sizeof( String ), "StateMachineState must not have implicit padding" );
 static_assert( sizeof( StateMachineTransition ) == offsetof( StateMachineTransition, expression ) + sizeof( String ), "StateMachineTransition must not have implicit padding" );
+static_assert( sizeof( SignalAction ) == offsetof( SignalAction, expression ) + sizeof( String ) && offsetof( SignalAction, expression ) == offsetof( SignalAction, parameterIndex ) + sizeof( uint32_t ), "SignalAction must not have implicit padding" );
 static_assert( sizeof( ReferenceInput ) == offsetof( ReferenceInput, reserved ) + sizeof( uint32_t ), "ReferenceInput must not have implicit padding" );
 static_assert( sizeof( Blend1DEntry ) == offsetof( Blend1DEntry, reserved ) + sizeof( uint32_t ), "Blend1DEntry must not have implicit padding" );
 static_assert( sizeof( Blend1DNode ) == offsetof( Blend1DNode, entries ) + sizeof( Span<Blend1DEntry> ) && offsetof( Blend1DNode, inputName ) == offsetof( Blend1DNode, reserved3 ) + sizeof( uint32_t ), "Blend1DNode must not have implicit padding" );

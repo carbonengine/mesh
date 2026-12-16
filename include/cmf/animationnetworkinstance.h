@@ -27,11 +27,13 @@ struct Playhead;
 struct RandomSwitchState;
 struct StateMachineState;
 struct StateMachineLayer;
+struct TransitionInfo;
 struct SyncGroupState;
 struct BlendSpaceState;
 struct RuntimeNodeState;
 struct RuntimeSlot;
 struct EventSource;
+struct TriggeredSignal;
 enum class PoseOpType : uint8_t;
 }
 
@@ -124,8 +126,39 @@ public:
 	* Update. */
 	CARBON_MESH_EXPORT void SetParameter( uint32_t index, float value );
 
-	/** @brief Returns the value of a control parameter, including changes not yet applied by Update. */
+	/** @brief Returns the value of a control parameter, including changes not yet applied by Update and the values
+	* set by signal handlers. */
 	[[nodiscard]] CARBON_MESH_EXPORT float GetParameter( uint32_t index ) const;
+
+	/** Value returned by FindSignal for unknown names. */
+	static constexpr uint32_t INVALID_SIGNAL = can::NO_INDEX;
+
+	/** @brief Returns the index of a signal the network reacts to, or INVALID_SIGNAL. Signals are numbered like in
+	* AnimationNetwork::GetSignalName. Look up indices once and use them with TriggerSignal. */
+	[[nodiscard]] CARBON_MESH_EXPORT uint32_t FindSignal( std::string_view name ) const;
+
+	/** @brief Triggers a signal. It takes effect at the next Update.
+	*
+	* At the start of the next Update, after the parameter values are applied, the actions of the triggered signals
+	* are executed in the order the signals were triggered; a signal triggered several times executes its actions each
+	* time. An action that sets a parameter of the network replaces the value set with SetParameter, and GetParameter
+	* returns it afterwards. An action that sets a parameter of a network played by a NetworkReference node replaces
+	* the value of the node input for that Update only. Transitions with a Signal condition for the signal can be
+	* taken in that Update; a state machine that doesn't contribute to the pose, or isn't in the source state of the
+	* transition, ignores the signal.
+	*
+	* Invalid indices are ignored, like signals triggered on invalid instances. Arguments the signal doesn't declare
+	* are ignored. Triggering allocates memory while the queue of signals is too small for the signals triggered
+	* between two updates. Signals may be triggered by marker listeners; they take effect at the next Update.
+	* @param index Index of the signal, see FindSignal.
+	* @param argument0 First argument; it has no meaning to the library.
+	* @param argument1 Second argument.
+	* @param argument2 Third argument.
+	*/
+	CARBON_MESH_EXPORT void TriggerSignal( uint32_t index, float argument0 = 0.f, float argument1 = 0.f, float argument2 = 0.f );
+
+	/** @brief Triggers the signal with a name; see the overload taking a signal index. Unknown names are ignored. */
+	CARBON_MESH_EXPORT void TriggerSignal( std::string_view name, float argument0 = 0.f, float argument1 = 0.f, float argument2 = 0.f );
 
 	/** @brief Advances the network by deltaTime and decides the pose that Evaluate computes.
 	*
@@ -487,6 +520,9 @@ private:
 	void ExecuteAdditiveBlendSpace( uint32_t opIndex );
 	void ExecuteAdditiveBlendSpaceShapes( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha );
 	void UpdateStateMachines( float deltaTime );
+	void HandleSignals();
+	void SetSignalArguments( const detail::TriggeredSignal& signal );
+	[[nodiscard]] bool IsSignalConditionSatisfied( const detail::TransitionInfo& transition );
 	[[nodiscard]] bool IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex );
 	void EnterState( uint32_t machineIndex, uint32_t state, float duration );
 	void SampleAnimation( uint32_t sampleIndex, Transform* output, float* blendShapes );
@@ -556,6 +592,13 @@ private:
 	uint8_t* m_rangeStates = nullptr;
 	/** For each range of the network, the number of samples inside it. */
 	uint32_t* m_rangeCounts = nullptr;
+	/** For each parameter of a referenced network that signal actions set, 1 if an action set it in the current
+	* update. */
+	uint8_t* m_overrides = nullptr;
+	/** Signals triggered since the last Update. */
+	std::vector<detail::TriggeredSignal> m_pendingSignals;
+	/** Signals handled by the last Update. */
+	std::vector<detail::TriggeredSignal> m_signals;
 	/** State of each RuntimeAnimation node of the network. */
 	std::vector<detail::RuntimeNodeState> m_runtimeNodes;
 	/** Number of samples and runtime animations inside each range of runtime animations that don't use the marker sets

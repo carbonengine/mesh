@@ -10,6 +10,7 @@
 
 #include <imgui.h>
 
+#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -90,6 +91,19 @@ public:
 	void SetParameterValue( const std::string& name, float value );
 	void ResetParameterValue( const std::string& name );
 
+	/** A signal the preview network reacts to, declared by it or by a network it references. */
+	struct SignalDescription
+	{
+		std::string name;
+		std::vector<std::string> argumentNames;
+	};
+	/** Signals of the network the preview evaluates, as AnimationNetwork lists them: empty while it can't be
+	* evaluated. */
+	[[nodiscard]] const std::vector<SignalDescription>& GetSignals() const;
+	/** Triggers a signal in the preview; it takes effect in the next update, also while paused. Signals the preview
+	* network doesn't know are ignored. */
+	void TriggerSignal( const std::string& name, const std::array<float, cmf::can::MAX_SIGNAL_ARGUMENTS>& arguments );
+
 private:
 	void UpdateModel( Document& document );
 	/** Loads a model file, preferring an embedded copy. Returns nullptr and sets the error when it can't be loaded. */
@@ -99,6 +113,9 @@ private:
 	void StartInstance();
 	void ApplyPose( const cmf::AnimationNetworkBuilder& builder );
 	void SeekTo( float time );
+	/** Stores the parameter values the network changed itself, for example in the actions of signals, as preview
+	* values, so that the Parameters panel shows them and they survive rebuilding the network. */
+	void KeepChangedParameters();
 	/** Adds an event to the event log unless events are muted. */
 	void LogEvent( char kind, std::string text );
 	/** Draws the logged events as ticks on the time slider, whose rectangle is given, at their preview times. */
@@ -133,6 +150,7 @@ private:
 	cmf::SkeletonPose m_pose;
 	/** Blend shapes of the last network that could be evaluated. */
 	std::vector<std::string> m_blendShapeNames;
+	std::vector<SignalDescription> m_signals;
 
 	// Playback
 	bool m_playing = true;

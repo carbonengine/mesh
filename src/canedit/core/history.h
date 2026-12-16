@@ -24,6 +24,8 @@ struct Snapshot
 	/** The selected states and transition of the open state machine. */
 	std::vector<uint32_t> selectedStates;
 	std::optional<uint32_t> selectedTransition;
+	/** The selected signal. */
+	std::optional<uint32_t> selectedSignal;
 };
 
 /** Undo and redo stacks of snapshots. */

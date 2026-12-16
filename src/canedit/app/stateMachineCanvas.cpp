@@ -809,7 +809,7 @@ void StateMachineCanvas::DrawTransitions( ImDrawList& drawList, const cmf::Anima
 		}
 		if( drawText )
 		{
-			const auto label = GetTransitionSummary( transition );
+			const auto label = GetTransitionSummary( graph.GetNetwork(), transition );
 			const auto size = font->CalcTextSizeA( fontSize, FLT_MAX, 0.f, label.c_str() );
 			const ImVec2 textMin = { labelPosition.x - size.x * HALF, labelPosition.y - size.y * HALF };
 			const auto padding = LABEL_PADDING * zoom;
@@ -935,7 +935,7 @@ void StateMachineCanvas::DrawTooltip( const cmf::AnimationGraphBuilder& graph, c
 		const auto& transition = settings.transitions[*m_hoveredTransition];
 		ImGui::BeginTooltip();
 		ImGui::Text( "%s to %s", GetStateTitle( settings, transition.fromState ).c_str(), GetStateTitle( settings, transition.toState ).c_str() );
-		ImGui::TextDisabled( "%s", GetTransitionSummary( transition ).c_str() );
+		ImGui::TextDisabled( "%s", GetTransitionSummary( graph.GetNetwork(), transition ).c_str() );
 		if( const auto error = used ? DiagnoseTransition( graph, node, transition ) : std::nullopt )
 		{
 			ImGui::TextColored( errorColor, "%s", error->c_str() );

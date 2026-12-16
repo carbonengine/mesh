@@ -168,6 +168,7 @@ void PreviewController::StartInstance()
 {
 	m_instance.reset();
 	m_time = 0.f;
+	m_signals.clear();
 	if( !m_network.IsReady() )
 	{
 		return;
@@ -190,6 +191,15 @@ void PreviewController::StartInstance()
 	for( uint32_t i = 0; i < m_network.GetBlendShapeCount(); ++i )
 	{
 		m_blendShapeNames.emplace_back( m_network.GetBlendShapeName( i ) );
+	}
+	for( uint32_t i = 0; i < m_network.GetSignalCount(); ++i )
+	{
+		SignalDescription signal{ std::string( m_network.GetSignalName( i ) ), {} };
+		for( uint32_t a = 0; a < m_network.GetSignalArgumentCount( i ); ++a )
+		{
+			signal.argumentNames.emplace_back( m_network.GetSignalArgumentName( i, a ) );
+		}
+		m_signals.push_back( std::move( signal ) );
 	}
 	for( const auto& [name, value] : m_parameterValues )
 	{
@@ -253,6 +263,7 @@ void PreviewController::UpdateNetwork( Document& document )
 	}
 	m_builtGeneration = generation;
 	m_instance.reset();
+	m_signals.clear();
 	// A network that can't be saved, for example because an embedded animation is missing, shows the rest pose
 	std::vector<uint8_t> file;
 	if( !builder.Save( file ) || !m_network.Load( std::move( file ) ) )
@@ -309,9 +320,10 @@ void PreviewController::Update( float deltaTime, Document& document )
 	}
 	else if( m_instance )
 	{
-		// Parameters take effect in Update: apply edited values while paused without advancing time
+		// Parameters and signals take effect in Update: apply them while paused without advancing time
 		m_instance->Update( 0.f );
 	}
+	KeepChangedParameters();
 	ApplyPose( document.GetNetwork() );
 	m_scene.Update( deltaTime );
 }
@@ -594,6 +606,40 @@ void PreviewController::SetParameterValue( const std::string& name, float value 
 		{
 			m_instance->SetParameter( index, value );
 		}
+	}
+}
+
+void PreviewController::KeepChangedParameters()
+{
+	const auto* data = m_network.GetData();
+	if( !m_instance || data == nullptr )
+	{
+		return;
+	}
+	for( uint32_t i = 0; i < data->parameters.size(); ++i )
+	{
+		const auto& parameter = data->parameters[i];
+		const auto value = m_instance->GetParameter( i );
+		auto name = cmf::ToStdString( parameter.name );
+		const auto it = m_parameterValues.find( name );
+		// Parameters without a preview value have their default value, unless the network changed them
+		if( it == m_parameterValues.end() ? value != parameter.defaultValue : value != it->second )
+		{
+			m_parameterValues[std::move( name )] = value;
+		}
+	}
+}
+
+const std::vector<PreviewController::SignalDescription>& PreviewController::GetSignals() const
+{
+	return m_signals;
+}
+
+void PreviewController::TriggerSignal( const std::string& name, const std::array<float, cmf::can::MAX_SIGNAL_ARGUMENTS>& arguments )
+{
+	if( m_instance )
+	{
+		m_instance->TriggerSignal( name, arguments[0], arguments[1], arguments[2] );
 	}
 }
 

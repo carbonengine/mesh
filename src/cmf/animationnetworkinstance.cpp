@@ -394,6 +394,7 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 	m_syncGroups = detail::ConstructArray<detail::SyncGroupState>( block, layout.syncGroups, compiled.syncGroupCount );
 	m_poseSlots = detail::ConstructArray<Transform>( block, layout.poseSlots, static_cast<size_t>( compiled.poseSlotCount ) * compiled.boneCount );
 	m_blendShapeSlots = detail::ConstructArray<float>( block, layout.blendShapeSlots, static_cast<size_t>( compiled.poseSlotCount ) * compiled.blendShapeCount );
+	m_overrides = detail::ConstructArray<uint8_t>( block, layout.overrides, compiled.overrideCount );
 	m_arena = compiled.arenaSize > 0 ? block + layout.arena : nullptr;
 	if( compiled.markerSetCount > 0 )
 	{
@@ -466,6 +467,93 @@ float AnimationNetworkInstance::GetParameter( uint32_t index ) const
 	return m_parameters[index];
 }
 
+uint32_t AnimationNetworkInstance::FindSignal( std::string_view name ) const
+{
+	if( !m_compiled )
+	{
+		return INVALID_SIGNAL;
+	}
+	const auto& signals = m_compiled->signals;
+	const auto it = std::find_if( signals.begin(), signals.end(), [name]( const detail::SignalInfo& signal ) { return signal.name == name; } );
+	return it == signals.end() ? INVALID_SIGNAL : static_cast<uint32_t>( it - signals.begin() );
+}
+
+void AnimationNetworkInstance::TriggerSignal( uint32_t index, float argument0, float argument1, float argument2 )
+{
+	if( !IsValid() || index >= m_compiled->signals.size() )
+	{
+		return;
+	}
+	m_pendingSignals.push_back( { index, { argument0, argument1, argument2 } } );
+}
+
+void AnimationNetworkInstance::TriggerSignal( std::string_view name, float argument0, float argument1, float argument2 )
+{
+	TriggerSignal( FindSignal( name ), argument0, argument1, argument2 );
+}
+
+// Executes the actions of the signals triggered since the last update in the order they were triggered
+void AnimationNetworkInstance::HandleSignals()
+{
+	const auto& compiled = *m_compiled;
+	m_signals.swap( m_pendingSignals );
+	m_pendingSignals.clear();
+	std::fill( m_overrides, m_overrides + compiled.overrideCount, uint8_t{ 0 } );
+	std::array<void*, 1> externData = { m_floats };
+	for( const auto& triggered : m_signals )
+	{
+		const auto& signal = compiled.signals[triggered.signal];
+		if( signal.actionCount == 0 )
+		{
+			continue;
+		}
+		SetSignalArguments( triggered );
+		for( uint32_t a = signal.firstAction; a < signal.firstAction + signal.actionCount; ++a )
+		{
+			const auto& action = compiled.signalActions[a];
+			const auto value = std::clamp( compiled.programs[action.program].Eval( externData.data(), m_arena ), action.minValue, action.maxValue );
+			m_floats[action.slot] = value;
+			if( action.parameter != can::NO_INDEX )
+			{
+				m_parameters[action.parameter] = value;
+			}
+			if( action.override != can::NO_INDEX )
+			{
+				m_overrides[action.override] = 1;
+			}
+		}
+	}
+}
+
+void AnimationNetworkInstance::SetSignalArguments( const detail::TriggeredSignal& signal )
+{
+	std::copy( signal.arguments.begin(), signal.arguments.end(), m_floats + m_compiled->signalArgumentSlot );
+}
+
+// A Signal condition is satisfied if its signal was handled by the current update and the guard, if any, is not zero for
+// one of the times it was triggered
+bool AnimationNetworkInstance::IsSignalConditionSatisfied( const detail::TransitionInfo& transition )
+{
+	std::array<void*, 1> externData = { m_floats };
+	for( const auto& triggered : m_signals )
+	{
+		if( triggered.signal != transition.signal )
+		{
+			continue;
+		}
+		if( transition.program == can::NO_INDEX )
+		{
+			return true;
+		}
+		SetSignalArguments( triggered );
+		if( m_compiled->programs[transition.program].Eval( externData.data(), m_arena ) != 0.f )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 void AnimationNetworkInstance::Update( float deltaTime )
 {
 	if( !IsValid() )
@@ -484,6 +572,7 @@ void AnimationNetworkInstance::Update( float deltaTime )
 	// Parameters occupy the first float slots
 	std::copy( m_parameters, m_parameters + m_compiled->parameterCount, m_floats );
 	m_floats[m_compiled->networkTimeSlot] = m_time;
+	HandleSignals();
 	EvaluateFloats();
 	AdvancePlayheads( deltaTime );
 	AdvanceRuntimeAnimations( deltaTime );
@@ -806,7 +895,15 @@ void AnimationNetworkInstance::EvaluateFloats()
 	for( uint32_t i = 0; i < compiled.floatOpCount; ++i )
 	{
 		const auto& op = compiled.floatOps[i];
-		m_floats[op.outputSlot] = compiled.programs[op.program].Eval( externData.data(), m_arena );
+		if( op.program != can::NO_INDEX )
+		{
+			m_floats[op.outputSlot] = compiled.programs[op.program].Eval( externData.data(), m_arena );
+		}
+		else if( m_overrides[op.override] == 0 )
+		{
+			// Copy of the input of a parameter of a referenced network, unless a signal action set it in this update
+			m_floats[op.outputSlot] = m_floats[op.source];
+		}
 	}
 }
 
@@ -1087,6 +1184,8 @@ bool AnimationNetworkInstance::IsTransitionSatisfied( uint32_t machineIndex, uin
 	}
 	case can::TransitionCondition::Timeout:
 		return state.stateTime >= transition.timeout;
+	case can::TransitionCondition::Signal:
+		return IsSignalConditionSatisfied( transition );
 	}
 	return false;
 }

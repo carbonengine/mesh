@@ -406,6 +406,17 @@ ValidationResult ParseExpression( const std::string& expression, const std::vect
 	return Ok();
 }
 
+std::vector<std::string> GetParameterNames( const std::vector<AnimationParameter>& parameters )
+{
+	std::vector<std::string> names;
+	names.reserve( parameters.size() );
+	for( const auto& parameter : parameters )
+	{
+		names.push_back( parameter.name );
+	}
+	return names;
+}
+
 void ResizeInputConstants( AnimationNode& node, uint32_t inputCount )
 {
 	node.inputConstants.resize( inputCount, 0.f );
@@ -1503,7 +1514,13 @@ ValidationResult AnimationGraphBuilder::ValidateTransition( AnimationNodeId node
 	auto result = CheckTransition( node, transition );
 	if( result && transition.condition == AnimationTransitionCondition::Expression && !transition.expression.empty() )
 	{
-		result = m_network->ParseTransitionExpression( transition.expression );
+		result = m_network->ParseTransitionExpression( transition.expression, nullptr );
+	}
+	if( result && transition.condition == AnimationTransitionCondition::Signal && !transition.expression.empty() )
+	{
+		const auto& signals = m_network->GetSignals();
+		const auto* argumentNames = transition.signal < signals.size() ? &signals[transition.signal].argumentNames : nullptr;
+		result = m_network->ParseTransitionExpression( transition.expression, argumentNames );
 	}
 	return result;
 }
@@ -1520,9 +1537,13 @@ ValidationResult AnimationGraphBuilder::CheckTransition( AnimationNodeId node, c
 	{
 		return Error( "Transition references an invalid state" );
 	}
-	if( static_cast<uint8_t>( transition.condition ) > static_cast<uint8_t>( AnimationTransitionCondition::Timeout ) )
+	if( !can::IsDefinedTransitionCondition( transition.condition ) )
 	{
 		return Error( "Invalid transition condition" );
+	}
+	if( transition.condition == AnimationTransitionCondition::Signal && transition.signal != can::NO_INDEX && transition.signal >= m_network->GetSignals().size() )
+	{
+		return Error( "Transition references an invalid signal" );
 	}
 	if( !( transition.duration >= 0.f ) )
 	{
@@ -1947,6 +1968,125 @@ ValidationResult AnimationNetworkBuilder::RemoveParameter( uint32_t index )
 	return Ok();
 }
 
+uint32_t AnimationNetworkBuilder::AddSignal( const AnimationSignal& signal )
+{
+	if( !CheckSignal( INVALID_SIGNAL, signal ) )
+	{
+		return INVALID_SIGNAL;
+	}
+	m_signals.push_back( signal );
+	MarkModified();
+	return static_cast<uint32_t>( m_signals.size() - 1 );
+}
+
+ValidationResult AnimationNetworkBuilder::SetSignal( uint32_t index, const AnimationSignal& signal )
+{
+	if( index >= m_signals.size() )
+	{
+		return Error( "Signal index " + std::to_string( index ) + " is out of range" );
+	}
+	auto result = CheckSignal( index, signal );
+	if( !result )
+	{
+		return result;
+	}
+	m_signals[index] = signal;
+	MarkModified();
+	return Ok();
+}
+
+ValidationResult AnimationNetworkBuilder::RemoveSignal( uint32_t index )
+{
+	if( index >= m_signals.size() )
+	{
+		return Error( "Signal index " + std::to_string( index ) + " is out of range" );
+	}
+	m_signals.erase( m_signals.begin() + index );
+	ShiftSignalReferences( index );
+	MarkModified();
+	return Ok();
+}
+
+uint32_t AnimationNetworkBuilder::FindSignal( std::string_view name ) const
+{
+	auto it = std::find_if( m_signals.begin(), m_signals.end(), [name]( const AnimationSignal& signal ) { return signal.name == name; } );
+	return it == m_signals.end() ? INVALID_SIGNAL : static_cast<uint32_t>( it - m_signals.begin() );
+}
+
+const std::vector<AnimationSignal>& AnimationNetworkBuilder::GetSignals() const
+{
+	return m_signals;
+}
+
+ValidationResult AnimationNetworkBuilder::ValidateSignalExpression( const std::vector<std::string>& argumentNames, std::string_view expression ) const
+{
+	return ParseExpression( std::string( expression ), detail::GetExpressionVariableNames( argumentNames, GetParameterNames( m_parameters ), false ) );
+}
+
+ValidationResult AnimationNetworkBuilder::CheckSignal( uint32_t index, const AnimationSignal& signal ) const
+{
+	if( signal.name.empty() )
+	{
+		return Error( "Signal name must not be empty" );
+	}
+	const auto existing = FindSignal( signal.name );
+	if( existing != INVALID_SIGNAL && existing != index )
+	{
+		return Error( "Signal '" + signal.name + "' already exists" );
+	}
+	if( signal.argumentNames.size() > can::MAX_SIGNAL_ARGUMENTS )
+	{
+		return Error( "A signal has at most " + std::to_string( can::MAX_SIGNAL_ARGUMENTS ) + " arguments" );
+	}
+	std::set<std::string_view> uniqueNames;
+	for( const auto& name : signal.argumentNames )
+	{
+		if( name.empty() || !uniqueNames.insert( name ).second )
+		{
+			return Error( "Signal argument names must be unique and not empty" );
+		}
+	}
+	for( const auto& action : signal.actions )
+	{
+		if( !can::IsDefinedSignalActionType( action.type ) )
+		{
+			return Error( "Invalid signal action type" );
+		}
+		if( action.parameterIndex != can::NO_INDEX && action.parameterIndex >= m_parameters.size() )
+		{
+			return Error( "Parameter index " + std::to_string( action.parameterIndex ) + " is out of range" );
+		}
+	}
+	return Ok();
+}
+
+void AnimationNetworkBuilder::ValidateSignals( std::vector<std::string>& errors ) const
+{
+	for( const auto& signal : m_signals )
+	{
+		const auto signalPrefix = "Signal '" + signal.name + "': ";
+		for( uint32_t i = 0; i < signal.actions.size(); ++i )
+		{
+			const auto& action = signal.actions[i];
+			const auto prefix = signalPrefix + "action " + std::to_string( i ) + ": ";
+			if( action.parameterIndex == can::NO_INDEX )
+			{
+				errors.push_back( prefix + "no parameter is set" );
+			}
+			if( action.expression.empty() )
+			{
+				errors.push_back( prefix + "no value is set" );
+				continue;
+			}
+			const auto result = ValidateSignalExpression( signal.argumentNames, action.expression );
+			if( !result )
+			{
+				errors.push_back( prefix + result.error );
+			}
+		}
+	}
+}
+
 uint32_t AnimationNetworkBuilder::FindParameter( std::string_view name ) const
 {
 	auto it = std::find_if( m_parameters.begin(), m_parameters.end(), [name]( const AnimationParameter& parameter ) { return parameter.name == name; } );
@@ -2080,6 +2220,7 @@ void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsO
 		}
 	}
 	detail::ValidateSyncGroups( syncMembers, warnings );
+	ValidateSignals( errors );
 	for( const auto& [name, count] : runtimeNames )
 	{
 		if( count > 1 )
@@ -2620,17 +2761,32 @@ void AnimationNetworkBuilder::ValidateStateMachine( const AnimationGraphBuilder&
 	for( uint32_t i = 0; i < settings.transitions.size(); ++i )
 	{
 		const auto& transition = settings.transitions[i];
-		if( transition.condition != AnimationTransitionCondition::Expression )
+		if( transition.condition != AnimationTransitionCondition::Expression && transition.condition != AnimationTransitionCondition::Signal )
 		{
 			continue;
 		}
 		const auto transitionPrefix = prefix + "transition " + std::to_string( i ) + " (" + GetStateLabel( settings, transition.fromState ) + " to " + GetStateLabel( settings, transition.toState ) + "): ";
+		const std::vector<std::string>* argumentNames = nullptr;
+		if( transition.condition == AnimationTransitionCondition::Signal )
+		{
+			if( transition.signal >= m_signals.size() )
+			{
+				errors.push_back( transitionPrefix + "no signal is set" );
+				continue;
+			}
+			argumentNames = &m_signals[transition.signal].argumentNames;
+			// The guard is optional
+			if( transition.expression.empty() )
+			{
+				continue;
+			}
+		}
 		if( transition.expression.empty() )
 		{
 			errors.push_back( transitionPrefix + "no expression is set" );
 			continue;
 		}
-		const auto result = ParseTransitionExpression( transition.expression );
+		const auto result = ParseTransitionExpression( transition.expression, argumentNames );
 		if( !result )
 		{
 			errors.push_back( transitionPrefix + result.error );
@@ -2638,18 +2794,10 @@ void AnimationNetworkBuilder::ValidateStateMachine( const AnimationGraphBuilder&
 	}
 }
 
-ValidationResult AnimationNetworkBuilder::ParseTransitionExpression( const std::string& expression ) const
+ValidationResult AnimationNetworkBuilder::ParseTransitionExpression( const std::string& expression, const std::vector<std::string>* argumentNames ) const
 {
-	std::vector<std::string> names;
-	names.reserve( m_parameters.size() + 2 );
-	for( const auto& parameter : m_parameters )
-	{
-		names.push_back( parameter.name );
-	}
-	// A parameter with the same name hides the built-in variable
-	detail::AddBuiltInVariable( names, detail::STATE_TIME_VARIABLE );
-	detail::AddBuiltInVariable( names, detail::NETWORK_TIME_VARIABLE );
-	return ParseExpression( expression, names );
+	static const std::vector<std::string> noArguments;
+	return ParseExpression( expression, detail::GetExpressionVariableNames( argumentNames ? *argumentNames : noArguments, GetParameterNames( m_parameters ), true ) );
 }
 
 void AnimationNetworkBuilder::ValidateAnimationAsset( const std::string& assetPath, const std::string& animationName, const std::string& prefix, std::vector<std::string>& warnings ) const
@@ -2751,6 +2899,45 @@ void AnimationNetworkBuilder::ShiftParameterReferences( uint32_t removedIndex )
 			if( slot.alive && parameter && parameter->parameterIndex > removedIndex )
 			{
 				--parameter->parameterIndex;
+			}
+		}
+	} );
+	for( auto& signal : m_signals )
+	{
+		for( auto& action : signal.actions )
+		{
+			if( action.parameterIndex == removedIndex )
+			{
+				action.parameterIndex = can::NO_INDEX;
+			}
+			else if( action.parameterIndex != can::NO_INDEX && action.parameterIndex > removedIndex )
+			{
+				--action.parameterIndex;
+			}
+		}
+	}
+}
+
+void AnimationNetworkBuilder::ShiftSignalReferences( uint32_t removedIndex )
+{
+	ForEachGraph( *m_rootGraph, [removedIndex]( AnimationGraphBuilder& graph ) {
+		for( auto& slot : graph.m_slots )
+		{
+			auto* settings = std::get_if<AnimationStateMachineSettings>( &slot.node.settings );
+			if( !slot.alive || !settings )
+			{
+				continue;
+			}
+			for( auto& transition : settings->transitions )
+			{
+				if( transition.signal == removedIndex )
+				{
+					transition.signal = can::NO_INDEX;
+				}
+				else if( transition.signal != can::NO_INDEX && transition.signal > removedIndex )
+				{
+					--transition.signal;
+				}
 			}
 		}
 	} );
@@ -2885,6 +3072,7 @@ private:
 			Modify( m_data.parameters, m_allocator ).push_back( { m_allocator.AllocateString( parameter.name ), parameter.defaultValue, parameter.minValue, parameter.maxValue } );
 		}
 		WriteGraphs( *m_builder->m_rootGraph );
+		WriteSignals();
 		if( !m_error.empty() )
 		{
 			return { false, m_error };
@@ -3390,8 +3578,45 @@ private:
 			target.duration = transition.duration;
 			target.timeout = transition.timeout;
 			target.expression = m_allocator.AllocateString( transition.expression );
+			if( transition.condition == AnimationTransitionCondition::Signal )
+			{
+				if( transition.signal >= m_builder->m_signals.size() && m_error.empty() )
+				{
+					m_error = "A transition has a Signal condition without a signal";
+				}
+				target.signalIndex = transition.signal;
+			}
 		}
 		return data;
+	}
+
+	void WriteSignals()
+	{
+		const auto& signals = m_builder->m_signals;
+		m_data.signals = m_allocator.AllocateSpan<can::Signal>( signals.size() );
+		for( size_t i = 0; i < signals.size(); ++i )
+		{
+			const auto& signal = signals[i];
+			auto& target = m_data.signals[i];
+			target.name = m_allocator.AllocateString( signal.name );
+			target.argumentNames = m_allocator.AllocateSpan<cmf::String>( signal.argumentNames.size() );
+			for( size_t a = 0; a < signal.argumentNames.size(); ++a )
+			{
+				target.argumentNames[a] = m_allocator.AllocateString( signal.argumentNames[a] );
+			}
+			target.actions = m_allocator.AllocateSpan<can::SignalAction>( signal.actions.size() );
+			for( size_t a = 0; a < signal.actions.size(); ++a )
+			{
+				const auto& action = signal.actions[a];
+				if( action.parameterIndex >= m_builder->m_parameters.size() && m_error.empty() )
+				{
+					m_error = "Signal '" + signal.name + "' has an action without a parameter";
+				}
+				target.actions[a].type = action.type;
+				target.actions[a].parameterIndex = action.parameterIndex;
+				target.actions[a].expression = m_allocator.AllocateString( action.expression );
+			}
+		}
 	}
 
 	cmf::Metadata WriteMetadata()
@@ -3489,6 +3714,7 @@ void AnimationNetworkBuilder::Clear()
 	m_skeletonName.clear();
 	m_rootGraph = std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *this, nullptr, {}, false ) );
 	m_parameters.clear();
+	m_signals.clear();
 	m_metadata.clear();
 	// The networks referenced by the nodes were released with the nodes; the embedded ones go now
 	m_embeddedAssets.clear();

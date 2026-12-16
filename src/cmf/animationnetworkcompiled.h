@@ -138,13 +138,58 @@ struct PoseOp
 	uint32_t firstInput = 0;
 };
 
-/** Expression evaluation writing to a float slot. */
+/** Expression evaluation writing to a float slot, or a copy of a float slot. */
 struct FloatOp
 {
-	/** Index in CompiledNetwork::programs. */
-	uint32_t program = 0;
+	/** Index in CompiledNetwork::programs, or NO_INDEX for a copy of the source slot. */
+	uint32_t program = can::NO_INDEX;
 	/** Float slot receiving the result. */
 	uint32_t outputSlot = 0;
+	/** Copies: float slot to copy. */
+	uint32_t source = can::NO_INDEX;
+	/** Copies: index of the override flag of the instance; the copy is skipped while a signal handler overrides the
+	* value in the current update. */
+	uint32_t override = can::NO_INDEX;
+};
+
+/** A signal the network reacts to: the signals of the root network followed by the signals with other names of the
+* networks played by NetworkReference nodes. */
+struct SignalInfo
+{
+	/** Name and argument names of the first declaration of the signal; they point into the loaded files. */
+	std::string_view name;
+	std::array<std::string_view, can::MAX_SIGNAL_ARGUMENTS> argumentNames;
+	uint32_t argumentCount = 0;
+	/** Range in CompiledNetwork::signalActions of the actions executed when the signal is triggered: the actions of
+	* the root network followed by those of the referenced networks. */
+	uint32_t firstAction = 0;
+	uint32_t actionCount = 0;
+};
+
+/** A signal triggered on an instance, with its arguments. */
+struct TriggeredSignal
+{
+	/** Index in CompiledNetwork::signals. */
+	uint32_t signal = 0;
+	std::array<float, can::MAX_SIGNAL_ARGUMENTS> arguments = {};
+};
+
+/** A SetParameter action of a signal. */
+struct SignalActionInfo
+{
+	/** Index in CompiledNetwork::programs of the value expression. */
+	uint32_t program = 0;
+	/** Float slot receiving the value. */
+	uint32_t slot = 0;
+	/** Index of the parameter of the root network, which also keeps the value, or NO_INDEX for a parameter of a
+	* referenced network. */
+	uint32_t parameter = can::NO_INDEX;
+	/** Parameters of referenced networks: index of the override flag that keeps the copy of the parameter input from
+	* replacing the value in the current update. */
+	uint32_t override = can::NO_INDEX;
+	/** Range of the parameter; the value is clamped to it. */
+	float minValue = 0.f;
+	float maxValue = 0.f;
 };
 
 /** Curve of an animation bound to a bone or, for float curves, to a blend shape. */
@@ -433,8 +478,11 @@ struct TransitionInfo
 	can::TransitionCondition condition = can::TransitionCondition::Expression;
 	float duration = 0.f;
 	float timeout = 0.f;
-	/** Expression condition: index in CompiledNetwork::programs. */
+	/** Expression condition: index in CompiledNetwork::programs. Signal condition: index of the guard, or NO_INDEX
+	* without guard. */
 	uint32_t program = can::NO_INDEX;
+	/** Signal condition: index in CompiledNetwork::signals. */
+	uint32_t signal = can::NO_INDEX;
 };
 
 /** A state of a state machine being blended. */
@@ -485,6 +533,7 @@ struct InstanceLayout
 	size_t sampleEventStates = 0;
 	size_t rangeStates = 0;
 	size_t rangeCounts = 0;
+	size_t overrides = 0;
 	size_t arena = 0;
 };
 
@@ -504,20 +553,28 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	const float* restBlendShapeWeights = nullptr;
 	const can::Parameter* parameters = nullptr;
 
-	/** Float slots: parameters, then constants, then expression results, then the state time of each state machine,
-	* then the network time. */
+	/** Float slots: parameters, then constants, then expression results and copies, then the state time of each state
+	* machine, then the network time, then the MAX_SIGNAL_ARGUMENTS arguments of the signal being handled. */
 	uint32_t parameterCount = 0;
 	uint32_t constantCount = 0;
 	uint32_t floatSlotCount = 0;
 	/** Float slot holding the total time passed to the instance, read by expressions. */
 	uint32_t networkTimeSlot = 0;
+	/** First of the float slots holding the arguments of the signal being handled, read by the expressions of signal
+	* actions and transition guards. */
+	uint32_t signalArgumentSlot = 0;
+	/** Number of parameters of referenced networks that signal actions set; each has an override flag. */
+	uint32_t overrideCount = 0;
 	const float* constants = nullptr;
 
 	const FloatOp* floatOps = nullptr;
 	uint32_t floatOpCount = 0;
-	/** Expressions of Expression nodes (evaluated by floatOps) followed by transition conditions; the bytecode of each
-	* program is a separate allocation of the parser. */
+	/** Expressions of Expression nodes (evaluated by floatOps) followed by transition conditions and signal actions;
+	* the bytecode of each program is a separate allocation of the parser. */
 	std::vector<CcpParser::Program> programs;
+
+	std::vector<SignalInfo> signals;
+	std::vector<SignalActionInfo> signalActions;
 	size_t arenaSize = 0;
 
 	/** Pose operations in evaluation order; the last one produces the output pose. */
@@ -689,8 +746,8 @@ struct NetworkAccess
 	static uint32_t GetPlayedNetwork( const AnimationNetwork& network, uint32_t networkIndex, const can::NetworkReferenceNode& node );
 };
 
-/** Checks the syntax of the expressions of a network: Expression nodes and transition expressions. Used for referenced
-* networks, which are only compiled as part of the root network. */
+/** Checks the syntax of the expressions of a network: Expression nodes, transition expressions and guards and signal
+* actions. Used for referenced networks, which are only compiled as part of the root network. */
 void CollectExpressionErrors( const can::NetworkData& data, const std::string& prefix, std::vector<std::string>& errors );
 
 /** Builds the evaluation data of a network whose assets are loaded and that has no errors.

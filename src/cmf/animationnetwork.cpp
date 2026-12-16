@@ -531,6 +531,38 @@ std::string_view AnimationNetwork::GetBlendShapeName( uint32_t index ) const
 	return m_compiled->blendShapeNames[index];
 }
 
+uint32_t AnimationNetwork::GetSignalCount() const
+{
+	return m_compiled ? static_cast<uint32_t>( m_compiled->signals.size() ) : 0;
+}
+
+std::string_view AnimationNetwork::GetSignalName( uint32_t index ) const
+{
+	if( index >= GetSignalCount() )
+	{
+		return {};
+	}
+	return m_compiled->signals[index].name;
+}
+
+uint32_t AnimationNetwork::GetSignalArgumentCount( uint32_t index ) const
+{
+	if( index >= GetSignalCount() )
+	{
+		return 0;
+	}
+	return m_compiled->signals[index].argumentCount;
+}
+
+std::string_view AnimationNetwork::GetSignalArgumentName( uint32_t index, uint32_t argument ) const
+{
+	if( argument >= GetSignalArgumentCount( index ) )
+	{
+		return {};
+	}
+	return m_compiled->signals[index].argumentNames[argument]; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): argument is below the argument count, at most the array size
+}
+
 const Animation* AnimationNetwork::GetAnimation( const can::AnimationSampleNode& node ) const
 {
 	return m_data ? GetAnimation( 0, node.assetIndex, node.embeddedAnimation, ToStdStringView( node.animationName ) ) : nullptr;

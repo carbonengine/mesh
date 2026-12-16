@@ -69,13 +69,15 @@ const char* ConditionName( cmf::AnimationTransitionCondition condition )
 		return "AnimationFinished";
 	case cmf::AnimationTransitionCondition::Timeout:
 		return "Timeout";
+	case cmf::AnimationTransitionCondition::Signal:
+		return "Signal";
 	}
 	return "Expression";
 }
 
 std::optional<cmf::AnimationTransitionCondition> ConditionFromName( const std::string& name )
 {
-	for( const auto condition : { cmf::AnimationTransitionCondition::Expression, cmf::AnimationTransitionCondition::AnimationFinished, cmf::AnimationTransitionCondition::Timeout } )
+	for( const auto condition : { cmf::AnimationTransitionCondition::Expression, cmf::AnimationTransitionCondition::AnimationFinished, cmf::AnimationTransitionCondition::Timeout, cmf::AnimationTransitionCondition::Signal } )
 	{
 		if( name == ConditionName( condition ) )
 		{
@@ -85,8 +87,19 @@ std::optional<cmf::AnimationTransitionCondition> ConditionFromName( const std::s
 	return std::nullopt;
 }
 
-// Returns the identifiers in an expression, for example the parameter names it may use
-std::set<std::string> GetIdentifiers( const std::string& expression )
+const char* ActionTypeName( cmf::AnimationSignalActionType type )
+{
+	switch( type )
+	{
+	case cmf::AnimationSignalActionType::SetParameter:
+		return "SetParameter";
+	}
+	return "SetParameter";
+}
+
+}
+
+std::set<std::string> GetExpressionIdentifiers( const std::string& expression )
 {
 	std::set<std::string> identifiers;
 	size_t i = 0;
@@ -112,6 +125,9 @@ std::set<std::string> GetIdentifiers( const std::string& expression )
 	}
 	return identifiers;
 }
+
+namespace
+{
 
 // JSON has no infinity: non-finite values are stored as null
 Json WriteFloat( float value )
@@ -351,7 +367,7 @@ Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::Anim
 	return json;
 }
 
-Json WriteTransition( const cmf::AnimationTransition& transition )
+Json WriteTransition( const cmf::AnimationTransition& transition, const cmf::AnimationNetworkBuilder& network )
 {
 	Json json;
 	json["from"] = transition.fromState;
@@ -360,6 +376,12 @@ Json WriteTransition( const cmf::AnimationTransition& transition )
 	json["expression"] = transition.expression;
 	json["timeout"] = transition.timeout;
 	json["duration"] = transition.duration;
+	if( transition.condition == cmf::AnimationTransitionCondition::Signal )
+	{
+		// Signals are referenced by name, like parameters
+		const auto& signals = network.GetSignals();
+		json["signal"] = transition.signal < signals.size() ? Json( signals[transition.signal].name ) : Json( nullptr );
+	}
 	return json;
 }
 
@@ -380,9 +402,10 @@ void WriteStateMachine( const Document& document, const cmf::AnimationGraphBuild
 	}
 	auto& transitions = json["transitions"];
 	transitions = Json::array();
+	const auto& network = graph.GetNetwork();
 	for( const auto& transition : settings.transitions )
 	{
-		transitions.push_back( WriteTransition( transition ) );
+		transitions.push_back( WriteTransition( transition, network ) );
 	}
 	if( mode == GraphJsonMode::Document )
 	{
@@ -390,19 +413,41 @@ void WriteStateMachine( const Document& document, const cmf::AnimationGraphBuild
 		json["stateView"] = { view.pan.x, view.pan.y, view.zoom };
 		return;
 	}
-	// Copied state machines take the parameters their transitions use along, like Parameter nodes
+	// Copied state machines take the parameters and signals their transitions use along, like Parameter nodes, and the
+	// parameters the actions of the signals use
 	std::set<std::string> identifiers;
+	std::set<uint32_t> signals;
 	for( const auto& transition : settings.transitions )
 	{
-		if( transition.condition == cmf::AnimationTransitionCondition::Expression )
+		if( transition.condition == cmf::AnimationTransitionCondition::Expression || transition.condition == cmf::AnimationTransitionCondition::Signal )
 		{
-			const auto used = GetIdentifiers( transition.expression );
+			const auto used = GetExpressionIdentifiers( transition.expression );
+			identifiers.insert( used.begin(), used.end() );
+		}
+		if( transition.condition == cmf::AnimationTransitionCondition::Signal && transition.signal < network.GetSignals().size() )
+		{
+			signals.insert( transition.signal );
+		}
+	}
+	auto& signalsJson = json["signals"];
+	signalsJson = Json::array();
+	for( const auto index : signals )
+	{
+		const auto& signal = network.GetSignals()[index];
+		signalsJson.push_back( WriteSignalJson( signal, network ) );
+		for( const auto& action : signal.actions )
+		{
+			if( action.parameterIndex < network.GetParameters().size() )
+			{
+				identifiers.insert( network.GetParameters()[action.parameterIndex].name );
+			}
+			const auto used = GetExpressionIdentifiers( action.expression );
 			identifiers.insert( used.begin(), used.end() );
 		}
 	}
 	auto& parameters = json["parameters"];
 	parameters = Json::array();
-	for( const auto& parameter : graph.GetNetwork().GetParameters() )
+	for( const auto& parameter : network.GetParameters() )
 	{
 		if( identifiers.count( parameter.name ) != 0 )
 		{
@@ -488,6 +533,52 @@ Json WriteGraphJson( const Document& document, const cmf::AnimationGraphBuilder&
 Json WriteParameterJson( const cmf::AnimationParameter& parameter )
 {
 	return { { "name", parameter.name }, { "default", WriteFloat( parameter.defaultValue ) }, { "min", WriteFloat( parameter.minValue ) }, { "max", WriteFloat( parameter.maxValue ) } };
+}
+
+Json WriteSignalJson( const cmf::AnimationSignal& signal, const cmf::AnimationNetworkBuilder& network )
+{
+	Json actions = Json::array();
+	for( const auto& action : signal.actions )
+	{
+		const auto& parameters = network.GetParameters();
+		Json parameter = action.parameterIndex < parameters.size() ? Json( parameters[action.parameterIndex].name ) : Json( nullptr );
+		actions.push_back( { { "type", ActionTypeName( action.type ) }, { "parameter", std::move( parameter ) }, { "value", action.expression } } );
+	}
+	return { { "name", signal.name }, { "arguments", signal.argumentNames }, { "actions", std::move( actions ) } };
+}
+
+cmf::AnimationSignal ReadSignalJson( const Json& json, const cmf::AnimationNetworkBuilder& network, std::vector<std::string>& warnings )
+{
+	cmf::AnimationSignal signal;
+	signal.name = json.value( "name", "" );
+	signal.argumentNames = json.value( "arguments", std::vector<std::string>() );
+	for( const auto& actionJson : json.value( "actions", Json::array() ) )
+	{
+		const auto type = actionJson.value( "type", "SetParameter" );
+		if( type != ActionTypeName( cmf::AnimationSignalActionType::SetParameter ) )
+		{
+			warnings.push_back( "Signal '" + signal.name + "': action of unknown type '" + type + "' skipped" );
+			continue;
+		}
+		cmf::AnimationSignalAction action;
+		action.expression = actionJson.value( "value", "" );
+		const auto parameter = actionJson.find( "parameter" );
+		if( parameter != actionJson.end() && parameter->is_string() )
+		{
+			const auto name = parameter->get<std::string>();
+			const auto index = network.FindParameter( name );
+			if( index == cmf::AnimationNetworkBuilder::INVALID_PARAMETER )
+			{
+				warnings.push_back( "Signal '" + signal.name + "': action sets unknown parameter '" + name + "'" );
+			}
+			else
+			{
+				action.parameterIndex = index;
+			}
+		}
+		signal.actions.push_back( std::move( action ) );
+	}
+	return signal;
 }
 
 cmf::AnimationParameter ReadParameterJson( const Json& json )
@@ -603,6 +694,10 @@ void GraphJsonReader::ReadStateMachine( cmf::AnimationGraphBuilder& graph, cmf::
 		{
 			FindOrAddParameter( parameter );
 		}
+		for( const auto& signal : json.value( "signals", Json::array() ) )
+		{
+			FindOrAddSignal( signal );
+		}
 	}
 	for( const auto& state : json.value( "states", Json::array() ) )
 	{
@@ -635,6 +730,11 @@ void GraphJsonReader::ReadStateMachine( cmf::AnimationGraphBuilder& graph, cmf::
 		transition.expression = transitionJson.value( "expression", "" );
 		transition.timeout = ReadFloat( transitionJson.value( "timeout", Json() ), 0.f );
 		transition.duration = ReadFloat( transitionJson.value( "duration", Json() ), 0.f );
+		const auto signal = transitionJson.find( "signal" );
+		if( transition.condition == cmf::AnimationTransitionCondition::Signal && signal != transitionJson.end() && signal->is_string() )
+		{
+			transition.signal = FindSignal( signal->get<std::string>() );
+		}
 		// AddTransition only reports failure; ValidateTransition tells why
 		const auto result = graph.ValidateTransition( id, transition );
 		if( graph.AddTransition( id, transition ) == cmf::AnimationGraphBuilder::INVALID_INDEX )
@@ -734,6 +834,31 @@ uint32_t GraphJsonReader::FindOrAddParameter( const Json& json )
 		m_warnings->push_back( "Parameter '" + parameter.name + "' couldn't be added" );
 	}
 	return index;
+}
+
+uint32_t GraphJsonReader::FindSignal( const std::string& name )
+{
+	const auto index = m_document->GetNetwork().FindSignal( name );
+	if( index == cmf::AnimationNetworkBuilder::INVALID_SIGNAL )
+	{
+		m_warnings->push_back( "Transition references unknown signal '" + name + "'" );
+		return cmf::can::NO_INDEX;
+	}
+	return index;
+}
+
+void GraphJsonReader::FindOrAddSignal( const Json& json )
+{
+	auto& network = m_document->GetNetwork();
+	const auto signal = ReadSignalJson( json, network, *m_warnings );
+	if( network.FindSignal( signal.name ) != cmf::AnimationNetworkBuilder::INVALID_SIGNAL )
+	{
+		return;
+	}
+	if( network.AddSignal( signal ) == cmf::AnimationNetworkBuilder::INVALID_SIGNAL )
+	{
+		m_warnings->push_back( "Signal '" + signal.name + "' couldn't be added" );
+	}
 }
 
 void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId id, cmf::AnimationNodeType type, const Json& json )

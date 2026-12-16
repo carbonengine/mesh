@@ -358,12 +358,48 @@ struct AnimationTransition
 	AnimationTransitionCondition condition = AnimationTransitionCondition::Expression;
 	/** Expression condition: expression over the network parameters and the built-in stateTime variable (seconds
 	* spent in the source state) and networkTime variable (total time passed to the network instance in seconds). The
-	* transition is taken when it is not zero. A parameter with the name of a built-in variable hides it. */
+	* transition is taken when it is not zero. A parameter with the name of a built-in variable hides it.
+	*
+	* Signal condition: optional guard expression; it can also use the arguments of the signal, which hide parameters
+	* and built-in variables with the same name. The transition is taken if the signal was triggered since the last
+	* update and the guard is empty or not zero for one of the times it was triggered. */
 	std::string expression;
 	/** Timeout condition: time in seconds the machine stays in the source state before taking the transition. */
 	float timeout = 0.f;
 	/** Time in seconds over which the source state fades out; 0 switches immediately. */
 	float duration = 0.f;
+	/** Signal condition: index of the signal in AnimationNetworkBuilder::GetSignals, or can::NO_INDEX if it is not
+	* set (GetErrors reports it). */
+	uint32_t signal = can::NO_INDEX;
+};
+
+/** @brief Kind of action a signal handler executes. */
+using AnimationSignalActionType = can::SignalActionType;
+
+/** @brief An action executed when a signal is triggered. */
+struct AnimationSignalAction
+{
+	/** Kind of action. */
+	AnimationSignalActionType type = AnimationSignalActionType::SetParameter;
+	/** SetParameter: index of the network parameter to set, or can::NO_INDEX if it is not set (GetErrors reports
+	* it). */
+	uint32_t parameterIndex = can::NO_INDEX;
+	/** SetParameter: expression computing the new value over the network parameters, the built-in networkTime variable
+	* and the arguments of the signal. Arguments hide parameters and built-in variables with the same name, and a
+	* parameter with the name of a built-in variable hides it. A constant value is a literal, for example `0.5`. The
+	* value is clamped to the range of the parameter. */
+	std::string expression;
+};
+
+/** @brief A signal the network reacts to, see can::v1::Signal. */
+struct AnimationSignal
+{
+	/** Unique signal name. */
+	std::string name;
+	/** Names of the float arguments, at most can::MAX_SIGNAL_ARGUMENTS; they must be unique and not empty. */
+	std::vector<std::string> argumentNames;
+	/** Actions executed in order when the signal is triggered: the handler of the signal. */
+	std::vector<AnimationSignalAction> actions;
 };
 
 /** @brief Settings of StateMachine nodes. The graph of each state is accessed with AnimationGraphBuilder::GetStateGraph. */
@@ -652,9 +688,10 @@ public:
 	CARBON_MESH_EXPORT uint32_t AddTransition( AnimationNodeId node, const AnimationTransition& transition );
 
 	/** @brief Changes a transition of a StateMachine node.
-	* Fails if a state index or the condition is invalid, or the duration or timeout is negative. The transition is
-	* left unchanged in that case. Expressions that don't parse are accepted, because an expression can also stop
-	* parsing when a parameter is renamed; GetErrors reports them, and ValidateTransition checks them beforehand.
+	* Fails if a state index, the condition or the signal is invalid, or the duration or timeout is negative. The
+	* transition is left unchanged in that case. A Signal condition may have no signal (can::NO_INDEX). Expressions
+	* that don't parse are accepted, because an expression can also stop parsing when a parameter is renamed;
+	* GetErrors reports them, and ValidateTransition checks them beforehand.
 	*/
 	CARBON_MESH_EXPORT ValidationResult SetTransition( AnimationNodeId node, uint32_t index, const AnimationTransition& transition );
 
@@ -667,8 +704,9 @@ public:
 	[[nodiscard]] CARBON_MESH_EXPORT const AnimationGraphBuilder* GetStateGraph( AnimationNodeId node, uint32_t state ) const;
 
 	/** @brief Checks a transition of a StateMachine node without changing anything: everything SetTransition checks,
-	* and whether the expression of an Expression condition parses. An empty expression passes, but GetErrors reports
-	* it. Editors can use it to report problems while the user types. */
+	* and whether the expression of an Expression condition or the guard of a Signal condition parses. An empty
+	* expression passes, but GetErrors reports it for Expression conditions. Editors can use it to report problems
+	* while the user types. */
 	[[nodiscard]] CARBON_MESH_EXPORT ValidationResult ValidateTransition( AnimationNodeId node, const AnimationTransition& transition ) const;
 
 private:
@@ -754,6 +792,8 @@ class AnimationNetworkBuilder
 {
 public:
 	static constexpr uint32_t INVALID_PARAMETER = 0xffffffff;
+	/** Value returned by AddSignal and FindSignal on failure. */
+	static constexpr uint32_t INVALID_SIGNAL = 0xffffffff;
 
 	/** @brief Creates an empty network. The loader must outlive the network. */
 	CARBON_MESH_EXPORT explicit AnimationNetworkBuilder( AnimationAssetLoader& loader );
@@ -807,12 +847,35 @@ public:
 	CARBON_MESH_EXPORT uint32_t AddParameter( const AnimationParameter& parameter );
 	/** @brief Changes a control parameter. Fails if the index is invalid or the new name is used by another parameter. */
 	CARBON_MESH_EXPORT ValidationResult SetParameter( uint32_t index, const AnimationParameter& parameter );
-	/** @brief Removes a control parameter. Fails if a Parameter node references it. Parameters after it shift down by one. */
+	/** @brief Removes a control parameter. Fails if a Parameter node references it. Parameters after it shift down by
+	* one. Signal actions that set the parameter keep no parameter (can::NO_INDEX); GetErrors reports them. */
 	CARBON_MESH_EXPORT ValidationResult RemoveParameter( uint32_t index );
 	/** @brief Returns the index of the parameter with the given name, or INVALID_PARAMETER. */
 	[[nodiscard]] CARBON_MESH_EXPORT uint32_t FindParameter( std::string_view name ) const;
 	/** @brief Returns all control parameters. */
 	[[nodiscard]] CARBON_MESH_EXPORT const std::vector<AnimationParameter>& GetParameters() const;
+
+	/** @brief Adds a signal.
+	* @return Index of the new signal, or INVALID_SIGNAL if the signal is invalid (see SetSignal).
+	*/
+	CARBON_MESH_EXPORT uint32_t AddSignal( const AnimationSignal& signal );
+	/** @brief Changes a signal. Fails if the index is invalid, the name is empty or used by another signal, the
+	* argument names are not unique, empty or more than can::MAX_SIGNAL_ARGUMENTS, or an action has an invalid type or
+	* parameter index. Actions without a parameter (can::NO_INDEX) and expressions that don't parse are accepted;
+	* GetErrors reports them, and ValidateSignalExpression checks expressions beforehand. */
+	CARBON_MESH_EXPORT ValidationResult SetSignal( uint32_t index, const AnimationSignal& signal );
+	/** @brief Removes a signal. Signals after it shift down by one. Transitions with a Signal condition for it keep no
+	* signal (can::NO_INDEX); GetErrors reports them. */
+	CARBON_MESH_EXPORT ValidationResult RemoveSignal( uint32_t index );
+	/** @brief Returns the index of the signal with the given name, or INVALID_SIGNAL. */
+	[[nodiscard]] CARBON_MESH_EXPORT uint32_t FindSignal( std::string_view name ) const;
+	/** @brief Returns all signals. */
+	[[nodiscard]] CARBON_MESH_EXPORT const std::vector<AnimationSignal>& GetSignals() const;
+	/** @brief Checks whether an expression of a signal action parses: an expression over the network parameters, the
+	* built-in networkTime variable and the arguments. Editors can use it to report problems while the user types.
+	* @param argumentNames Names of the arguments of the signal.
+	* @param expression Expression text. */
+	[[nodiscard]] CARBON_MESH_EXPORT ValidationResult ValidateSignalExpression( const std::vector<std::string>& argumentNames, std::string_view expression ) const;
 
 	/** @brief Sets a metadata entry, replacing the value if the key already exists. Save stores the entries in the
 	* Metadata section of the file, sorted by key.
@@ -885,7 +948,7 @@ public:
 	* again from the same description. */
 	[[nodiscard]] CARBON_MESH_EXPORT std::vector<AnimationGraphLayout> GetLayout() const;
 
-	/** @brief Removes all nodes, parameters, metadata, embedded assets and the skeleton reference. */
+	/** @brief Removes all nodes, parameters, signals, metadata, embedded assets and the skeleton reference. */
 	CARBON_MESH_EXPORT void Clear();
 
 	/** @brief Returns a counter that changes whenever the network or one of its assets changes, for example to
@@ -960,7 +1023,9 @@ private:
 	void CollectProblems( std::vector<std::string>* errors, std::vector<std::string>* warnings ) const;
 	void ValidateNode( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
 	void ValidateStateMachine( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationStateMachineSettings& settings, const std::string& prefix, std::vector<std::string>& errors ) const;
-	[[nodiscard]] ValidationResult ParseTransitionExpression( const std::string& expression ) const;
+	[[nodiscard]] ValidationResult ParseTransitionExpression( const std::string& expression, const std::vector<std::string>* argumentNames ) const;
+	[[nodiscard]] ValidationResult CheckSignal( uint32_t index, const AnimationSignal& signal ) const;
+	void ValidateSignals( std::vector<std::string>& errors ) const;
 	void ValidateAnimationAsset( const std::string& assetPath, const std::string& animationName, const std::string& prefix, std::vector<std::string>& warnings ) const;
 	template <typename Entry>
 	void ValidateBlendEntries( const std::vector<Entry>& entries, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
@@ -973,6 +1038,7 @@ private:
 	void CollectSyncGroupMembers( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<detail::SyncGroupMember>& members ) const;
 	[[nodiscard]] bool IsParameterReferenced( uint32_t index ) const;
 	void ShiftParameterReferences( uint32_t removedIndex );
+	void ShiftSignalReferences( uint32_t removedIndex );
 	void MarkModified();
 
 	AnimationAssetLoader* m_loader = nullptr;
@@ -988,6 +1054,7 @@ private:
 	std::string m_skeletonPath;
 	std::string m_skeletonName;
 	std::vector<AnimationParameter> m_parameters;
+	std::vector<AnimationSignal> m_signals;
 	std::map<std::string, std::string, std::less<>> m_metadata;
 	uint64_t m_generation = 1;
 	std::unique_ptr<AnimationGraphBuilder> m_rootGraph;

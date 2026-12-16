@@ -85,6 +85,13 @@ public:
 	/** Selects an animation of the open Blend1D or Blend2D node; nullopt clears the selection. */
 	void SelectBlendSpaceEntry( std::optional<uint32_t> entry );
 
+	// Selection of a signal of the network; selecting a signal clears the other selections, and selecting anything else
+	// clears it
+
+	[[nodiscard]] const std::optional<uint32_t>& GetSelectedSignal() const;
+	/** Selects a signal by its index in the network; nullopt or an invalid index clears the selection. */
+	void SelectSignal( std::optional<uint32_t> signal );
+
 	// Edits and history
 
 	/** Starts an edit; the outermost BeginEdit captures the state to restore on undo. */
@@ -107,7 +114,7 @@ public:
 
 	/** Adds a node at a position and selects it. Returns an unset handle if the node can't be added here. */
 	cmf::AnimationNodeId AddNode( cmf::AnimationNodeType type, Vec2 position );
-	/** Deletes the selected nodes or the selected edge. */
+	/** Deletes the selected signal, or the selected nodes or the selected edge. */
 	void DeleteSelection();
 	/** Moves nodes by an offset. Call within an edit to combine a drag into one undo step. */
 	void MoveNodes( const std::vector<cmf::AnimationNodeId>& nodes, Vec2 offset );
@@ -134,6 +141,14 @@ public:
 	/** Adds a transition with an empty expression and selects it. Returns the new transition index or NO_STATE. */
 	uint32_t AddTransition( uint32_t from, uint32_t to );
 	bool SetStartState( uint32_t state );
+
+	// Signal operations; each is a single undo step
+
+	/** Adds a signal without arguments and actions and selects it. Returns its index, or INVALID_SIGNAL if the name is
+	* empty or used. */
+	uint32_t AddSignal( const std::string& name );
+	/** Removes a signal; transitions with a Signal condition for it keep no signal. */
+	bool RemoveSignal( uint32_t signal );
 
 	// Operations on the open blend space node; each is a single undo step
 
@@ -173,6 +188,7 @@ private:
 	std::vector<uint32_t> m_selectedStates;
 	std::optional<uint32_t> m_selectedTransition;
 	std::optional<uint32_t> m_selectedBlendSpaceEntry;
+	std::optional<uint32_t> m_selectedSignal;
 	int m_editDepth = 0;
 	Snapshot m_editStart;
 	uint64_t m_editStartRevision = 0;

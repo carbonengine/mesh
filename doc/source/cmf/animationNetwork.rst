@@ -116,6 +116,12 @@ The conditions are:
   Blend1D or Blend2D node with an unconnected ``loop`` input of 0 finish too, see `1D Blends`_. All other states, for example
   looping or blended animations and AdditiveBlend1D or AdditiveBlend2D nodes, never finish.
 * **Timeout**: true when the machine has spent the timeout in the current state.
+* **Signal**: true in the update after a signal of the network was triggered (see `Signals`_), if its optional
+  guard expression holds. The guard is an expression like the ones of the Expression condition that can also use the
+  arguments of the signal by name, for example ``strength > 0.5``; an argument hides a parameter or built-in variable
+  with the same name. If the signal was triggered several times since the last update, the transition is taken if the
+  guard holds for any of them. A signal that arrives while the node doesn't contribute to the pose, or while the
+  machine is in another state, is lost.
 
 Entering a state restarts the playheads of all AnimationSample nodes and blend space nodes (Blend1D, Blend2D,
 AdditiveBlend1D and AdditiveBlend2D) in its graph, including
@@ -126,6 +132,27 @@ on top of the pose so far. If another transition is taken while a state is still
 on top of that blend, so several states can fade out at the same time. A state that is fully faded in hides the ones
 below it, which then stop being evaluated. At most eight states are blended; the oldest one is dropped if a ninth
 transition starts.
+
+Signals
+^^^^^^^
+
+Signals let the game tell a network that something happened, for example that the character was hit. The network
+declares the signals it reacts to, each with a name and up to three float arguments, also named, which carry
+whatever the game wants to pass along, for example the direction and strength of a hit. A signal reacts in two ways:
+
+* Its **actions**, which run in order when it is triggered. The only action is **Set parameter**: it sets a control
+  parameter to the value of an expression over the parameters, ``networkTime`` and the arguments of the signal, for
+  example ``strength * 2``, clamped to the range of the parameter. A number sets a constant value.
+* Transitions with a **Signal** condition (see `State Machines`_).
+
+Triggered signals are handled at the next update: first the parameter values set with ``SetParameter`` are applied,
+then the actions of the signals run in the order the signals were triggered, so a value set by an action wins over
+one set with ``SetParameter`` in the same update, and then the transitions are checked. Signals the network doesn't
+declare are ignored.
+
+Referenced networks (see `Network References`_) receive the signals of the network that plays them, by name, and
+react to them with their own actions and transitions. An action of a referenced network that sets a parameter fed by
+a NetworkReference input overrides the input for that update only; the input sets the parameter again in the next one.
 
 Network References
 ^^^^^^^^^^^^^^^^^^
@@ -654,6 +681,36 @@ its graph and its transitions; later states shift down. ``SetTransition`` and ``
 that don't parse, because renaming a parameter can also break an expression; ``GetErrors`` reports them, and
 ``ValidateTransition`` checks a transition beforehand, for example while the user types.
 
+Building Signals
+^^^^^^^^^^^^^^^^
+
+Signals (see `Signals`_) are added to the network with ``AddSignal``. Actions and transitions reference parameters
+and signals by index:
+
+.. code-block:: cpp
+
+    const uint32_t hitParameter = builder.AddParameter( { "hitStrength", 0.f, 0.f, 1.f } );
+
+    cmf::AnimationSignal hit;
+    hit.name = "hit";
+    hit.argumentNames = { "strength" };
+    hit.actions.push_back( { cmf::AnimationSignalActionType::SetParameter, hitParameter, "strength" } );
+    const uint32_t hitSignal = builder.AddSignal( hit );
+
+    cmf::AnimationTransition flinch;
+    flinch.fromState = idle;
+    flinch.toState = flinchState;
+    flinch.condition = cmf::AnimationTransitionCondition::Signal;
+    flinch.signal = hitSignal;
+    flinch.expression = "strength > 0.2"; // optional guard
+    graph.AddTransition( machine, flinch );
+
+``SetSignal`` changes a signal and ``FindSignal`` looks one up by name. Names must be unique and not empty, and so must
+the argument names of a signal. Like transitions, actions accept expressions that don't parse and actions without a
+parameter; ``GetErrors`` reports them, and ``ValidateSignalExpression`` checks an expression beforehand. ``RemoveSignal``
+and ``RemoveParameter`` leave transitions and actions that referenced the removed item without one (``can::NO_INDEX``);
+``Save`` fails while a Signal transition has no signal or an action has no parameter.
+
 Setting Up Sync Groups
 ^^^^^^^^^^^^^^^^^^^^^^
 
@@ -978,6 +1035,21 @@ The result contains local bone transforms. Use ``GetPose`` to copy them to a ``c
 Parameters set with ``SetParameter`` take effect at the next ``Update``; ``GetParameter`` returns the new value right
 away. To apply changed parameters without advancing time, for example while an editor preview is paused, call
 ``Update( 0 )``.
+
+Signals (see `Signals`_) are triggered by name, or faster by an index looked up once. Arguments the signal doesn't
+declare are ignored, missing ones are 0, and signals the network doesn't know are ignored:
+
+.. code-block:: cpp
+
+    const uint32_t hitSignal = instance.FindSignal( "hit" ); // INVALID_SIGNAL if the network doesn't know it
+    instance.TriggerSignal( hitSignal, hitStrength );
+    instance.TriggerSignal( "land" );
+
+Triggered signals are queued and handled by the next ``Update``; after it, ``GetParameter`` returns the values set by
+their actions. ``AnimationNetwork`` lists the signals the network reacts to, those of the root network first and then
+those only referenced networks declare, with ``GetSignalCount``, ``GetSignalName``, ``GetSignalArgumentCount`` and
+``GetSignalArgumentName``; the list is complete once the network is ready. The queue is the only memory an instance
+may allocate after it was created, when more signals are triggered between two updates than before.
 
 Because ``Evaluate`` has no side effects, it can be skipped for objects that don't need a pose, for example objects
 that are not visible: their state machines keep taking transitions as long as ``Update`` is called. Calling
