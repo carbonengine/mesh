@@ -2,6 +2,7 @@
 
 #include "stateMachineCanvas.h"
 
+#include "activityHighlight.h"
 #include "nodeInfo.h"
 #include "preview.h"
 #include "syncGroups.h"
@@ -470,6 +471,7 @@ void StateMachineCanvas::Draw()
 	auto& drawList = *ImGui::GetWindowDrawList();
 	drawList.PushClipRect( m_origin, Add( m_origin, m_size ), true );
 	DrawGrid( drawList );
+	UpdateTransitionActivity( currentGraph, currentNode );
 	DrawTransitions( drawList, currentGraph, currentNode );
 	DrawStates( drawList, currentGraph, currentNode );
 	DrawInteraction( drawList );
@@ -770,6 +772,23 @@ void StateMachineCanvas::DrawGrid( ImDrawList& drawList ) const
 	}
 }
 
+void StateMachineCanvas::UpdateTransitionActivity( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node )
+{
+	// Transitions taken while the canvas wasn't shown are not highlighted when it is shown again
+	const auto frame = ImGui::GetFrameCount();
+	if( frame != m_activityFrame + 1 )
+	{
+		m_transitionActivity.Clear();
+	}
+	m_activityFrame = frame;
+	const auto& document = *m_context->document;
+	const auto* preview = m_context->preview;
+	cmf::AnimationNetworkDebugView::StateMachineState state;
+	const auto location = document.LocateExported( graph, node );
+	const bool known = m_context->settings->highlightActivePaths && preview != nullptr && location && preview->GetStateMachineState( document.GetNetwork(), *location, state );
+	m_transitionActivity.Update( graph, node, preview != nullptr ? preview->GetReplayCount() : 0, known ? &state : nullptr, ImGui::GetTime() );
+}
+
 void StateMachineCanvas::DrawTransitions( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const
 {
 	const auto& settings = *graph.GetSettings<cmf::AnimationStateMachineSettings>( node );
@@ -780,32 +799,52 @@ void StateMachineCanvas::DrawTransitions( ImDrawList& drawList, const cmf::Anima
 	const auto fontSize = ImGui::GetFontSize() * zoom * LABEL_SCALE;
 	// Problems of unused StateMachine nodes are not reported
 	const bool used = m_context->document->IsNodeUsed( graph, node );
+	const auto time = ImGui::GetTime();
+	const auto scale = std::max( zoom, HALF );
 	for( const auto& geometry : m_transitions )
 	{
 		const auto& transition = settings.transitions[geometry.index];
 		const bool isSelected = selected && *selected == geometry.index;
 		const bool isHovered = m_hoveredTransition && *m_hoveredTransition == geometry.index;
 		const bool hasError = used && DiagnoseTransition( graph, node, transition ).has_value();
+		// Transitions blending in the preview get thicker, with stripes moving over them, and finished ones fade back
+		const auto activity = m_transitionActivity.Get( geometry.index, time );
+		const float amount = activity.blending ? 1.f : activity.fade;
 		auto color = hasError ? ERROR_COLOR : TRANSITION_COLOR;
 		color = isHovered ? HOVER_COLOR : color;
 		color = isSelected ? SELECTION_COLOR : color;
-		const auto thickness = ( isSelected || isHovered ? SELECTED_TRANSITION_THICKNESS : TRANSITION_THICKNESS ) * std::max( zoom, HALF );
-		const auto arrowSize = ARROW_SIZE * std::max( zoom, HALF );
+		auto thickness = isSelected || isHovered ? SELECTED_TRANSITION_THICKNESS : TRANSITION_THICKNESS;
+		thickness = std::max( thickness, TRANSITION_THICKNESS + ( ACTIVE_THICKNESS - TRANSITION_THICKNESS ) * amount ) * scale;
+		const auto arrowSize = ARROW_SIZE * scale;
 		ImVec2 labelPosition;
+		std::vector<ImVec2> path;
 		if( geometry.loop )
 		{
 			drawList.AddBezierCubic( geometry.from, geometry.control1, geometry.control2, geometry.to, color, thickness );
 			DrawArrowHead( drawList, geometry.to, Sub( geometry.to, geometry.control2 ), arrowSize, color );
 			labelPosition = ImBezierCubicCalc( geometry.from, geometry.control1, geometry.control2, geometry.to, HALF );
+			if( amount > 0.f )
+			{
+				path = SampleBezier( geometry.from, geometry.control1, geometry.control2, geometry.to, LOOP_SEGMENTS );
+			}
 		}
 		else
 		{
 			// The line ends at the base of the arrow head, so that the head stays sharp
 			const auto direction = Normalize( Sub( geometry.to, geometry.from ) );
-			drawList.AddLine( geometry.from, Sub( geometry.to, Scale( direction, arrowSize * HALF ) ), color, thickness );
+			const auto lineEnd = Sub( geometry.to, Scale( direction, arrowSize * HALF ) );
+			drawList.AddLine( geometry.from, lineEnd, color, thickness );
 			DrawArrowHead( drawList, geometry.to, direction, arrowSize, color );
 			// Labels sit at a third of the way, so that the labels of opposite transitions don't overlap
 			labelPosition = Add( geometry.from, Scale( Sub( geometry.to, geometry.from ), THIRD ) );
+			path = { geometry.from, lineEnd };
+		}
+		if( amount > 0.f )
+		{
+			// The stripes grow from the source state towards the target as the transition blends, and cover the whole
+			// transition while it fades
+			const auto extent = activity.blending ? activity.progress : 1.f;
+			DrawMovingStripes( drawList, path, extent, ScaleBrightness( color, STRIPE_BRIGHTNESS, amount ), thickness, time );
 		}
 		if( drawText )
 		{

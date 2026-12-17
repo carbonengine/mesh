@@ -15,6 +15,7 @@ set(CANEDIT_TEST_SOURCES
     statemachinetest.cpp
     syncgrouptest.cpp
     testutils.h
+    transitionactivitytest.cpp
 )
 
 find_package(GTest CONFIG REQUIRED)

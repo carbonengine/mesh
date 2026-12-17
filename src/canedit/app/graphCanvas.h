@@ -4,6 +4,7 @@
 
 #include "appContext.h"
 
+#include <cmf/animationnetworkdebugview.h>
 #include <imgui.h>
 
 #include <map>
@@ -87,6 +88,9 @@ private:
 	void ZoomAt( ImVec2 screenPosition, float factor );
 
 	void DrawGrid( ImDrawList& drawList ) const;
+	/** Returns how the pose of an edge contributes to the output of the preview, or nothing while highlighting active
+	* paths is off. */
+	[[nodiscard]] cmf::AnimationNetworkDebugView::InputWeight GetEdgeWeight( const cmf::AnimationGraphBuilder& graph, const cmf::AnimationEdge& edge ) const;
 	void DrawEdges( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph ) const;
 	void DrawNodes( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph ) const;
 	void DrawNode( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, const NodeGeometry& node ) const;

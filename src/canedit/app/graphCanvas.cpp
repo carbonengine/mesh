@@ -2,7 +2,9 @@
 
 #include "graphCanvas.h"
 
+#include "activityHighlight.h"
 #include "nodeInfo.h"
+#include "preview.h"
 #include "syncGroups.h"
 #include "syncHighlight.h"
 
@@ -814,10 +816,23 @@ void GraphCanvas::DrawGrid( ImDrawList& drawList ) const
 	}
 }
 
+cmf::AnimationNetworkDebugView::InputWeight GraphCanvas::GetEdgeWeight( const cmf::AnimationGraphBuilder& graph, const cmf::AnimationEdge& edge ) const
+{
+	const auto& document = *m_context->document;
+	if( !m_context->settings->highlightActivePaths || m_context->preview == nullptr )
+	{
+		return {};
+	}
+	const auto location = document.LocateExported( graph, edge.to.node );
+	return location ? m_context->preview->GetInputWeight( document.GetNetwork(), *location, edge.to.socket ) : cmf::AnimationNetworkDebugView::InputWeight{};
+}
+
 void GraphCanvas::DrawEdges( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph ) const
 {
 	const auto& selectedEdge = m_context->session->GetSelectedEdge();
 	const auto& document = *m_context->document;
+	const auto scale = std::max( m_view.zoom, HALF );
+	const auto time = ImGui::GetTime();
 	for( const auto& edge : graph.GetEdges() )
 	{
 		const auto from = GetSocketPosition( { edge.from, true } );
@@ -826,9 +841,25 @@ void GraphCanvas::DrawEdges( ImDrawList& drawList, const cmf::AnimationGraphBuil
 		const bool selected = selectedEdge && *selectedEdge == edge.to;
 		const bool hovered = m_hoveredEdge && *m_hoveredEdge == edge.to;
 		// Edges to used nodes come from used nodes, so the target tells whether the edge is used
-		const auto color = selected ? SELECTION_COLOR : FadeIfUnused( GetSocketColor( graph.GetOutputType( edge.from ) ), document.IsNodeUsed( graph, edge.to.node ) );
-		const auto thickness = ( selected || hovered ? SELECTED_EDGE_THICKNESS : EDGE_THICKNESS ) * std::max( m_view.zoom, 0.5f );
-		drawList.AddBezierCubic( from, c1, c2, to, color, thickness );
+		auto color = FadeIfUnused( GetSocketColor( graph.GetOutputType( edge.from ) ), document.IsNodeUsed( graph, edge.to.node ) );
+		auto thickness = selected || hovered ? SELECTED_EDGE_THICKNESS : EDGE_THICKNESS;
+		// Edges whose pose contributes to the output of the preview get thicker, with stripes moving over them that are
+		// as opaque as the pose weighs; edges whose pose is computed without contributing get faint stripes that don't
+		// move
+		const auto weight = GetEdgeWeight( graph, edge );
+		const bool active = weight.evaluated && weight.weight > 0.f;
+		if( active )
+		{
+			thickness = std::max( thickness, ACTIVE_THICKNESS );
+		}
+		color = selected ? SELECTION_COLOR : color;
+		drawList.AddBezierCubic( from, c1, c2, to, color, thickness * scale );
+		if( weight.evaluated )
+		{
+			const auto opacity = active ? MIN_STRIPE_OPACITY + ( 1.f - MIN_STRIPE_OPACITY ) * std::min( weight.weight, 1.f ) : EVALUATED_STRIPE_OPACITY;
+			const auto stripeColor = ScaleBrightness( color, STRIPE_BRIGHTNESS, opacity );
+			DrawMovingStripes( drawList, SampleBezier( from, c1, c2, to, EDGE_PICK_SEGMENTS ), 1.f, stripeColor, thickness * scale, active ? time : 0.0 );
+		}
 	}
 }
 

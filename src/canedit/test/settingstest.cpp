@@ -19,6 +19,7 @@ TEST( Settings, RoundTripThroughJson )
 	settings.uiScale = SCALE;
 	settings.leftPanelWidth = WIDTH;
 	settings.markerEventsHeight = WIDTH;
+	settings.highlightActivePaths = false;
 
 	canedit::EditorSettings loaded;
 	std::string error;
@@ -28,6 +29,7 @@ TEST( Settings, RoundTripThroughJson )
 	EXPECT_EQ( loaded.uiScale, SCALE );
 	EXPECT_EQ( loaded.leftPanelWidth, WIDTH );
 	EXPECT_EQ( loaded.markerEventsHeight, WIDTH );
+	EXPECT_FALSE( loaded.highlightActivePaths );
 	EXPECT_EQ( loaded.rightPanelWidth, canedit::EditorSettings::DEFAULT_RIGHT_PANEL_WIDTH );
 }
 
@@ -37,6 +39,7 @@ TEST( Settings, PrefixesOfOlderVersionsAreRead )
 	std::string error;
 	ASSERT_TRUE( canedit::SettingsFromJson( R"({ "prefixes": [ { "name": "res", "directory": "c:/content" } ] })", settings, error ) ) << error;
 	EXPECT_EQ( settings.legacyPrefixes, ( std::vector<editorcommon::PathPrefix>{ { "res", "c:/content" } } ) );
+	EXPECT_TRUE( settings.highlightActivePaths ) << "settings of older versions highlight active paths";
 }
 
 TEST( Settings, MissingFilesGiveDefaults )

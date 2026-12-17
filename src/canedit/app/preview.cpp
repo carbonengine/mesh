@@ -169,6 +169,7 @@ void PreviewController::StartInstance()
 {
 	m_instance.reset();
 	m_debugView = {};
+	++m_replayCount;
 	m_time = 0.f;
 	m_signals.clear();
 	if( !m_network.IsReady() )
@@ -227,6 +228,7 @@ void PreviewController::SeekTo( float time )
 		return;
 	}
 	// Seeking replays the network; the events it reports were not played
+	++m_replayCount;
 	m_muteEvents = true;
 	while( m_time < time )
 	{
@@ -510,6 +512,26 @@ bool PreviewController::GetSampleState( const cmf::AnimationNetworkBuilder& buil
 		return false;
 	}
 	return m_debugView.GetSampleState( location.graph, location.node, state );
+}
+
+cmf::AnimationNetworkDebugView::InputWeight PreviewController::GetInputWeight( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, uint32_t socket ) const
+{
+	// Locations of a network that changed since the preview was built may refer to other nodes
+	if( !m_instance || builder.GetGeneration() != m_builtGeneration )
+	{
+		return {};
+	}
+	return m_debugView.GetInputWeight( location.graph, location.node, socket );
+}
+
+bool PreviewController::GetStateMachineState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkDebugView::StateMachineState& state ) const
+{
+	// Locations of a network that changed since the preview was built may refer to other nodes
+	if( !m_instance || builder.GetGeneration() != m_builtGeneration )
+	{
+		return false;
+	}
+	return m_debugView.GetStateMachineState( location.graph, location.node, state );
 }
 
 bool PreviewController::HasMarkers() const

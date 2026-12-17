@@ -20,6 +20,14 @@ void ReadFloat( const nlohmann::json& json, const char* key, float& value )
 	}
 }
 
+void ReadBool( const nlohmann::json& json, const char* key, bool& value )
+{
+	const auto it = json.find( key );
+	if( it != json.end() && it->is_boolean() )
+	{
+		value = it->get<bool>();
+	}
+}
 }
 
 void EditorSettings::AddRecentFile( const std::string& path )
@@ -44,6 +52,7 @@ std::string SettingsToJson( const EditorSettings& settings )
 	json["paletteHeight"] = settings.paletteHeight;
 	json["markerEventsHeight"] = settings.markerEventsHeight;
 	json["signalsHeight"] = settings.signalsHeight;
+	json["highlightActivePaths"] = settings.highlightActivePaths;
 	return json.dump( 1, '\t' );
 }
 
@@ -86,6 +95,7 @@ bool SettingsFromJson( const std::string& text, EditorSettings& settings, std::s
 	ReadFloat( json, "paletteHeight", result.paletteHeight );
 	ReadFloat( json, "markerEventsHeight", result.markerEventsHeight );
 	ReadFloat( json, "signalsHeight", result.signalsHeight );
+	ReadBool( json, "highlightActivePaths", result.highlightActivePaths );
 	settings = std::move( result );
 	return true;
 }

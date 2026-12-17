@@ -801,25 +801,42 @@ std::optional<NodeLocation> Document::Locate( const cmf::AnimationGraphBuilder& 
 	return LocateInLayout( m_network.GetLayout(), graph, node );
 }
 
+const std::vector<cmf::AnimationGraphLayout>& Document::GetSaveLayout() const
+{
+	// The canvases ask for every node and edge in every frame, so the layout is only computed when the network changes
+	if( m_saveLayoutGeneration != m_network.GetGeneration() )
+	{
+		m_saveLayout = m_network.GetSaveLayout();
+		m_savedGraphs.clear();
+		for( uint32_t g = 0; g < m_saveLayout.size(); ++g )
+		{
+			m_savedGraphs[m_saveLayout[g].graph] = g;
+		}
+		m_saveLayoutGeneration = m_network.GetGeneration();
+	}
+	return m_saveLayout;
+}
+
 std::optional<NodeLocation> Document::LocateExported( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const
 {
-	return LocateInLayout( m_network.GetSaveLayout(), graph, node );
+	const auto& layout = GetSaveLayout();
+	const auto it = m_savedGraphs.find( &graph );
+	if( it == m_savedGraphs.end() )
+	{
+		return std::nullopt;
+	}
+	const auto& nodes = layout[it->second].nodes;
+	const auto position = std::find( nodes.begin(), nodes.end(), node );
+	if( position == nodes.end() )
+	{
+		return std::nullopt;
+	}
+	return NodeLocation{ it->second, static_cast<uint32_t>( position - nodes.begin() ) };
 }
 
 bool Document::IsNodeUsed( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const
 {
-	// The canvas asks for every node in every frame, so the used nodes are only collected when the network changes
-	if( m_usedGeneration != m_network.GetGeneration() )
-	{
-		m_usedNodes.clear();
-		for( auto& layout : m_network.GetSaveLayout() )
-		{
-			m_usedNodes[layout.graph] = std::move( layout.nodes );
-		}
-		m_usedGeneration = m_network.GetGeneration();
-	}
-	const auto it = m_usedNodes.find( &graph );
-	return it != m_usedNodes.end() && std::find( it->second.begin(), it->second.end(), node ) != it->second.end();
+	return LocateExported( graph, node ).has_value();
 }
 
 std::pair<cmf::AnimationGraphBuilder*, cmf::AnimationNodeId> Document::Find( const NodeLocation& location )

@@ -75,6 +75,18 @@ public:
 	/** Gets the playback state of an AnimationSample node in the preview. The node is identified like in
 	* GetCurrentState. Returns false if the preview has no state for the node. */
 	[[nodiscard]] bool GetSampleState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkDebugView::SampleState& state ) const;
+	/** Returns how the pose flowing through the edge into an input of a node contributes to the output of the preview.
+	* The node is identified like in GetCurrentState. Returns weight 0, not evaluated, if the preview has no data. */
+	[[nodiscard]] cmf::AnimationNetworkDebugView::InputWeight GetInputWeight( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, uint32_t socket ) const;
+	/** Gets the states being blended and the transitions taken by a StateMachine node in the preview. The node is
+	* identified like in GetCurrentState. Returns false if the preview has no state for the node. */
+	[[nodiscard]] bool GetStateMachineState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkDebugView::StateMachineState& state ) const;
+	/** Returns a number that changes whenever the preview starts over or replays the network to seek, so that the
+	* transitions it takes then are not shown as just taken. */
+	[[nodiscard]] uint64_t GetReplayCount() const
+	{
+		return m_replayCount;
+	}
 	/** Returns true if the network plays animations with markers, or the preview reported marker events. */
 	[[nodiscard]] bool HasMarkers() const;
 	/** Draws the marker and range events reported by the preview while it played, filling the available space: the
@@ -145,6 +157,8 @@ private:
 	std::unique_ptr<cmf::AnimationNetworkInstance> m_instance;
 	/** Debug view of m_instance, or a view of no instance while there is none. */
 	cmf::AnimationNetworkDebugView m_debugView;
+	/** See GetReplayCount. */
+	uint64_t m_replayCount = 0;
 	uint64_t m_builtGeneration = 0;
 	uint64_t m_seenGeneration = 0;
 	double m_changeTime = 0.0;

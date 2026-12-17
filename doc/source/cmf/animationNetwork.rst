@@ -1084,6 +1084,30 @@ the first to ``cmf::GetBlend1DWeights`` to get the weights of its animations. ``
 x and y values of a Blend2D or AdditiveBlend2D node, for ``cmf::GetBlend2DWeights``. ``GetSampleState`` returns the
 local time and the weight of an AnimationSample node, for example to draw its markers with a playhead.
 
+The first ``GetDebugView`` call of an instance also starts recording two things in every ``Update``, which cost some
+memory and time and are available from the next ``Update`` (``HasData``):
+
+* ``GetInputWeight`` returns how the pose flowing through the edge into a pose input of a node weighs in the output of
+  the network, and whether it is computed at all. Inputs can be computed with weight 0, for example the base input of
+  an AdditiveBlend node. The weights follow the edges through subgraphs and into state graphs; a pose that reaches the
+  output in several ways sums their weights.
+* ``GetStateMachineState`` returns the states a StateMachine node blends, from the oldest to the current one, with the
+  transition that entered each state and its blend progress, and the weight of the node in the output. It also counts
+  the transitions taken and keeps the last one: a transition without a duration replaces all blended states at once,
+  so the count is the only way to see that it was taken.
+
+.. code-block:: cpp
+
+    cmf::AnimationNetworkDebugView::StateMachineState state;
+    if( view.GetStateMachineState( graphIndex, nodeIndex, state ) && state.transitionCount != lastCount )
+    {
+        // state.lastTransition was taken since the last check
+        lastCount = state.transitionCount;
+    }
+
+Transitions are numbered in the order of ``AnimationStateMachineSettings::transitions``, the same order as in the CAN
+file.
+
 Runtime Animations
 ^^^^^^^^^^^^^^^^^^
 

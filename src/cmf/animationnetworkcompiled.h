@@ -17,6 +17,7 @@
 #include <new>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -116,6 +117,9 @@ inline PoseOpTraits GetPoseOpTraits( PoseOpType type )
 	return {};
 }
 
+/** Number of fixed pose inputs of an operation, see PoseOp::inputs. */
+constexpr uint32_t POSE_OP_INPUT_COUNT = 3;
+
 /** One pose producing operation. Pose inputs reference other operations by index. */
 struct PoseOp
 {
@@ -123,7 +127,7 @@ struct PoseOp
 	/** Pose slot receiving the result; REST_POSE_SLOT or can::NO_INDEX for operations that pass an input through. */
 	uint32_t outputSlot = can::NO_INDEX;
 	/** Blend: poseA, poseB; AdditiveBlend: pose, base, additive; additive BlendSpace, RuntimeAnimation: pose. */
-	std::array<uint32_t, 3> inputs = { can::NO_INDEX, can::NO_INDEX, can::NO_INDEX };
+	std::array<uint32_t, POSE_OP_INPUT_COUNT> inputs = { can::NO_INDEX, can::NO_INDEX, can::NO_INDEX };
 	/** Blend, AdditiveBlend, additive BlendSpace: alpha; Switch: selector. Float slot index. */
 	uint32_t floatSlot = can::NO_INDEX;
 	/** Blend, AdditiveBlend, additive BlendSpace: index of the bone weight array, or NO_INDEX. */
@@ -136,6 +140,33 @@ struct PoseOp
 	uint32_t inputCount = 0;
 	/** Switch, RandomSwitch, StateMachine, BlendSpace: first entry in CompiledNetwork::switchInputs. */
 	uint32_t firstInput = 0;
+};
+
+/** Debugging: an edge of the root network that carries a pose, identified by the input socket it connects to. */
+struct DebugEdge
+{
+	uint32_t graph = can::NO_INDEX;
+	uint32_t node = can::NO_INDEX;
+	uint32_t socket = can::NO_INDEX;
+
+	bool operator<( const DebugEdge& other ) const
+	{
+		return std::tie( graph, node, socket ) < std::tie( other.graph, other.node, other.socket );
+	}
+
+	bool operator==( const DebugEdge& other ) const
+	{
+		return graph == other.graph && node == other.node && socket == other.socket;
+	}
+};
+
+/** Debugging: a pose input of an operation (or the output of the network) and the edges of the root network it
+* follows to the operation producing the pose. */
+struct DebugLink
+{
+	/** Range in CompiledNetwork::debugLinkEdges. */
+	uint32_t firstEdge = 0;
+	uint32_t edgeCount = 0;
 };
 
 /** Expression evaluation writing to a float slot, or a copy of a float slot. */
@@ -446,6 +477,8 @@ struct StateMachineInfo
 	uint32_t startState = 0;
 	/** Float slot holding the time spent in the current state, read by transition expressions. */
 	uint32_t stateTimeSlot = 0;
+	/** Index of the StateMachine operation. */
+	uint32_t poseOp = can::NO_INDEX;
 	bool resumeOnActivate = false;
 };
 
@@ -483,6 +516,8 @@ struct TransitionInfo
 	uint32_t program = can::NO_INDEX;
 	/** Signal condition: index in CompiledNetwork::signals. */
 	uint32_t signal = can::NO_INDEX;
+	/** Index of the transition in can::StateMachineNode::transitions. */
+	uint32_t fileIndex = 0;
 };
 
 /** A state of a state machine being blended. */
@@ -494,6 +529,9 @@ struct StateMachineLayer
 	float progress = 1.f;
 	/** Fade-in duration in seconds. */
 	float duration = 0.f;
+	/** Index in CompiledNetwork::transitions of the transition that entered the state, or NO_INDEX for the start
+	* state. */
+	uint32_t transition = can::NO_INDEX;
 };
 
 /** State of a StateMachine operation. Its layers are in a separate array, MAX_STATE_MACHINE_LAYERS per machine. */
@@ -632,6 +670,19 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	const float* boneWeights = nullptr;
 
 	InstanceLayout instanceLayout;
+
+	/** Debugging (see AnimationNetworkDebugView): the edges of the root network that carry poses, sorted. */
+	std::vector<DebugEdge> debugEdges;
+	/** Pose inputs and the edges they follow; the edges are indices in debugEdges. */
+	std::vector<DebugLink> debugLinks;
+	std::vector<uint32_t> debugLinkEdges;
+	/** Index in debugLinks of each fixed pose input of each operation, POSE_OP_INPUT_COUNT per operation, or NO_INDEX
+	* if the input follows no edge of the root network. */
+	std::vector<uint32_t> debugOpInputLinks;
+	/** Index in debugLinks of each entry of switchInputs, or NO_INDEX. */
+	std::vector<uint32_t> debugSwitchInputLinks;
+	/** Index in debugLinks of the output of the network, or NO_INDEX. */
+	uint32_t debugOutputLink = can::NO_INDEX;
 
 	/** Number of values in each bone weight array. */
 	[[nodiscard]] size_t GetWeightStride() const

@@ -19,6 +19,7 @@ namespace cmf
 namespace detail
 {
 struct CompiledNetwork;
+struct DebugData;
 struct EventListener;
 enum class EventKind : uint8_t;
 struct EventRecord;
@@ -208,7 +209,10 @@ public:
 	[[nodiscard]] CARBON_MESH_EXPORT const float* GetBlendShapeWeights() const;
 
 	/** @brief Returns a view for inspecting the playback state of the instance, for example to show it in an editor.
-	* See AnimationNetworkDebugView. */
+	*
+	* The first call on a valid instance starts recording the debugging data that some queries of the view report,
+	* such as the weights of the edges and the transitions taken; it allocates memory for it and makes Update a
+	* little slower for the rest of the life of the instance. See AnimationNetworkDebugView. */
 	[[nodiscard]] CARBON_MESH_EXPORT AnimationNetworkDebugView GetDebugView();
 
 	/** Identifies a listener added with AddMarkerListener, AddRangeBeginListener or AddRangeEndListener. */
@@ -395,6 +399,10 @@ private:
 	/** Weight array of an operation with bone weights, or nullptr. */
 	[[nodiscard]] const float* GetBoneWeights( uint32_t opIndex ) const;
 	void MarkInput( uint32_t inputOpIndex, float weight );
+	void MarkOpInput( uint32_t opIndex, uint32_t input, float weight );
+	void MarkSwitchInput( uint32_t opIndex, uint32_t input, float weight );
+	void MarkLink( uint32_t link, float weight );
+	void RecordEdgeWeights();
 	void SynchronizeGroups();
 	void ChooseSyncLeaders();
 	void FollowLeader( uint32_t sampleIndex, float phase, bool leaderCycled );
@@ -438,7 +446,7 @@ private:
 	void SetSignalArguments( const detail::TriggeredSignal& signal );
 	[[nodiscard]] bool IsSignalConditionSatisfied( const detail::TransitionInfo& transition );
 	[[nodiscard]] bool IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex );
-	void EnterState( uint32_t machineIndex, uint32_t state, float duration );
+	void EnterState( uint32_t machineIndex, uint32_t state, float duration, uint32_t transition );
 	void SampleAnimation( uint32_t sampleIndex, Transform* output, float* blendShapes );
 	[[nodiscard]] detail::SampleEventState* GetEventState( uint32_t sampleIndex ) const;
 	void BeginEventTracking();
@@ -534,6 +542,8 @@ private:
 	uint32_t m_random = 0;
 	/** Update has been called at least once, so the operations to evaluate are decided. */
 	bool m_updated = false;
+	/** Debugging data, recorded once GetDebugView was called; nullptr before. */
+	std::unique_ptr<detail::DebugData> m_debug;
 };
 
 }

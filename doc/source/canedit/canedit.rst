@@ -125,7 +125,8 @@ and transitions:
   their transitions, or the selected transition.
 
 The start state has a green border and an arrow pointing at it; set it with **Set as Start State** in the context menu
-of a state or in the **Properties** panel. While the preview plays, the current state is highlighted.
+of a state or in the **Properties** panel. While the preview plays, the current state is highlighted, and so are the
+transitions it takes (see `Active Paths`_).
 
 With a state selected, the **Properties** panel edits its name and lists its transitions. With a transition selected,
 it edits the condition: an expression over the parameters, ``stateTime`` and ``networkTime``, the end of the animation of the state,
@@ -284,6 +285,29 @@ that shows the groups:
   Subgraph and StateMachine nodes and states that contain a leader get a gold border and a crown, so the leader can be
   followed from the root graph. Leaders inside referenced networks are not shown.
 * A legend in the top right corner of the graph lists the groups with their color and current leader.
+
+Active Paths
+^^^^^^^^^^^^
+
+While the preview plays, the graphs show which parts of the network make the pose of the preview.
+**View > Highlight Active Paths** turns this on and off; it is on by default and the editor remembers the choice.
+
+* Edges whose pose contributes to the output of the network keep their color but are drawn thicker, with stripes
+  in a dark shade of that color moving from the source of the pose towards the output. The more the pose weighs in
+  the output, the darker the stripes: an animation blended in at 10% has faint stripes. A pose used several times,
+  for example by a node that feeds two inputs, highlights each edge by its own contribution.
+* Edges whose pose is computed but doesn't weigh in the output get faint stripes that don't move, for example
+  the base input of an AdditiveBlend node, which is subtracted, or input A of a Blend node with bone weights.
+* Edges into and out of subgraphs and Output nodes, and the edges inside state graphs, show the pose that passes
+  through them. Edges that carry values instead of poses, such as parameters, are never highlighted, and neither are
+  the edges inside networks played by NetworkReference nodes.
+* In the state machine view, a transition that is blending its states is drawn thicker, with stripes in a dark shade
+  of its color that grow from the source state to the target as the blend progresses. When the blend ends, the stripes
+  cover the whole transition and fade out over half a second. Transitions without a blend duration show the same
+  fading stripes when they are taken, also while the preview is paused and a parameter or signal makes the state
+  machine switch.
+* A state machine that doesn't contribute to the pose highlights none of its transitions. Seeking on the timeline, or
+  restarting, shows the transitions still blending at the new time but no fades for the transitions taken on the way.
 
 Keyboard and Mouse
 ^^^^^^^^^^^^^^^^^^

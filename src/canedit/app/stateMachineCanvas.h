@@ -3,6 +3,7 @@
 #pragma once
 
 #include "appContext.h"
+#include "transitionActivity.h"
 
 #include <imgui.h>
 
@@ -81,6 +82,8 @@ private:
 	void HandleShortcuts();
 
 	void DrawGrid( ImDrawList& drawList ) const;
+	/** Updates the transitions taken by the preview, once per frame. */
+	void UpdateTransitionActivity( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
 	void DrawTransitions( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;
 	void DrawStates( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;
 	void DrawInteraction( ImDrawList& drawList ) const;
@@ -104,6 +107,10 @@ private:
 
 	std::vector<StateGeometry> m_states;
 	std::vector<TransitionGeometry> m_transitions;
+
+	/** Transitions taken by the preview, and the ImGui frame of its last update. */
+	TransitionActivity m_transitionActivity;
+	int m_activityFrame = -1;
 
 	// Interaction
 	Mode m_mode = Mode::None;

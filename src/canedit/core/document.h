@@ -292,9 +292,14 @@ private:
 	std::filesystem::path m_filePath;
 	uint64_t m_editorRevision = 0;
 	uint64_t m_savedRevision = 0;
-	/** Used nodes of each used graph (see IsNodeUsed), for the network generation m_usedGeneration. */
-	mutable std::map<const cmf::AnimationGraphBuilder*, std::vector<cmf::AnimationNodeId>> m_usedNodes;
-	mutable uint64_t m_usedGeneration = 0;
+	/** Returns the save layout of the network (see AnimationNetworkBuilder::GetSaveLayout), computed again only when
+	* the network changes. */
+	[[nodiscard]] const std::vector<cmf::AnimationGraphLayout>& GetSaveLayout() const;
+
+	/** Save layout of the network generation m_saveLayoutGeneration, and the index of each used graph in it. */
+	mutable std::vector<cmf::AnimationGraphLayout> m_saveLayout;
+	mutable std::map<const cmf::AnimationGraphBuilder*, uint32_t> m_savedGraphs;
+	mutable uint64_t m_saveLayoutGeneration = 0;
 };
 
 }

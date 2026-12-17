@@ -39,6 +39,8 @@ struct EditorSettings
 	float markerEventsHeight = DEFAULT_MARKER_EVENTS_HEIGHT;
 	/** Height of the Signals panel. */
 	float signalsHeight = DEFAULT_SIGNALS_HEIGHT;
+	/** Highlight the edges and transitions that are active in the preview (View > Highlight Active Paths). */
+	bool highlightActivePaths = true;
 
 	/** Moves a file to the front of the recent files. */
 	void AddRecentFile( const std::string& path );

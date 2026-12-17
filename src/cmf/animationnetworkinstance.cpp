@@ -19,6 +19,28 @@ namespace cmf
 namespace detail
 {
 
+/** Debugging data recorded by an instance once it was asked for a debug view. */
+struct DebugData
+{
+	/** Weight of each debug link (see CompiledNetwork::debugLinks) in the pose decided by the last update, and 1 if
+	* its operation was evaluated. */
+	std::vector<float> linkWeights;
+	std::vector<uint8_t> linkEvaluated;
+	/** The same for each edge in CompiledNetwork::debugEdges: the sum over the links following it. */
+	std::vector<float> edgeWeights;
+	std::vector<uint8_t> edgeEvaluated;
+	/** Transitions taken by each state machine since the recording started. */
+	struct Machine
+	{
+		/** Index of the last transition in can::StateMachineNode::transitions, or NO_INDEX. */
+		uint32_t lastTransition = can::NO_INDEX;
+		uint32_t transitionCount = 0;
+	};
+	std::vector<Machine> machines;
+	/** An update was recorded. */
+	bool recorded = false;
+};
+
 enum class EventKind : uint8_t
 {
 	Marker,
@@ -936,11 +958,45 @@ void AnimationNetworkInstance::MarkNeededOperations()
 	std::fill( m_opWeights, m_opWeights + compiled.poseOpCount, 0.f );
 	m_opFlags[compiled.poseOpCount - 1] = OP_NEEDED;
 	m_opWeights[compiled.poseOpCount - 1] = 1.f;
+	if( m_debug != nullptr )
+	{
+		std::fill( m_debug->linkWeights.begin(), m_debug->linkWeights.end(), 0.f );
+		std::fill( m_debug->linkEvaluated.begin(), m_debug->linkEvaluated.end(), static_cast<uint8_t>( 0 ) );
+		MarkLink( compiled.debugOutputLink, 1.f );
+	}
 	for( uint32_t i = compiled.poseOpCount; i-- > 0; )
 	{
 		const bool needed = ( m_opFlags[i] & OP_NEEDED ) != 0;
 		( this->*GetHandlers( compiled.poseOps[i].type ).markInputs )( i, needed );
 	}
+	if( m_debug != nullptr )
+	{
+		RecordEdgeWeights();
+	}
+}
+
+// Adds the weights of the debug links to the edges they follow
+void AnimationNetworkInstance::RecordEdgeWeights()
+{
+	const auto& compiled = *m_compiled;
+	auto& debug = *m_debug;
+	std::fill( debug.edgeWeights.begin(), debug.edgeWeights.end(), 0.f );
+	std::fill( debug.edgeEvaluated.begin(), debug.edgeEvaluated.end(), static_cast<uint8_t>( 0 ) );
+	for( size_t l = 0; l < compiled.debugLinks.size(); ++l )
+	{
+		if( debug.linkEvaluated[l] == 0 )
+		{
+			continue;
+		}
+		const auto& link = compiled.debugLinks[l];
+		for( uint32_t e = link.firstEdge; e < link.firstEdge + link.edgeCount; ++e )
+		{
+			const auto edge = compiled.debugLinkEdges[e];
+			debug.edgeWeights[edge] += debug.linkWeights[l];
+			debug.edgeEvaluated[edge] = 1;
+		}
+	}
+	debug.recorded = true;
 }
 
 // Finds the needed operations whose output finishes an animation cycle in this update, in evaluation order so that
@@ -976,6 +1032,36 @@ void AnimationNetworkInstance::MarkInput( uint32_t inputOpIndex, float weight )
 	m_opWeights[inputOpIndex] += weight;
 }
 
+// Marks a fixed pose input of an operation (see detail::PoseOp::inputs) and records its debug link
+void AnimationNetworkInstance::MarkOpInput( uint32_t opIndex, uint32_t input, float weight )
+{
+	MarkInput( *( m_compiled->poseOps[opIndex].inputs.data() + input ), weight );
+	if( m_debug != nullptr )
+	{
+		MarkLink( m_compiled->debugOpInputLinks[static_cast<size_t>( opIndex ) * detail::POSE_OP_INPUT_COUNT + input], weight );
+	}
+}
+
+// Marks an input of an operation in CompiledNetwork::switchInputs and records its debug link
+void AnimationNetworkInstance::MarkSwitchInput( uint32_t opIndex, uint32_t input, float weight )
+{
+	const auto index = m_compiled->poseOps[opIndex].firstInput + input;
+	MarkInput( m_compiled->switchInputs[index], weight );
+	if( m_debug != nullptr )
+	{
+		MarkLink( m_compiled->debugSwitchInputLinks[index], weight );
+	}
+}
+
+void AnimationNetworkInstance::MarkLink( uint32_t link, float weight )
+{
+	if( link != can::NO_INDEX )
+	{
+		m_debug->linkWeights[link] += weight;
+		m_debug->linkEvaluated[link] = 1;
+	}
+}
+
 void AnimationNetworkInstance::MarkNoInputs( uint32_t /*opIndex*/, bool /*needed*/ )
 {
 }
@@ -992,11 +1078,11 @@ void AnimationNetworkInstance::MarkBlendInputs( uint32_t opIndex, bool needed )
 	const float weight = m_opWeights[opIndex];
 	if( alpha < 1.f || op.boneWeights != can::NO_INDEX )
 	{
-		MarkInput( op.inputs[0], weight * ( 1.f - alpha ) );
+		MarkOpInput( opIndex, 0, weight * ( 1.f - alpha ) );
 	}
 	if( alpha > 0.f )
 	{
-		MarkInput( op.inputs[1], weight * alpha );
+		MarkOpInput( opIndex, 1, weight * alpha );
 	}
 }
 
@@ -1009,22 +1095,21 @@ void AnimationNetworkInstance::MarkAdditiveBlendInputs( uint32_t opIndex, bool n
 	}
 	const float weight = m_opWeights[opIndex];
 	const float alpha = Clamp01( m_floats[op.floatSlot] );
-	MarkInput( op.inputs[0], weight );
+	MarkOpInput( opIndex, 0, weight );
 	if( alpha > 0.f )
 	{
 		// The base pose is subtracted, it doesn't contribute
-		MarkInput( op.inputs[1], 0.f );
-		MarkInput( op.inputs[2], weight * alpha );
+		MarkOpInput( opIndex, 1, 0.f );
+		MarkOpInput( opIndex, 2, weight * alpha );
 	}
 }
 
 void AnimationNetworkInstance::MarkSwitchInputs( uint32_t opIndex, bool needed )
 {
-	const auto& op = m_compiled->poseOps[opIndex];
 	if( needed )
 	{
 		m_opSelections[opIndex] = GetSwitchSelection( opIndex );
-		MarkInput( m_compiled->switchInputs[op.firstInput + m_opSelections[opIndex]], m_opWeights[opIndex] );
+		MarkSwitchInput( opIndex, m_opSelections[opIndex], m_opWeights[opIndex] );
 	}
 }
 
@@ -1041,7 +1126,7 @@ void AnimationNetworkInstance::MarkRandomSwitchInputs( uint32_t opIndex, bool ne
 	{
 		// A reroll in PropagateCycles changes the selection for the next update, not the evaluated one
 		m_opSelections[opIndex] = state.selected;
-		MarkInput( m_compiled->switchInputs[op.firstInput + state.selected], m_opWeights[opIndex] );
+		MarkSwitchInput( opIndex, state.selected, m_opWeights[opIndex] );
 	}
 }
 
@@ -1064,7 +1149,7 @@ void AnimationNetworkInstance::MarkStateMachineInputs( uint32_t opIndex, bool ne
 	{
 		state.started = true;
 		state.layerCount = 0;
-		EnterState( machineIndex, machine.startState, 0.f );
+		EnterState( machineIndex, machine.startState, 0.f, can::NO_INDEX );
 	}
 	state.active = true;
 
@@ -1086,7 +1171,13 @@ void AnimationNetworkInstance::MarkStateMachineInputs( uint32_t opIndex, bool ne
 		if( IsTransitionSatisfied( machineIndex, transitionIndex ) )
 		{
 			const auto& transition = compiled.transitions[transitionIndex];
-			EnterState( machineIndex, transition.target, transition.duration );
+			EnterState( machineIndex, transition.target, transition.duration, transitionIndex );
+			if( m_debug != nullptr )
+			{
+				auto& record = m_debug->machines[machineIndex];
+				record.lastTransition = transition.fileIndex;
+				++record.transitionCount;
+			}
 			break;
 		}
 	}
@@ -1096,7 +1187,7 @@ void AnimationNetworkInstance::MarkStateMachineInputs( uint32_t opIndex, bool ne
 	for( uint32_t i = state.layerCount; i-- > 0; )
 	{
 		const float progress = i == 0 ? 1.f : Clamp01( layers[i].progress );
-		MarkInput( compiled.switchInputs[op.firstInput + layers[i].state], visible * progress );
+		MarkSwitchInput( opIndex, layers[i].state, visible * progress );
 		visible *= 1.f - progress;
 	}
 }
@@ -1116,7 +1207,7 @@ void AnimationNetworkInstance::MarkBlendSpaceInputs( uint32_t opIndex, bool need
 	{
 		// The animations are added to the pose input by alpha; at 0, they are not sampled. The decision depends on
 		// alpha alone, like in ExecuteAdditiveBlendSpace: a node needed with no weight still samples them.
-		MarkInput( op.inputs[0], weight );
+		MarkOpInput( opIndex, 0, weight );
 		const float alpha = Clamp01( m_floats[op.floatSlot] );
 		if( alpha <= 0.f )
 		{
@@ -1124,10 +1215,9 @@ void AnimationNetworkInstance::MarkBlendSpaceInputs( uint32_t opIndex, bool need
 		}
 		weight *= alpha;
 	}
-	const auto* inputs = compiled.switchInputs + op.firstInput;
 	for( const auto& contributor : state.contributors )
 	{
-		MarkInput( inputs[contributor.entry], weight * contributor.weight );
+		MarkSwitchInput( opIndex, contributor.entry, weight * contributor.weight );
 	}
 }
 
@@ -1169,7 +1259,7 @@ bool AnimationNetworkInstance::IsTransitionSatisfied( uint32_t machineIndex, uin
 }
 
 // Makes a state the current state: restarts its animations and adds a layer fading it in over the duration
-void AnimationNetworkInstance::EnterState( uint32_t machineIndex, uint32_t stateIndex, float duration )
+void AnimationNetworkInstance::EnterState( uint32_t machineIndex, uint32_t stateIndex, float duration, uint32_t transition )
 {
 	const auto& compiled = *m_compiled;
 	const auto& machine = compiled.stateMachines[machineIndex];
@@ -1197,7 +1287,7 @@ void AnimationNetworkInstance::EnterState( uint32_t machineIndex, uint32_t state
 	auto* layers = m_stateMachineLayers + static_cast<size_t>( machineIndex ) * detail::MAX_STATE_MACHINE_LAYERS;
 	if( duration <= 0.f || state.layerCount == 0 )
 	{
-		layers[0] = { stateIndex, 1.f, 0.f };
+		layers[0] = { stateIndex, 1.f, 0.f, transition };
 		state.layerCount = 1;
 		return;
 	}
@@ -1207,7 +1297,7 @@ void AnimationNetworkInstance::EnterState( uint32_t machineIndex, uint32_t state
 		std::copy( layers + 1, layers + state.layerCount, layers );
 		--state.layerCount;
 	}
-	layers[state.layerCount++] = { stateIndex, 0.f, duration };
+	layers[state.layerCount++] = { stateIndex, 0.f, duration, transition };
 }
 
 uint32_t AnimationNetworkInstance::GetTopLayerInput( uint32_t opIndex ) const
@@ -2084,7 +2174,7 @@ void AnimationNetworkInstance::MarkRuntimeAnimationInputs( uint32_t opIndex, boo
 	}
 	if( needed && !hidden )
 	{
-		MarkInput( op.inputs[0], visible );
+		MarkOpInput( opIndex, 0, visible );
 	}
 }
 
@@ -2745,6 +2835,16 @@ uint32_t AnimationNetworkInstance::NextRandom()
 
 AnimationNetworkDebugView AnimationNetworkInstance::GetDebugView()
 {
+	if( m_debug == nullptr && IsValid() )
+	{
+		const auto& compiled = *m_compiled;
+		m_debug = std::make_unique<detail::DebugData>();
+		m_debug->linkWeights.resize( compiled.debugLinks.size() );
+		m_debug->linkEvaluated.resize( compiled.debugLinks.size() );
+		m_debug->edgeWeights.resize( compiled.debugEdges.size() );
+		m_debug->edgeEvaluated.resize( compiled.debugEdges.size() );
+		m_debug->machines.resize( compiled.stateMachineCount );
+	}
 	return AnimationNetworkDebugView( this );
 }
 
@@ -2774,6 +2874,68 @@ uint32_t AnimationNetworkDebugView::GetCurrentState( uint32_t graphIndex, uint32
 		}
 	}
 	return INVALID_STATE;
+}
+
+bool AnimationNetworkDebugView::HasData() const
+{
+	return IsValid() && m_instance->m_debug != nullptr && m_instance->m_debug->recorded;
+}
+
+AnimationNetworkDebugView::InputWeight AnimationNetworkDebugView::GetInputWeight( uint32_t graphIndex, uint32_t nodeIndex, uint32_t socket ) const
+{
+	if( !HasData() )
+	{
+		return {};
+	}
+	const auto& edges = m_instance->m_compiled->debugEdges;
+	const detail::DebugEdge key = { graphIndex, nodeIndex, socket };
+	const auto it = std::lower_bound( edges.begin(), edges.end(), key );
+	if( it == edges.end() || !( *it == key ) )
+	{
+		return {};
+	}
+	const auto index = static_cast<size_t>( it - edges.begin() );
+	const auto& debug = *m_instance->m_debug;
+	return { debug.edgeWeights[index], debug.edgeEvaluated[index] != 0 };
+}
+
+bool AnimationNetworkDebugView::GetStateMachineState( uint32_t graphIndex, uint32_t nodeIndex, StateMachineState& state ) const
+{
+	static_assert( MAX_STATE_MACHINE_LAYERS == detail::MAX_STATE_MACHINE_LAYERS, "The public and internal layer limits must match" );
+	if( !IsValid() || !m_instance->m_updated )
+	{
+		return false;
+	}
+	const auto& compiled = *m_instance->m_compiled;
+	for( uint32_t m = 0; m < compiled.stateMachineCount; ++m )
+	{
+		const auto& machine = compiled.stateMachines[m];
+		if( machine.graph != graphIndex || machine.node != nodeIndex )
+		{
+			continue;
+		}
+		const auto& machineState = m_instance->m_stateMachineStates[m];
+		const auto* layers = m_instance->m_stateMachineLayers + static_cast<size_t>( m ) * detail::MAX_STATE_MACHINE_LAYERS;
+		state = {};
+		state.layerCount = machineState.layerCount;
+		for( uint32_t i = 0; i < machineState.layerCount; ++i )
+		{
+			const auto& layer = layers[i];
+			auto& target = *( state.layers.data() + i );
+			target.state = layer.state;
+			target.transition = layer.transition == can::NO_INDEX ? INVALID_TRANSITION : compiled.transitions[layer.transition].fileIndex;
+			target.progress = layer.progress;
+		}
+		state.weight = machineState.active ? m_instance->m_opWeights[machine.poseOp] : 0.f;
+		if( m_instance->m_debug != nullptr )
+		{
+			const auto& record = m_instance->m_debug->machines[m];
+			state.lastTransition = record.lastTransition;
+			state.transitionCount = record.transitionCount;
+		}
+		return true;
+	}
+	return false;
 }
 
 bool AnimationNetworkDebugView::IsSyncLeader( uint32_t graphIndex, uint32_t nodeIndex ) const

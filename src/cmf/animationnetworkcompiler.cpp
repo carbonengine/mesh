@@ -13,6 +13,7 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <tuple>
 
 namespace cmf::detail
 {
@@ -138,8 +139,10 @@ public:
 	{
 		CollectSignals();
 		const auto& root = m_data->graphs[0];
-		const auto output = ResolveInput( { 0, 0, root.interfaceOutputs[0] }, 0 );
+		std::vector<DebugEdge> outputEdges;
+		const auto output = ResolveInput( { 0, 0, root.interfaceOutputs[0] }, 0, &outputEdges );
 		VisitDependencies( output.node );
+		m_debugOutputLink = AddDebugLink( outputEdges, output.node );
 		AddSignalActions();
 		const auto firstExpressionSlot = m_parameterCount + static_cast<uint32_t>( m_constants.size() );
 		ResolveExpressionSlots( firstExpressionSlot );
@@ -195,6 +198,20 @@ private:
 	std::vector<std::vector<std::pair<std::string, uint32_t>>> m_actionVariables;
 	std::vector<PoseOp> m_poseOps;
 	std::vector<uint32_t> m_switchInputs;
+	/** Debugging: the edges of the root network that carry poses, in the order they were found, and the index of each
+	* edge. */
+	std::vector<DebugEdge> m_debugEdges;
+	std::map<DebugEdge, uint32_t> m_debugEdgeIndices;
+	std::vector<DebugLink> m_debugLinks;
+	std::vector<uint32_t> m_debugLinkEdges;
+	/** Index in m_debugLinks of the fixed pose inputs of each operation in m_poseOps and of each entry of
+	* m_switchInputs. */
+	std::vector<std::array<uint32_t, POSE_OP_INPUT_COUNT>> m_debugOpInputLinks;
+	std::vector<uint32_t> m_debugSwitchInputLinks;
+	uint32_t m_debugOutputLink = can::NO_INDEX;
+	/** Edges (indices in m_debugEdges) followed by the pose input that a node without an operation of its own passes
+	* through, by scope, graph and node index. */
+	std::map<std::tuple<uint32_t, uint32_t, uint32_t>, std::vector<uint32_t>> m_passThroughEdges;
 	std::vector<SampleInfo> m_samples;
 	/** Index of each sync group by name. */
 	std::map<std::string, uint32_t> m_syncGroups;
@@ -390,13 +407,18 @@ private:
 	}
 
 	// Follows edges through SubgraphInput, Subgraph, Output and NetworkReference nodes and the parameters of referenced
-	// networks to the node producing the value of an input
-	[[nodiscard]] Source ResolveInput( NodeRef node, uint32_t socket ) const // NOLINT(misc-no-recursion): recurses only through ResolveParameter, which continues in the parent scope
+	// networks to the node producing the value of an input. If edges isn't nullptr, the edges of the root network
+	// followed on the way are appended to it.
+	[[nodiscard]] Source ResolveInput( NodeRef node, uint32_t socket, std::vector<DebugEdge>* edges = nullptr ) const // NOLINT(misc-no-recursion): recurses only through ResolveParameter, which continues in the parent scope
 	{
 		while( true )
 		{
 			const auto& graph = GetGraph( node );
 			const auto* edge = std::find_if( graph.edges.begin(), graph.edges.end(), [&node, socket]( const can::Edge& candidate ) { return candidate.to.node == node.node && candidate.to.socket == socket; } );
+			if( edges != nullptr && edge != graph.edges.end() && node.scope == 0 )
+			{
+				edges->push_back( { node.graph, node.node, socket } );
+			}
 			if( edge == graph.edges.end() )
 			{
 				const auto& target = GetNode( node );
@@ -563,10 +585,69 @@ private:
 		return GetFloatSlot( ResolveInput( node, socket ) );
 	}
 
-	[[nodiscard]] uint32_t GetPoseOp( const NodeRef& node, uint32_t socket ) const
+	/** A pose input: the operation producing the pose and the index of its debug link in m_debugLinks, or NO_INDEX if
+	* it follows no edge of the root network. */
+	struct PoseInput
 	{
-		const auto source = ResolveInput( node, socket );
-		return Result( source.node );
+		uint32_t op = can::NO_INDEX;
+		uint32_t link = can::NO_INDEX;
+	};
+
+	// Returns the operation producing the pose of an input, whose producer is compiled, and records its debug link
+	PoseInput GetPoseInput( const NodeRef& node, uint32_t socket )
+	{
+		std::vector<DebugEdge> edges;
+		const auto source = ResolveInput( node, socket, &edges );
+		return { Result( source.node ), AddDebugLink( edges, source.node ) };
+	}
+
+	// Adds a debug link following the edges to a compiled producer and the edges of the input the producer passes
+	// through if it has no operation of its own, and returns its index, or NO_INDEX if there are no edges
+	uint32_t AddDebugLink( const std::vector<DebugEdge>& edges, const NodeRef& producer )
+	{
+		DebugLink link;
+		link.firstEdge = static_cast<uint32_t>( m_debugLinkEdges.size() );
+		for( const auto& edge : edges )
+		{
+			const auto [it, added] = m_debugEdgeIndices.emplace( edge, static_cast<uint32_t>( m_debugEdges.size() ) );
+			if( added )
+			{
+				m_debugEdges.push_back( edge );
+			}
+			m_debugLinkEdges.push_back( it->second );
+		}
+		if( const auto it = m_passThroughEdges.find( { producer.scope, producer.graph, producer.node } ); it != m_passThroughEdges.end() )
+		{
+			m_debugLinkEdges.insert( m_debugLinkEdges.end(), it->second.begin(), it->second.end() );
+		}
+		link.edgeCount = static_cast<uint32_t>( m_debugLinkEdges.size() ) - link.firstEdge;
+		if( link.edgeCount == 0 )
+		{
+			return can::NO_INDEX;
+		}
+		m_debugLinks.push_back( link );
+		return static_cast<uint32_t>( m_debugLinks.size() - 1 );
+	}
+
+	// Returns the operation producing the pose that a node without an operation of its own passes through, and
+	// remembers the edges it follows for the links to the node
+	uint32_t PassThrough( const NodeRef& ref, uint32_t socket )
+	{
+		const auto input = GetPoseInput( ref, socket );
+		if( input.link != can::NO_INDEX )
+		{
+			const auto& link = m_debugLinks[input.link];
+			const auto first = m_debugLinkEdges.begin() + link.firstEdge;
+			m_passThroughEdges[{ ref.scope, ref.graph, ref.node }].assign( first, first + link.edgeCount );
+		}
+		return input.op;
+	}
+
+	// Appends an entry to m_switchInputs with its debug link
+	void AddSwitchInput( const PoseInput& input )
+	{
+		m_switchInputs.push_back( input.op );
+		m_debugSwitchInputLinks.push_back( input.link );
 	}
 
 	[[nodiscard]] uint32_t GetBoneWeights( const NodeRef& node, uint32_t socket ) const
@@ -756,9 +837,10 @@ private:
 		return index;
 	}
 
-	uint32_t PushPoseOp( const PoseOp& op )
+	uint32_t PushPoseOp( const PoseOp& op, const std::array<uint32_t, POSE_OP_INPUT_COUNT>& links = { can::NO_INDEX, can::NO_INDEX, can::NO_INDEX } )
 	{
 		m_poseOps.push_back( op );
+		m_debugOpInputLinks.push_back( links );
 		return static_cast<uint32_t>( m_poseOps.size() - 1 );
 	}
 
@@ -872,7 +954,7 @@ private:
 	{
 		if( IsAdditiveBlendSpace( GetNode( ref ).type ) )
 		{
-			return GetPoseOp( ref, GetAdditivePoseInput( ref ) );
+			return PassThrough( ref, GetAdditivePoseInput( ref ) );
 		}
 		return AddRestPoseOp( ref );
 	}
@@ -981,31 +1063,38 @@ private:
 		op.data = index;
 		op.firstInput = static_cast<uint32_t>( m_switchInputs.size() );
 		op.inputCount = static_cast<uint32_t>( inputs.size() );
-		m_switchInputs.insert( m_switchInputs.end(), inputs.begin(), inputs.end() );
+		for( const auto input : inputs )
+		{
+			// The animations of the node follow no edges
+			AddSwitchInput( { input, can::NO_INDEX } );
+		}
+		std::array<uint32_t, POSE_OP_INPUT_COUNT> links = { can::NO_INDEX, can::NO_INDEX, can::NO_INDEX };
 		if( info.additive )
 		{
 			const auto poseInput = GetAdditivePoseInput( ref );
-			op.inputs[0] = GetPoseOp( ref, poseInput );
+			const auto input = GetPoseInput( ref, poseInput );
+			op.inputs[0] = input.op;
+			links[0] = input.link;
 			op.floatSlot = GetFloatSlot( ref, poseInput + 1 );
 			op.boneWeights = GetBoneWeights( ref, poseInput + 2 );
 		}
-		return PushPoseOp( op );
+		return PushPoseOp( op, links );
 	}
 
 	// RuntimeAnimation nodes of the root network get an operation that plays the animations of the node over its pose
 	// input; the ones of referenced networks can't be played and pass their pose input through
 	uint32_t AddRuntimeAnimationOp( const NodeRef& ref )
 	{
-		const auto input = GetPoseOp( ref, RUNTIME_ANIMATION_POSE_INPUT );
 		if( ref.scope != 0 )
 		{
-			return input;
+			return PassThrough( ref, RUNTIME_ANIMATION_POSE_INPUT );
 		}
+		const auto input = GetPoseInput( ref, RUNTIME_ANIMATION_POSE_INPUT );
 		PoseOp op;
 		op.type = PoseOpType::RuntimeAnimation;
-		op.inputs[0] = input;
+		op.inputs[0] = input.op;
 		op.data = static_cast<uint32_t>( m_runtimeNodes.size() );
-		const auto opIndex = PushPoseOp( op );
+		const auto opIndex = PushPoseOp( op, { input.link, can::NO_INDEX, can::NO_INDEX } );
 		RuntimeNodeInfo info;
 		info.name = ToStdStringView( GetNodeData<can::RuntimeAnimationNode>( GetGraph( ref ), GetNode( ref ) ).name );
 		info.graph = ref.graph;
@@ -1027,23 +1116,26 @@ private:
 	{
 		PoseOp op;
 		op.type = PoseOpType::Blend;
-		op.inputs[0] = GetPoseOp( ref, BLEND_POSE_A_INPUT );
-		op.inputs[1] = GetPoseOp( ref, BLEND_POSE_B_INPUT );
+		const auto a = GetPoseInput( ref, BLEND_POSE_A_INPUT );
+		const auto b = GetPoseInput( ref, BLEND_POSE_B_INPUT );
+		op.inputs[0] = a.op;
+		op.inputs[1] = b.op;
 		op.floatSlot = GetFloatSlot( ref, BLEND_ALPHA_INPUT );
 		op.boneWeights = GetBoneWeights( ref, BLEND_WEIGHTS_INPUT );
-		return PushPoseOp( op );
+		return PushPoseOp( op, { a.link, b.link, can::NO_INDEX } );
 	}
 
 	uint32_t AddAdditiveBlendOp( const NodeRef& ref )
 	{
 		PoseOp op;
 		op.type = PoseOpType::AdditiveBlend;
-		op.inputs[0] = GetPoseOp( ref, ADDITIVE_POSE_INPUT );
-		op.inputs[1] = GetPoseOp( ref, ADDITIVE_BASE_INPUT );
-		op.inputs[2] = GetPoseOp( ref, ADDITIVE_ADDITIVE_INPUT );
+		const auto pose = GetPoseInput( ref, ADDITIVE_POSE_INPUT );
+		const auto base = GetPoseInput( ref, ADDITIVE_BASE_INPUT );
+		const auto additive = GetPoseInput( ref, ADDITIVE_ADDITIVE_INPUT );
+		op.inputs = { pose.op, base.op, additive.op };
 		op.floatSlot = GetFloatSlot( ref, ADDITIVE_ALPHA_INPUT );
 		op.boneWeights = GetBoneWeights( ref, ADDITIVE_WEIGHTS_INPUT );
-		return PushPoseOp( op );
+		return PushPoseOp( op, { pose.link, base.link, additive.link } );
 	}
 
 	uint32_t AddSwitchOp( const NodeRef& ref )
@@ -1072,7 +1164,7 @@ private:
 		const auto firstSocket = GetFirstSwitchPoseInput( shape.type );
 		for( uint32_t i = 0; i < shape.poseInputCount; ++i )
 		{
-			m_switchInputs.push_back( GetPoseOp( ref, firstSocket + i ) );
+			AddSwitchInput( GetPoseInput( ref, firstSocket + i ) );
 		}
 	}
 
@@ -1101,11 +1193,12 @@ private:
 		// State graphs may contain state machines, which add their own states, so the states of this machine are
 		// added once all state graphs are compiled
 		std::vector<StateInfo> states;
-		std::vector<uint32_t> statePoseOps;
+		std::vector<PoseInput> stateInputs;
 		for( const auto& state : data.states )
 		{
-			states.push_back( CompileState( ref.scope, state.graphIndex ) );
-			statePoseOps.push_back( states.back().poseOp );
+			uint32_t link = can::NO_INDEX;
+			states.push_back( CompileState( ref.scope, state.graphIndex, link ) );
+			stateInputs.push_back( { states.back().poseOp, link } );
 		}
 		auto variables = GetTransitionVariables( ref.scope, data );
 
@@ -1126,13 +1219,15 @@ private:
 		{
 			auto& state = m_states[machine.firstState + s];
 			state.firstTransition = static_cast<uint32_t>( m_transitions.size() );
-			for( const auto& transition : data.transitions )
+			for( uint32_t t = 0; t < data.transitions.size(); ++t )
 			{
+				const auto& transition = data.transitions[t];
 				if( transition.fromState != s )
 				{
 					continue;
 				}
 				TransitionInfo info;
+				info.fileIndex = t;
 				info.target = transition.toState;
 				info.condition = transition.condition;
 				info.duration = transition.duration;
@@ -1161,9 +1256,14 @@ private:
 		op.type = PoseOpType::StateMachine;
 		op.data = machineIndex;
 		op.firstInput = static_cast<uint32_t>( m_switchInputs.size() );
-		op.inputCount = static_cast<uint32_t>( statePoseOps.size() );
-		m_switchInputs.insert( m_switchInputs.end(), statePoseOps.begin(), statePoseOps.end() );
-		return PushPoseOp( op );
+		op.inputCount = static_cast<uint32_t>( stateInputs.size() );
+		for( const auto& input : stateInputs )
+		{
+			AddSwitchInput( input );
+		}
+		const auto opIndex = PushPoseOp( op );
+		m_stateMachines[machineIndex].poseOp = opIndex;
+		return opIndex;
 	}
 
 	// Returns the variables of the transition expressions of a state machine: the parameters of the network of the
@@ -1323,18 +1423,21 @@ private:
 		}
 	}
 
-	StateInfo CompileState( uint32_t scope, uint32_t graphIndex )
+	// Compiles the graph of a state; link receives the debug link of the pose of the state
+	StateInfo CompileState( uint32_t scope, uint32_t graphIndex, uint32_t& link )
 	{
 		const auto& stateGraph = m_scopes[scope].data->graphs[graphIndex];
 		StateInfo state;
 		state.firstSample = static_cast<uint32_t>( m_samples.size() );
 		state.firstBlendSpace = static_cast<uint32_t>( m_blendSpaces.size() );
-		const auto output = ResolveInput( { scope, graphIndex, stateGraph.interfaceOutputs[0] }, 0 );
+		std::vector<DebugEdge> edges;
+		const auto output = ResolveInput( { scope, graphIndex, stateGraph.interfaceOutputs[0] }, 0, &edges );
 		if( Result( output.node ) == can::NO_INDEX )
 		{
 			VisitDependencies( output.node );
 		}
 		state.poseOp = Result( output.node );
+		link = AddDebugLink( edges, output.node );
 		state.sampleCount = static_cast<uint32_t>( m_samples.size() ) - state.firstSample;
 		state.blendSpaceCount = static_cast<uint32_t>( m_blendSpaces.size() ) - state.firstBlendSpace;
 
@@ -1616,7 +1719,36 @@ private:
 		compiled.additiveBases = Copy( compiled, additiveBases, m_additiveBases );
 		compiled.additiveBaseWeights = Copy( compiled, additiveBaseWeights, m_additiveBaseWeights );
 		compiled.instanceLayout = ComputeInstanceLayout( compiled );
+		BuildDebugData( compiled );
 		return result;
+	}
+
+	// Moves the debug links to the compiled network with the edges sorted
+	void BuildDebugData( CompiledNetwork& compiled )
+	{
+		std::vector<uint32_t> order( m_debugEdges.size() );
+		std::iota( order.begin(), order.end(), 0u );
+		std::sort( order.begin(), order.end(), [this]( uint32_t a, uint32_t b ) { return m_debugEdges[a] < m_debugEdges[b]; } );
+		std::vector<uint32_t> sortedIndices( order.size() );
+		compiled.debugEdges.reserve( order.size() );
+		for( uint32_t i = 0; i < order.size(); ++i )
+		{
+			sortedIndices[order[i]] = i;
+			compiled.debugEdges.push_back( m_debugEdges[order[i]] );
+		}
+		for( auto& edge : m_debugLinkEdges )
+		{
+			edge = sortedIndices[edge];
+		}
+		compiled.debugLinks = std::move( m_debugLinks );
+		compiled.debugLinkEdges = std::move( m_debugLinkEdges );
+		compiled.debugOpInputLinks.reserve( m_debugOpInputLinks.size() * POSE_OP_INPUT_COUNT );
+		for( const auto& links : m_debugOpInputLinks )
+		{
+			compiled.debugOpInputLinks.insert( compiled.debugOpInputLinks.end(), links.begin(), links.end() );
+		}
+		compiled.debugSwitchInputLinks = std::move( m_debugSwitchInputLinks );
+		compiled.debugOutputLink = m_debugOutputLink;
 	}
 
 	template <typename T>

@@ -24,6 +24,8 @@ set(CANEDIT_CORE_SOURCES
     settings.h
     syncGroups.cpp
     syncGroups.h
+    transitionActivity.cpp
+    transitionActivity.h
 )
 
 add_library(CanEditCore STATIC ${CANEDIT_CORE_SOURCES})

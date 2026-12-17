@@ -741,6 +741,7 @@ void Application::DrawViewMenu()
 	}
 	ImGui::Separator();
 	ImGui::MenuItem( "Highlight Sync Groups", nullptr, &m_highlightSyncGroups );
+	ImGui::MenuItem( "Highlight Active Paths", nullptr, &m_settings.highlightActivePaths );
 	ImGui::Separator();
 	float scale = m_uiScale;
 	if( ImGui::MenuItem( "Larger UI" ) )

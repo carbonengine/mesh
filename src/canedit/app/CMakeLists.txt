@@ -6,6 +6,8 @@ if(WIN32)
 endif()
 
 set(CANEDIT_SOURCES
+    activityHighlight.cpp
+    activityHighlight.h
     appContext.h
     application.cpp
     application.h

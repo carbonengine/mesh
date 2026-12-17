@@ -6,6 +6,7 @@ set(CMF_TEST_SOURCES
     animationblend1d.cpp
     animationblendshapes.cpp
     animationblend2d.cpp
+    animationdebugview.cpp
     animationmarkerevents.cpp
     animationmarkerloading.cpp
     animationmarkers.cpp
