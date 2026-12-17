@@ -13,6 +13,7 @@ MeshRenderable::MeshRenderable( std::shared_ptr<CmfContent> data, const cmf::Mes
 	m_renderer( renderer ),
 	m_cmfMesh( cmfMesh ),
 	m_modelEffect( renderer ),
+	m_wireframeBackEffect( renderer ),
 	m_wireframeEffect( renderer ),
 	m_prepass( renderer, data, cmfMesh ),
 	m_audioOcclusionRenderable( renderer, GetAudioOcclusionEffect( renderer, cmfMesh ) ),
@@ -309,19 +310,23 @@ void MeshRenderable::Render( GraphicsCommandBuffer& commandBuffer, const AppStat
 			Draw( commandBuffer );
 		}
 	}
-	if( m_polygonMode != VK_POLYGON_MODE_LINE && m_wireframeEffect.IsInitialized() && m_wireframe )
+	if( m_polygonMode != VK_POLYGON_MODE_LINE && m_wireframeBackEffect.IsInitialized() && m_wireframeEffect.IsInitialized() && m_wireframe )
 	{
-		m_wireframeEffect.SetUniformData( 0, viewProj );
-		commandBuffer.BindVertexBuffer( vertexBuffer.GetGpuBuffer() );
-		commandBuffer.BindEffect( m_wireframeEffect );
-		if( indexBuffer.IsValid() )
+		// Back faces first, so that front-face lines cover the back-face lines they share an edge with.
+		for( GraphicsEffect* effect : { &m_wireframeBackEffect, &m_wireframeEffect } )
 		{
-			commandBuffer.BindIndexBuffer( m_prepass.GetIndexBuffer() );
-			DrawIndexed( commandBuffer );
-		}
-		else
-		{
-			Draw( commandBuffer );
+			effect->SetUniformData( 0, viewProj );
+			commandBuffer.BindVertexBuffer( vertexBuffer.GetGpuBuffer() );
+			commandBuffer.BindEffect( *effect );
+			if( indexBuffer.IsValid() )
+			{
+				commandBuffer.BindIndexBuffer( m_prepass.GetIndexBuffer() );
+				DrawIndexed( commandBuffer );
+			}
+			else
+			{
+				Draw( commandBuffer );
+			}
 		}
 	}
 }
@@ -454,7 +459,6 @@ VkResult MeshRenderable::SetRenderingMode( std::string shaderName, GraphicsEffec
 		// We use barycentric coordinates in the shader to discard pixels that are not on the wireframe edges.
 		wireframeConfig.polygonMode = VK_POLYGON_MODE_FILL;
 		wireframeConfig.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-		wireframeConfig.cullMode = VK_CULL_MODE_NONE;
 		wireframeConfig.blend = true;
 		wireframeConfig.inputDeclaration.stride = m_stride;
 		wireframeConfig.inputDeclaration.vertexDeclarations = { { cmf::Usage::Position,
@@ -463,6 +467,14 @@ VkResult MeshRenderable::SetRenderingMode( std::string shaderName, GraphicsEffec
 																  3,
 																  0 } };
 
+		// One effect draws only the back faces (dashed in the shader), the other only the front faces; Render draws the back faces first.
+		auto backConfig = wireframeConfig;
+		backConfig.cullMode = VK_CULL_MODE_FRONT_BIT;
+		m_wireframeBackEffect.Reset( "wireframeoverlay", backConfig );
+		m_wireframeBackEffect.RegisterUniformData<GraphicsEffect::VertexUboData>( VkShaderStageFlagBits::VK_SHADER_STAGE_VERTEX_BIT, 0 );
+		m_wireframeBackEffect.Initialize();
+
+		wireframeConfig.cullMode = VK_CULL_MODE_BACK_BIT;
 		m_wireframeEffect.Reset( "wireframeoverlay", wireframeConfig );
 		m_wireframeEffect.RegisterUniformData<GraphicsEffect::VertexUboData>( VkShaderStageFlagBits::VK_SHADER_STAGE_VERTEX_BIT, 0 );
 		m_wireframeEffect.Initialize();

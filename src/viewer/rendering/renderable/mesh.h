@@ -61,6 +61,9 @@ private:
 
 	// effects
 	GraphicsEffect m_modelEffect;
+	// The wireframe overlay draws the edges of back faces first and those of front faces last, so that where a back face and a
+	// front face share an edge, as in a double-sided panel, the front face's line is on top whatever the triangle order.
+	GraphicsEffect m_wireframeBackEffect;
 	GraphicsEffect m_wireframeEffect;
 
 	// geometry prepass
