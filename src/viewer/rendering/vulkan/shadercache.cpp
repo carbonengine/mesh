@@ -286,7 +286,17 @@ std::vector<std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>>
 			if( inputLayout.multiUsageIndex )
 			{
 				// this will gather all f.x Color usages, UV usages, etc. and create a shader config for each of them
-				multiUsageElements.insert( multiUsageElements.end(), foundElements.begin(), foundElements.end() );
+				// meshes of a model often share usage indices, so each usage index is taken once
+				for( const auto& found : foundElements )
+				{
+					const bool seen = std::any_of( multiUsageElements.begin(), multiUsageElements.end(), [&found]( const cmf::VertexElement& element ) {
+						return element.usageIndex == found.usageIndex;
+					} );
+					if( !seen )
+					{
+						multiUsageElements.push_back( found );
+					}
+				}
 			}
 			else
 			{

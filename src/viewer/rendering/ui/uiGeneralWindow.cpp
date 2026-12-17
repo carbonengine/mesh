@@ -305,7 +305,10 @@ void UIGeneralWindow::RenderGeneralInfo( AppState& appState )
 			// get the names
 			std::vector<std::string> shaderNames;
 			shaderNames.reserve( availableShaders.size() );
-			std::transform( availableShaders.begin(), availableShaders.end(), std::back_inserter( shaderNames ), []( const auto& pair ) { return pair.first; } );
+			// Shaders made for each usage index of an element, such as a color or UV set, get the index after their name.
+			std::transform( availableShaders.begin(), availableShaders.end(), std::back_inserter( shaderNames ), []( const auto& pair ) {
+				return pair.second.shaderNameAddition.empty() ? pair.first : pair.first + " " + pair.second.shaderNameAddition;
+			} );
 
 			// find the index of the active shader in the available shaders list
 			const auto& activeShader = appState.modelState.activeShader.GetValue();
@@ -442,6 +445,20 @@ void UIGeneralWindow::RenderMeshInfo( const cmf::Mesh& mesh, MeshState& meshStat
 			ImGui::TableSetupColumn( "", ImGuiTableColumnFlags_WidthFixed );
 			ImGui::TableSetupColumn( "", ImGuiTableColumnFlags_WidthStretch );
 			ImGui::TableNextRow();
+
+			SetupAttribute( "Lod", "The current lod", true, [&]() { ImGui::Text( "%u", meshState.activeLod.GetValue() ); } );
+			SetupAttribute( "Screen Size", "The current screen size", true, [&]() {
+				float screenSize = meshState.meshScreenSize.GetValue();
+				if( screenSize == std::numeric_limits<float>::max() )
+				{
+					ImGui::Text( "inf px" );
+				}
+				else
+				{
+					ImGui::Text( "%.0f px", screenSize );
+				}
+			} );
+
 			SetupAttribute( "Display", "Toggle display of this mesh", false, [&]() {
 				bool checked = meshState.display.GetValue();
 				if( ImGui::Checkbox( "##displaycheckbox", &checked ) )
