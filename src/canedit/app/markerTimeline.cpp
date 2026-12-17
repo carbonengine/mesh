@@ -69,7 +69,7 @@ std::string FormatTime( float time )
 }
 
 // Draws the ranges and markers of a track in its row and shows the tooltip of the hovered one
-void DrawTrack( ImDrawList& drawList, const cmf::cam::Track& track, const TimeAxis& axis, float top, float height, const std::optional<cmf::AnimationNetworkInstance::SampleState>& state, bool rowHovered )
+void DrawTrack( ImDrawList& drawList, const cmf::cam::Track& track, const TimeAxis& axis, float top, float height, const std::optional<cmf::AnimationNetworkDebugView::SampleState>& state, bool rowHovered )
 {
 	const auto mouseX = ImGui::GetIO().MousePos.x;
 	const bool active = state && state->weight > 0.f;
@@ -106,7 +106,7 @@ void DrawTrack( ImDrawList& drawList, const cmf::cam::Track& track, const TimeAx
 
 }
 
-void DrawMarkerTimeline( const cmf::cam::AnimationMarkers& markers, float duration, const std::optional<cmf::AnimationNetworkInstance::SampleState>& state )
+void DrawMarkerTimeline( const cmf::cam::AnimationMarkers& markers, float duration, const std::optional<cmf::AnimationNetworkDebugView::SampleState>& state )
 {
 	const auto rowHeight = ImGui::GetFrameHeight();
 	const auto rowCount = std::max<size_t>( markers.tracks.size(), 1 );

@@ -806,28 +806,6 @@ void AnimationNetworkInstance::UpdateStateMachines( float deltaTime )
 	}
 }
 
-uint32_t AnimationNetworkInstance::GetCurrentState( uint32_t graphIndex, uint32_t nodeIndex ) const
-{
-	if( !IsValid() )
-	{
-		return INVALID_STATE;
-	}
-	for( uint32_t m = 0; m < m_compiled->stateMachineCount; ++m )
-	{
-		const auto& machine = m_compiled->stateMachines[m];
-		if( machine.graph == graphIndex && machine.node == nodeIndex )
-		{
-			const auto& state = m_stateMachineStates[m];
-			if( state.layerCount == 0 )
-			{
-				return INVALID_STATE;
-			}
-			return m_stateMachineLayers[static_cast<size_t>( m ) * detail::MAX_STATE_MACHINE_LAYERS + state.layerCount - 1].state;
-		}
-	}
-	return INVALID_STATE;
-}
-
 bool AnimationNetworkInstance::Evaluate()
 {
 	if( !IsValid() || !m_updated )
@@ -1465,30 +1443,6 @@ void AnimationNetworkInstance::ExecuteAdditiveBlendSpaceShapes( uint32_t opIndex
 	}
 }
 
-bool AnimationNetworkInstance::GetBlend1DInput( uint32_t graphIndex, uint32_t nodeIndex, float& value, float& target ) const
-{
-	const auto index = FindBlendSpace( graphIndex, nodeIndex, 1 );
-	if( index == can::NO_INDEX )
-	{
-		return false;
-	}
-	value = m_blendSpaceStates[index].x;
-	target = m_blendSpaceStates[index].targetX;
-	return true;
-}
-
-bool AnimationNetworkInstance::GetBlend2DInput( uint32_t graphIndex, uint32_t nodeIndex, Blend2DInput& input ) const
-{
-	const auto index = FindBlendSpace( graphIndex, nodeIndex, 2 );
-	if( index == can::NO_INDEX )
-	{
-		return false;
-	}
-	const auto& state = m_blendSpaceStates[index];
-	input = { state.x, state.y, state.targetX, state.targetY };
-	return true;
-}
-
 uint32_t AnimationNetworkInstance::FindBlendSpace( uint32_t graphIndex, uint32_t nodeIndex, uint32_t dimensions ) const
 {
 	if( !IsValid() || !m_updated )
@@ -1822,44 +1776,6 @@ void AnimationNetworkInstance::FollowLeader( uint32_t sampleIndex, float phase, 
 	playhead.time = ended ? sample.duration : phase * sample.duration;
 }
 
-bool AnimationNetworkInstance::GetSampleState( uint32_t graphIndex, uint32_t nodeIndex, SampleState& state ) const
-{
-	if( !IsValid() || !m_updated )
-	{
-		return false;
-	}
-	const auto& compiled = *m_compiled;
-	for( uint32_t i = 0; i < compiled.sampleCount; ++i )
-	{
-		const auto& sample = compiled.samples[i];
-		if( sample.graph == graphIndex && sample.node == nodeIndex )
-		{
-			state.time = GetSampleTime( i );
-			state.weight = m_opWeights[sample.poseOp];
-			return true;
-		}
-	}
-	return false;
-}
-
-bool AnimationNetworkInstance::IsSyncLeader( uint32_t graphIndex, uint32_t nodeIndex ) const
-{
-	if( !IsValid() )
-	{
-		return false;
-	}
-	const auto& compiled = *m_compiled;
-	for( uint32_t i = 0; i < compiled.sampleCount; ++i )
-	{
-		const auto& sample = compiled.samples[i];
-		if( sample.graph == graphIndex && sample.node == nodeIndex )
-		{
-			return sample.syncGroup != can::NO_INDEX && m_syncGroups[sample.syncGroup].leader == i;
-		}
-	}
-	return false;
-}
-
 const detail::RuntimeAnimationData& AnimationNetworkInstance::GetRuntimeData( const RuntimeAnimation& animation )
 {
 	return *animation.m_data;
@@ -1941,24 +1857,6 @@ bool AnimationNetworkInstance::IsRuntimeAnimationPlaying( uint32_t node ) const
 bool AnimationNetworkInstance::IsRuntimeAnimationPlaying( std::string_view name ) const
 {
 	return IsRuntimeAnimationPlaying( FindRuntimeAnimationNode( name ) );
-}
-
-bool AnimationNetworkInstance::GetRuntimeAnimationState( uint32_t node, RuntimeAnimationState& state ) const
-{
-	const auto* runtime = GetRuntimeNode( node );
-	if( runtime == nullptr )
-	{
-		return false;
-	}
-	state = {};
-	if( runtime->slotCount > 0 )
-	{
-		const auto& slot = *( runtime->slots.data() + runtime->slotCount - 1 );
-		state.animation = slot.animation.get();
-		state.time = slot.time;
-		state.weight = slot.weight;
-	}
-	return true;
 }
 
 // Applies the Play and Stop calls made since the last update
@@ -2845,4 +2743,124 @@ uint32_t AnimationNetworkInstance::NextRandom()
 	return m_random;
 }
 
+AnimationNetworkDebugView AnimationNetworkInstance::GetDebugView()
+{
+	return AnimationNetworkDebugView( this );
+}
+
+bool AnimationNetworkDebugView::IsValid() const
+{
+	return m_instance != nullptr && m_instance->IsValid();
+}
+
+uint32_t AnimationNetworkDebugView::GetCurrentState( uint32_t graphIndex, uint32_t nodeIndex ) const
+{
+	if( !IsValid() )
+	{
+		return INVALID_STATE;
+	}
+	const auto& compiled = *m_instance->m_compiled;
+	for( uint32_t m = 0; m < compiled.stateMachineCount; ++m )
+	{
+		const auto& machine = compiled.stateMachines[m];
+		if( machine.graph == graphIndex && machine.node == nodeIndex )
+		{
+			const auto& state = m_instance->m_stateMachineStates[m];
+			if( state.layerCount == 0 )
+			{
+				return INVALID_STATE;
+			}
+			return m_instance->m_stateMachineLayers[static_cast<size_t>( m ) * detail::MAX_STATE_MACHINE_LAYERS + state.layerCount - 1].state;
+		}
+	}
+	return INVALID_STATE;
+}
+
+bool AnimationNetworkDebugView::IsSyncLeader( uint32_t graphIndex, uint32_t nodeIndex ) const
+{
+	if( !IsValid() )
+	{
+		return false;
+	}
+	const auto& compiled = *m_instance->m_compiled;
+	for( uint32_t i = 0; i < compiled.sampleCount; ++i )
+	{
+		const auto& sample = compiled.samples[i];
+		if( sample.graph == graphIndex && sample.node == nodeIndex )
+		{
+			return sample.syncGroup != can::NO_INDEX && m_instance->m_syncGroups[sample.syncGroup].leader == i;
+		}
+	}
+	return false;
+}
+
+bool AnimationNetworkDebugView::GetBlend1DInput( uint32_t graphIndex, uint32_t nodeIndex, float& value, float& target ) const
+{
+	if( m_instance == nullptr )
+	{
+		return false;
+	}
+	const auto index = m_instance->FindBlendSpace( graphIndex, nodeIndex, 1 );
+	if( index == can::NO_INDEX )
+	{
+		return false;
+	}
+	value = m_instance->m_blendSpaceStates[index].x;
+	target = m_instance->m_blendSpaceStates[index].targetX;
+	return true;
+}
+
+bool AnimationNetworkDebugView::GetBlend2DInput( uint32_t graphIndex, uint32_t nodeIndex, Blend2DInput& input ) const
+{
+	if( m_instance == nullptr )
+	{
+		return false;
+	}
+	const auto index = m_instance->FindBlendSpace( graphIndex, nodeIndex, 2 );
+	if( index == can::NO_INDEX )
+	{
+		return false;
+	}
+	const auto& state = m_instance->m_blendSpaceStates[index];
+	input = { state.x, state.y, state.targetX, state.targetY };
+	return true;
+}
+
+bool AnimationNetworkDebugView::GetSampleState( uint32_t graphIndex, uint32_t nodeIndex, SampleState& state ) const
+{
+	if( !IsValid() || !m_instance->m_updated )
+	{
+		return false;
+	}
+	const auto& compiled = *m_instance->m_compiled;
+	for( uint32_t i = 0; i < compiled.sampleCount; ++i )
+	{
+		const auto& sample = compiled.samples[i];
+		if( sample.graph == graphIndex && sample.node == nodeIndex )
+		{
+			state.time = m_instance->GetSampleTime( i );
+			state.weight = m_instance->m_opWeights[sample.poseOp];
+			return true;
+		}
+	}
+	return false;
+}
+
+bool AnimationNetworkDebugView::GetRuntimeAnimationState( uint32_t node, RuntimeAnimationState& state ) const
+{
+	const auto* runtime = m_instance == nullptr ? nullptr : m_instance->GetRuntimeNode( node );
+	if( runtime == nullptr )
+	{
+		return false;
+	}
+	state = {};
+	if( runtime->slotCount > 0 )
+	{
+		const auto& slot = *( runtime->slots.data() + runtime->slotCount - 1 );
+		state.animation = slot.animation.get();
+		state.time = slot.time;
+		state.weight = slot.weight;
+	}
+	return true;
+}
 }

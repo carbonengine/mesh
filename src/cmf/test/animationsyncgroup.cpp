@@ -156,10 +156,10 @@ struct SyncGroupFixture : public ::testing::Test
 		return { cmf::can::NO_INDEX, cmf::can::NO_INDEX };
 	}
 
-	[[nodiscard]] bool IsLeader( const cmf::AnimationNetworkInstance& instance, cmf::AnimationNodeId node ) const
+	[[nodiscard]] bool IsLeader( cmf::AnimationNetworkInstance& instance, cmf::AnimationNodeId node ) const
 	{
 		const auto [g, n] = Locate( graph, node );
-		return instance.IsSyncLeader( g, n );
+		return instance.GetDebugView().IsSyncLeader( g, n );
 	}
 
 	[[nodiscard]] cmf::SkeletonPose RestPose() const
@@ -439,9 +439,9 @@ TEST_F( SyncGroupFixture, NonLoopingFollowersFinishWithTheLeader )
 	ASSERT_TRUE( instance.Evaluate() );
 	// Move looped, Slow stopped at its end
 	ExpectPose( instance, Blend( SLOW_INDEX, SLOW_DURATION, MOVE_INDEX, 0.f, HALF ) );
-	EXPECT_EQ( instance.GetCurrentState( machineGraph, machineNode ), playState );
+	EXPECT_EQ( instance.GetDebugView().GetCurrentState( machineGraph, machineNode ), playState );
 	instance.Update( QUARTER );
-	EXPECT_EQ( instance.GetCurrentState( machineGraph, machineNode ), restState );
+	EXPECT_EQ( instance.GetDebugView().GetCurrentState( machineGraph, machineNode ), restState );
 }
 
 TEST_F( SyncGroupFixture, GroupsSpanReferencedNetworks )

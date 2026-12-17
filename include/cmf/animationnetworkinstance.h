@@ -4,6 +4,7 @@
 
 #include "animation.h"
 #include "animationnetwork.h"
+#include "animationnetworkdebugview.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -206,80 +207,9 @@ public:
 	*/
 	[[nodiscard]] CARBON_MESH_EXPORT const float* GetBlendShapeWeights() const;
 
-	/** @brief Returns the current state of a StateMachine node, for example to show it in an editor.
-	* @param graphIndex Index of the graph containing the node in can::NetworkData::graphs (the same as the index in
-	* AnimationNetworkBuilder::GetSaveLayout).
-	* @param nodeIndex Index of the node in the graph.
-	* @return Index of the current state, or INVALID_STATE if the node is not a StateMachine node or hasn't contributed
-	* to the pose yet.
-	*/
-	[[nodiscard]] CARBON_MESH_EXPORT uint32_t GetCurrentState( uint32_t graphIndex, uint32_t nodeIndex ) const;
-
-	/** Value returned by GetCurrentState when there is no current state. */
-	static constexpr uint32_t INVALID_STATE = can::NO_INDEX;
-
-	/** @brief Returns true if an AnimationSample node leads its sync group, for example to show it in an editor.
-	*
-	* The leader is chosen by Update among the members of the group that contribute to the pose. Nodes of referenced
-	* networks can't be queried.
-	* @param graphIndex Index of the graph containing the node in can::NetworkData::graphs (the same as the index in
-	* AnimationNetworkBuilder::GetSaveLayout).
-	* @param nodeIndex Index of the node in the graph.
-	*/
-	[[nodiscard]] CARBON_MESH_EXPORT bool IsSyncLeader( uint32_t graphIndex, uint32_t nodeIndex ) const;
-
-	/** @brief Returns the value of the x input of a Blend1D or AdditiveBlend1D node after smoothing, as used by the
-	* last Update, and the
-	* input value it moves towards, for example to show them in an editor. Use GetBlend1DWeights to get the weights of
-	* the animations at the value. Without smoothing, both are the same.
-	*
-	* Nodes of referenced networks can't be queried.
-	* @param graphIndex Index of the graph containing the node in can::NetworkData::graphs (the same as the index in
-	* AnimationNetworkBuilder::GetSaveLayout).
-	* @param nodeIndex Index of the node in the graph.
-	* @param value Receives the value after smoothing.
-	* @param target Receives the value of the x input before smoothing.
-	* @return false if the node is not a Blend1D or AdditiveBlend1D node with animations or Update hasn't been called
-	* yet.
-	*/
-	[[nodiscard]] CARBON_MESH_EXPORT bool GetBlend1DInput( uint32_t graphIndex, uint32_t nodeIndex, float& value, float& target ) const;
-
-	/** @brief Values of the inputs of a Blend2D or AdditiveBlend2D node, see GetBlend2DInput. */
-	struct Blend2DInput
-	{
-		/** Values of the x and y inputs after smoothing. */
-		float x = 0.f;
-		float y = 0.f;
-		/** Values of the x and y inputs before smoothing, which the smoothed values move towards. */
-		float targetX = 0.f;
-		float targetY = 0.f;
-	};
-
-	/** @brief Returns the values of the x and y inputs of a Blend2D or AdditiveBlend2D node used by the last Update,
-	* after and before
-	* smoothing, for example to show them in an editor. Use GetBlend2DWeights to get the weights of the animations at
-	* the smoothed values. Nodes are identified like in GetBlend1DInput, and nodes of referenced networks can't be
-	* queried.
-	* @return false if the node is not a Blend2D or AdditiveBlend2D node with animations or Update hasn't been called
-	* yet.
-	*/
-	[[nodiscard]] CARBON_MESH_EXPORT bool GetBlend2DInput( uint32_t graphIndex, uint32_t nodeIndex, Blend2DInput& input ) const;
-
-	/** @brief Playback state of an AnimationSample node, see GetSampleState. */
-	struct SampleState
-	{
-		/** Local time in the animation. */
-		float time = 0.f;
-		/** Weight of the animation in the pose; markers and ranges are reported while it is above 0. */
-		float weight = 0.f;
-	};
-
-	/** @brief Returns the playback state of an AnimationSample node decided by the last Update, for example to show its
-	* markers in an editor. Nodes are identified like in GetBlend1DInput, and nodes of referenced networks can't be
-	* queried.
-	* @return false if the node is not an AnimationSample node with an animation or Update hasn't been called yet.
-	*/
-	[[nodiscard]] CARBON_MESH_EXPORT bool GetSampleState( uint32_t graphIndex, uint32_t nodeIndex, SampleState& state ) const;
+	/** @brief Returns a view for inspecting the playback state of the instance, for example to show it in an editor.
+	* See AnimationNetworkDebugView. */
+	[[nodiscard]] CARBON_MESH_EXPORT AnimationNetworkDebugView GetDebugView();
 
 	/** Identifies a listener added with AddMarkerListener, AddRangeBeginListener or AddRangeEndListener. */
 	using ListenerId = uint32_t;
@@ -334,18 +264,6 @@ public:
 		bool loop = false;
 	};
 
-	/** @brief Playback state of a RuntimeAnimation node, see GetRuntimeAnimationState. */
-	struct RuntimeAnimationState
-	{
-		/** The animation played last, or nullptr if the node plays no animation. */
-		const RuntimeAnimation* animation = nullptr;
-		/** Local time in the animation. */
-		float time = 0.f;
-		/** Weight of the animation over the pose input of the node: it rises while the animation blends in and falls
-		* while it blends out. */
-		float weight = 0.f;
-	};
-
 	/** @brief Returns the index of the RuntimeAnimation node with a name, or INVALID_RUNTIME_NODE. Only nodes of the
 	* network the instance was created for are found, not the nodes of the networks it references. Look up indices once
 	* and use them with the functions that take one. */
@@ -390,12 +308,6 @@ public:
 	/** @brief Returns true if the RuntimeAnimation node with a name plays an animation; see the overload taking a node
 	* index. */
 	[[nodiscard]] CARBON_MESH_EXPORT bool IsRuntimeAnimationPlaying( std::string_view name ) const;
-
-	/** @brief Returns the playback state of the animation a RuntimeAnimation node started last, as decided by the last
-	* Update. A node whose animations have faded out, or that plays none, has no animation and weight 0.
-	* @return false if the instance is invalid or there is no such node.
-	*/
-	[[nodiscard]] CARBON_MESH_EXPORT bool GetRuntimeAnimationState( uint32_t node, RuntimeAnimationState& state ) const;
 
 	/** @brief Removes a listener added with AddMarkerListener.
 	* @return false if there is no such listener.
@@ -442,6 +354,8 @@ public:
 	CARBON_MESH_EXPORT void EndAllRanges();
 
 private:
+	friend class AnimationNetworkDebugView;
+
 	void EvaluateFloats();
 	/** Functions implementing one pose operation type. */
 	struct OperationHandlers

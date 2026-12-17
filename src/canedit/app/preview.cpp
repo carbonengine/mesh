@@ -114,6 +114,7 @@ void PreviewController::Reload()
 {
 	m_scene.Clear();
 	m_instance.reset();
+	m_debugView = {};
 	m_network.Load( {} );
 	m_builtGeneration = 0;
 	m_seenGeneration = 0;
@@ -167,6 +168,7 @@ std::shared_ptr<CmfContent> PreviewController::LoadModel( const cmf::AnimationNe
 void PreviewController::StartInstance()
 {
 	m_instance.reset();
+	m_debugView = {};
 	m_time = 0.f;
 	m_signals.clear();
 	if( !m_network.IsReady() )
@@ -174,6 +176,7 @@ void PreviewController::StartInstance()
 		return;
 	}
 	m_instance = std::make_unique<cmf::AnimationNetworkInstance>( m_network );
+	m_debugView = m_instance->GetDebugView();
 	m_instance->AddMarkerListener( [this]( const cmf::AnimationMarkerEvent& event ) {
 		LogEvent( 'M', DescribeEvent( event.name, event.stringArgument, event.numericArgument ) + "  (weight " + FormatNumber( event.weight ) + ")" );
 	} );
@@ -263,6 +266,7 @@ void PreviewController::UpdateNetwork( Document& document )
 	}
 	m_builtGeneration = generation;
 	m_instance.reset();
+	m_debugView = {};
 	m_signals.clear();
 	// A network that can't be saved, for example because an embedded animation is missing, shows the rest pose
 	std::vector<uint8_t> file;
@@ -309,6 +313,7 @@ void PreviewController::Update( float deltaTime, Document& document )
 	if( m_instance && !m_instance->IsValid() )
 	{
 		m_instance.reset();
+		m_debugView = {};
 	}
 	if( m_playing && m_instance )
 	{
@@ -462,9 +467,9 @@ uint32_t PreviewController::GetCurrentState( const cmf::AnimationNetworkBuilder&
 	// Locations of a network that changed since the preview was built may refer to other nodes
 	if( !m_instance || builder.GetGeneration() != m_builtGeneration )
 	{
-		return cmf::AnimationNetworkInstance::INVALID_STATE;
+		return cmf::AnimationNetworkDebugView::INVALID_STATE;
 	}
-	return m_instance->GetCurrentState( location.graph, location.node );
+	return m_debugView.GetCurrentState( location.graph, location.node );
 }
 
 bool PreviewController::IsSyncLeader( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location ) const
@@ -474,7 +479,7 @@ bool PreviewController::IsSyncLeader( const cmf::AnimationNetworkBuilder& builde
 	{
 		return false;
 	}
-	return m_instance->IsSyncLeader( location.graph, location.node );
+	return m_debugView.IsSyncLeader( location.graph, location.node );
 }
 
 bool PreviewController::GetBlend1DInput( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, float& value, float& target ) const
@@ -484,27 +489,27 @@ bool PreviewController::GetBlend1DInput( const cmf::AnimationNetworkBuilder& bui
 	{
 		return false;
 	}
-	return m_instance->GetBlend1DInput( location.graph, location.node, value, target );
+	return m_debugView.GetBlend1DInput( location.graph, location.node, value, target );
 }
 
-bool PreviewController::GetBlend2DInput( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkInstance::Blend2DInput& input ) const
+bool PreviewController::GetBlend2DInput( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkDebugView::Blend2DInput& input ) const
 {
 	// Locations of a network that changed since the preview was built may refer to other nodes
 	if( !m_instance || builder.GetGeneration() != m_builtGeneration )
 	{
 		return false;
 	}
-	return m_instance->GetBlend2DInput( location.graph, location.node, input );
+	return m_debugView.GetBlend2DInput( location.graph, location.node, input );
 }
 
-bool PreviewController::GetSampleState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkInstance::SampleState& state ) const
+bool PreviewController::GetSampleState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkDebugView::SampleState& state ) const
 {
 	// Locations of a network that changed since the preview was built may refer to other nodes
 	if( !m_instance || builder.GetGeneration() != m_builtGeneration )
 	{
 		return false;
 	}
-	return m_instance->GetSampleState( location.graph, location.node, state );
+	return m_debugView.GetSampleState( location.graph, location.node, state );
 }
 
 bool PreviewController::HasMarkers() const

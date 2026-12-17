@@ -578,6 +578,33 @@ TEST_F( InstanceFixture, ReloadingTheNetworkInvalidatesInstances )
 	EXPECT_FALSE( instance.Evaluate() );
 }
 
+TEST( AnimationNetworkDebugView, ViewOfNoInstanceFailsAllQueries )
+{
+	const cmf::AnimationNetworkDebugView view;
+	EXPECT_FALSE( view.IsValid() );
+	EXPECT_EQ( view.GetCurrentState( 0, 0 ), cmf::AnimationNetworkDebugView::INVALID_STATE );
+	EXPECT_FALSE( view.IsSyncLeader( 0, 0 ) );
+	float value = 0.f;
+	float target = 0.f;
+	EXPECT_FALSE( view.GetBlend1DInput( 0, 0, value, target ) );
+	cmf::AnimationNetworkDebugView::Blend2DInput input;
+	EXPECT_FALSE( view.GetBlend2DInput( 0, 0, input ) );
+	cmf::AnimationNetworkDebugView::SampleState sample;
+	EXPECT_FALSE( view.GetSampleState( 0, 0, sample ) );
+	cmf::AnimationNetworkDebugView::RuntimeAnimationState runtime;
+	EXPECT_FALSE( view.GetRuntimeAnimationState( 0, runtime ) );
+}
+
+TEST_F( InstanceFixture, DebugViewFollowsTheValidityOfTheInstance )
+{
+	LoadNetwork( graph.AddNode( cmf::AnimationNodeType::RestPose ) );
+	cmf::AnimationNetworkInstance instance( network );
+	const auto view = instance.GetDebugView();
+	EXPECT_TRUE( view.IsValid() );
+	ExpectOk( network.Load( SaveNetwork( builder ) ) );
+	EXPECT_FALSE( view.IsValid() );
+}
+
 TEST_F( InstanceFixture, EvaluateNeedsAnUpdate )
 {
 	LoadNetwork( graph.AddNode( cmf::AnimationNodeType::RestPose ) );

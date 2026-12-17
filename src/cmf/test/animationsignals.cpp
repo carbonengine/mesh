@@ -160,12 +160,12 @@ struct SignalFixture : public ::testing::Test
 		EXPECT_TRUE( network.IsReady() ) << Join( network.GetErrors() );
 	}
 
-	[[nodiscard]] uint32_t GetCurrentState( const cmf::AnimationNetworkInstance& instance ) const
+	[[nodiscard]] uint32_t GetCurrentState( cmf::AnimationNetworkInstance& instance ) const
 	{
 		const auto layout = builder.GetSaveLayout();
 		const auto& nodes = layout[0].nodes;
 		const auto index = static_cast<uint32_t>( std::find( nodes.begin(), nodes.end(), machine ) - nodes.begin() );
-		return instance.GetCurrentState( 0, index );
+		return instance.GetDebugView().GetCurrentState( 0, index );
 	}
 };
 

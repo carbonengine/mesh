@@ -164,8 +164,8 @@ struct RuntimeAnimationFixture : public ::testing::Test
 
 	[[nodiscard]] float Weight() const
 	{
-		cmf::AnimationNetworkInstance::RuntimeAnimationState state;
-		EXPECT_TRUE( instance->GetRuntimeAnimationState( node, state ) );
+		cmf::AnimationNetworkDebugView::RuntimeAnimationState state;
+		EXPECT_TRUE( instance->GetDebugView().GetRuntimeAnimationState( node, state ) );
 		return state.weight;
 	}
 };
@@ -182,8 +182,8 @@ TEST_F( RuntimeAnimationFixture, IdleNodesPassTheirInputThrough )
 	plain.Update( 0.5f );
 	ASSERT_TRUE( plain.Evaluate() );
 	EXPECT_NEAR( ChildX(), plain.GetLocalTransforms()[CHILD_BONE].position.x, EPSILON );
-	cmf::AnimationNetworkInstance::RuntimeAnimationState state;
-	ASSERT_TRUE( instance->GetRuntimeAnimationState( node, state ) );
+	cmf::AnimationNetworkDebugView::RuntimeAnimationState state;
+	ASSERT_TRUE( instance->GetDebugView().GetRuntimeAnimationState( node, state ) );
 	EXPECT_EQ( state.animation, nullptr );
 }
 
@@ -215,8 +215,8 @@ TEST_F( RuntimeAnimationFixture, AnimationsReplaceTheBonesTheyAnimate )
 	EXPECT_NEAR( ChildX(), 0.75f, EPSILON );
 	// The Leaf bone keeps the input pose
 	EXPECT_NEAR( Bone( LEAF_BONE ).position.y, plain.GetLocalTransforms()[LEAF_BONE].position.y, EPSILON );
-	cmf::AnimationNetworkInstance::RuntimeAnimationState state;
-	ASSERT_TRUE( instance->GetRuntimeAnimationState( node, state ) );
+	cmf::AnimationNetworkDebugView::RuntimeAnimationState state;
+	ASSERT_TRUE( instance->GetDebugView().GetRuntimeAnimationState( node, state ) );
 	EXPECT_EQ( state.animation, animation.get() );
 	EXPECT_NEAR( state.time, 0.75f, EPSILON );
 	EXPECT_NEAR( state.weight, 1.f, EPSILON );
@@ -334,8 +334,8 @@ TEST_F( RuntimeAnimationFixture, NewAnimationsCrossfadeWithThePreviousOne )
 	// Move fades out from 1 to 0 and Slow fades in over one second
 	EXPECT_NEAR( ChildX(), 0.5f * MovePosition( 1.5f ).x, EPSILON );
 	EXPECT_NEAR( Bone( ROOT_BONE ).position.z, 0.5f * SlowPosition( 2.5f ).z, EPSILON );
-	cmf::AnimationNetworkInstance::RuntimeAnimationState state;
-	ASSERT_TRUE( instance->GetRuntimeAnimationState( node, state ) );
+	cmf::AnimationNetworkDebugView::RuntimeAnimationState state;
+	ASSERT_TRUE( instance->GetDebugView().GetRuntimeAnimationState( node, state ) );
 	EXPECT_EQ( state.animation, slow.get() );
 	Update( 0.5f );
 	EXPECT_NEAR( ChildX(), 0.f, EPSILON );

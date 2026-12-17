@@ -33,6 +33,7 @@ set(PUBLIC_HEADER_FILES
     include/cmf/animationmarkers.h
     include/cmf/animationnetwork.h
     include/cmf/animationnetworkbuilder.h
+    include/cmf/animationnetworkdebugview.h
     include/cmf/animationnetworkinstance.h
     include/cmf/bounds.h
     include/cmf/bufferstreams.h

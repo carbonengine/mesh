@@ -1679,9 +1679,9 @@ void PropertiesPanel::DrawMarkers( AppContext& context, const cmf::AnimationGrap
 		return;
 	}
 	ImGui::SeparatorText( "Markers" );
-	std::optional<cmf::AnimationNetworkInstance::SampleState> state;
+	std::optional<cmf::AnimationNetworkDebugView::SampleState> state;
 	const auto location = context.document->LocateExported( graph, node );
-	cmf::AnimationNetworkInstance::SampleState sampleState;
+	cmf::AnimationNetworkDebugView::SampleState sampleState;
 	if( location && context.preview != nullptr && context.preview->GetSampleState( network, *location, sampleState ) )
 	{
 		state = sampleState;

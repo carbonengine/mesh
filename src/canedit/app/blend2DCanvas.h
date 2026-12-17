@@ -48,7 +48,7 @@ private:
 		[[nodiscard]] ImVec2 ToValue( ImVec2 screen ) const;
 	};
 
-	using PreviewInput = cmf::AnimationNetworkInstance::Blend2DInput;
+	using PreviewInput = cmf::AnimationNetworkDebugView::Blend2DInput;
 
 	void UpdateView( const cmf::AnimationBlend2DSettings& settings, ImVec2 origin, ImVec2 size );
 	[[nodiscard]] std::optional<uint32_t> FindPoint( ImVec2 position, const cmf::AnimationBlend2DSettings& settings ) const;

@@ -142,10 +142,10 @@ struct Blend2DFixture : public ::testing::Test
 		return static_cast<uint32_t>( std::find( nodes.begin(), nodes.end(), node ) - nodes.begin() );
 	}
 
-	[[nodiscard]] cmf::AnimationNetworkInstance::Blend2DInput GetInput( const cmf::AnimationNetworkInstance& instance, cmf::AnimationNodeId node ) const
+	[[nodiscard]] cmf::AnimationNetworkDebugView::Blend2DInput GetInput( cmf::AnimationNetworkInstance& instance, cmf::AnimationNodeId node ) const
 	{
-		cmf::AnimationNetworkInstance::Blend2DInput input;
-		EXPECT_TRUE( instance.GetBlend2DInput( 0, GetSavedIndex( node ), input ) );
+		cmf::AnimationNetworkDebugView::Blend2DInput input;
+		EXPECT_TRUE( instance.GetDebugView().GetBlend2DInput( 0, GetSavedIndex( node ), input ) );
 		return input;
 	}
 };
@@ -332,7 +332,7 @@ TEST_F( Blend2DFixture, BlendsTheCornersOfTheTriangle )
 	// The query of the other node type doesn't find the node
 	float value = 0.f;
 	float target = 0.f;
-	EXPECT_FALSE( instance.GetBlend1DInput( 0, GetSavedIndex( node ), value, target ) );
+	EXPECT_FALSE( instance.GetDebugView().GetBlend1DInput( 0, GetSavedIndex( node ), value, target ) );
 
 	// Outside the triangle, the closest point of its edge is used
 	instance.SetParameter( instance.FindParameter( X_PARAMETER ), 1.f );
@@ -448,9 +448,9 @@ TEST_F( Blend2DFixture, NonLoopingNodesFinishTheirState )
 	instance.Evaluate();
 	instance.Update( ONE_AND_A_HALF );
 	instance.Evaluate();
-	EXPECT_EQ( instance.GetCurrentState( 0, GetSavedIndex( machine ) ), 0u );
+	EXPECT_EQ( instance.GetDebugView().GetCurrentState( 0, GetSavedIndex( machine ) ), 0u );
 	instance.Update( 1.f );
 	instance.Evaluate();
-	EXPECT_EQ( instance.GetCurrentState( 0, GetSavedIndex( machine ) ), 1u );
+	EXPECT_EQ( instance.GetDebugView().GetCurrentState( 0, GetSavedIndex( machine ) ), 1u );
 }
 }

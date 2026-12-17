@@ -453,10 +453,10 @@ TEST_F( AdditiveBlendFixture, AdditiveBlend2DBlendsTheCornersOfTheTriangle )
 	// The barycentric weights of (0.25, 0.25) are 0.5 for Move and 0.25 for Lift and Slow
 	ExpectPositions( instance, { Add( SlowPosition( 1.f ), Scale( SlowPosition( 1.f ), QUARTER ) ), Scale( MovePosition( 1.f ), HALF ), Scale( LiftPosition( 1.f ), QUARTER ) } );
 
-	cmf::AnimationNetworkInstance::Blend2DInput input;
+	cmf::AnimationNetworkDebugView::Blend2DInput input;
 	const auto layout = builder.GetSaveLayout();
 	const auto savedIndex = static_cast<uint32_t>( std::find( layout[0].nodes.begin(), layout[0].nodes.end(), node ) - layout[0].nodes.begin() );
-	ASSERT_TRUE( instance.GetBlend2DInput( 0, savedIndex, input ) );
+	ASSERT_TRUE( instance.GetDebugView().GetBlend2DInput( 0, savedIndex, input ) );
 	EXPECT_FLOAT_EQ( input.x, QUARTER );
 	EXPECT_FLOAT_EQ( input.y, QUARTER );
 }

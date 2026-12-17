@@ -14,5 +14,5 @@ namespace canedit
 * and ranges as bars. With the playback state of the animation in the preview, it draws the playhead and highlights the
 * ranges the animation is in. Hovering a marker or range shows its details. Markers and ranges past the end of the
 * animation are drawn at the end in a warning color, because networks clamp them there. */
-void DrawMarkerTimeline( const cmf::cam::AnimationMarkers& markers, float duration, const std::optional<cmf::AnimationNetworkInstance::SampleState>& state );
+void DrawMarkerTimeline( const cmf::cam::AnimationMarkers& markers, float duration, const std::optional<cmf::AnimationNetworkDebugView::SampleState>& state );
 }

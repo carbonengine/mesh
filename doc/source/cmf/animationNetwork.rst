@@ -22,6 +22,8 @@ The feature consists of three classes:
 * ``cmf::AnimationNetworkInstance`` (``cmf/animationnetworkinstance.h``) evaluates a network for one animated
   object. It holds the playback state, such as the time of every animation, and computes the pose. Games create one
   instance per animated object.
+* ``cmf::AnimationNetworkDebugView`` (``cmf/animationnetworkdebugview.h``) inspects the playback state of an
+  instance, for example to show it in an editor. Get one with ``AnimationNetworkInstance::GetDebugView``.
 
 .. code-block:: text
 
@@ -180,7 +182,7 @@ Every NetworkReference node plays its own copy of the network: two nodes that re
 playheads, random choices and state machine states. Like subgraphs, referenced networks have no runtime cost of their
 own, because they are inlined when the network is prepared for evaluation. Their control parameters are not
 parameters of the root network: ``AnimationNetworkInstance::FindParameter`` only finds the parameters of the root
-network, and ``GetCurrentState`` only the state machines of the root network.
+network, and ``AnimationNetworkDebugView::GetCurrentState`` only the state machines of the root network.
 
 Blend Shapes
 ^^^^^^^^^^^^
@@ -1058,9 +1060,25 @@ that are not visible: their state machines keep taking transitions as long as ``
 Each instance has its own random number generator for RandomSwitch nodes; pass a seed to the constructor to get
 reproducible results.
 
-``GetCurrentState`` returns the current state of a StateMachine node, identified by its graph and node index in the
-file (the indices of ``GetSaveLayout``), for example to show it in an editor. ``IsSyncLeader`` tells, the same way,
-whether an AnimationSample node leads its sync group in the last update. ``GetBlend1DInput`` returns the x value a
+Debugging
+^^^^^^^^^
+
+Tools such as editors inspect the playback state of an instance through a ``cmf::AnimationNetworkDebugView``. The
+view is a small handle that refers to the instance; get it once and keep it while the instance exists and isn't moved:
+
+.. code-block:: cpp
+
+    #include <cmf/animationnetworkinstance.h>
+
+    cmf::AnimationNetworkDebugView view = instance.GetDebugView();
+    instance.Update( deltaTime );
+    const uint32_t state = view.GetCurrentState( graphIndex, nodeIndex );
+
+The queries report the state decided by the last ``Update``. They identify nodes by their graph and node index in the
+file (the indices of ``GetSaveLayout``); nodes of referenced networks can't be queried.
+
+``GetCurrentState`` returns the current state of a StateMachine node. ``IsSyncLeader`` tells whether an
+AnimationSample node leads its sync group in the last update. ``GetBlend1DInput`` returns the x value a
 Blend1D or AdditiveBlend1D node used in the last update, after smoothing, and the input value it moves towards; pass
 the first to ``cmf::GetBlend1DWeights`` to get the weights of its animations. ``GetBlend2DInput`` does the same for the
 x and y values of a Blend2D or AdditiveBlend2D node, for ``cmf::GetBlend2DWeights``. ``GetSampleState`` returns the
@@ -1116,7 +1134,7 @@ Playback follows these rules:
   the network loaded shares its markers and ranges with the nodes of the network that play the same animation.
 
 ``IsRuntimeAnimationPlaying`` tells whether a node plays an animation, including one that is fading in or out or
-starts at the next update, and ``GetRuntimeAnimationState`` returns the animation a node started last with its local
+starts at the next update, and ``AnimationNetworkDebugView::GetRuntimeAnimationState`` returns the animation a node started last with its local
 time and weight. The instance keeps a reference to the animations it plays until they have faded out.
 
 Marker Events

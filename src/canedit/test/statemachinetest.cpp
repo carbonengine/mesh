@@ -429,11 +429,11 @@ TEST_F( StateMachineFixture, ExportedStateMachinesRun )
 	const auto location = document.LocateExported( Root(), machine ).value_or( canedit::NodeLocation{ cmf::can::NO_INDEX, cmf::can::NO_INDEX } );
 	instance.Update( 0.f );
 	ASSERT_TRUE( instance.Evaluate() );
-	EXPECT_EQ( instance.GetCurrentState( location.graph, location.node ), 0u );
+	EXPECT_EQ( instance.GetDebugView().GetCurrentState( location.graph, location.node ), 0u );
 	instance.SetParameter( instance.FindParameter( "speed" ), RUN_SPEED );
 	instance.Update( 0.f );
 	ASSERT_TRUE( instance.Evaluate() );
-	EXPECT_EQ( instance.GetCurrentState( location.graph, location.node ), 1u );
+	EXPECT_EQ( instance.GetDebugView().GetCurrentState( location.graph, location.node ), 1u );
 }
 
 TEST_F( StateMachineFixture, StatesAreArrangedInAGrid )

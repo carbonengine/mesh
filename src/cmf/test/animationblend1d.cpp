@@ -170,20 +170,20 @@ struct Blend1DFixture : public ::testing::Test
 	}
 
 	/** Returns the smoothed x value of a Blend1D node of the root graph. */
-	[[nodiscard]] float GetInput( const cmf::AnimationNetworkInstance& instance, cmf::AnimationNodeId node ) const
+	[[nodiscard]] float GetInput( cmf::AnimationNetworkInstance& instance, cmf::AnimationNodeId node ) const
 	{
 		float value = 0.f;
 		float target = 0.f;
-		EXPECT_TRUE( instance.GetBlend1DInput( 0, GetSavedIndex( node ), value, target ) );
+		EXPECT_TRUE( instance.GetDebugView().GetBlend1DInput( 0, GetSavedIndex( node ), value, target ) );
 		return value;
 	}
 
 	/** Returns the x input value of a Blend1D node of the root graph before smoothing. */
-	[[nodiscard]] float GetTarget( const cmf::AnimationNetworkInstance& instance, cmf::AnimationNodeId node ) const
+	[[nodiscard]] float GetTarget( cmf::AnimationNetworkInstance& instance, cmf::AnimationNodeId node ) const
 	{
 		float value = 0.f;
 		float target = 0.f;
-		EXPECT_TRUE( instance.GetBlend1DInput( 0, GetSavedIndex( node ), value, target ) );
+		EXPECT_TRUE( instance.GetDebugView().GetBlend1DInput( 0, GetSavedIndex( node ), value, target ) );
 		return target;
 	}
 
@@ -602,10 +602,10 @@ TEST_F( Blend1DFixture, NonLoopingNodesFinishTheirState )
 	// The blended cycle of the synchronized state takes 3 seconds
 	instance.Update( TWO );
 	instance.Evaluate();
-	EXPECT_EQ( instance.GetCurrentState( 0, machineIndex ), 0u );
+	EXPECT_EQ( instance.GetDebugView().GetCurrentState( 0, machineIndex ), 0u );
 	instance.Update( 1.f );
 	instance.Evaluate();
-	EXPECT_EQ( instance.GetCurrentState( 0, machineIndex ), 1u );
+	EXPECT_EQ( instance.GetDebugView().GetCurrentState( 0, machineIndex ), 1u );
 	// The animations of the entered state restart
 	ExpectPose( instance, Blend( LIFT_INDEX, 0.f, SLOW_INDEX, 0.f, HALF ) );
 }

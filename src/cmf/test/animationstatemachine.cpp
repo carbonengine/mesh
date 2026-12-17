@@ -181,13 +181,13 @@ struct StateMachineFixture : public ::testing::Test
 		return { cmf::can::NO_INDEX, cmf::can::NO_INDEX };
 	}
 
-	[[nodiscard]] uint32_t GetCurrentState( const cmf::AnimationNetworkInstance& instance, const cmf::AnimationGraphBuilder& owner, cmf::AnimationNodeId node ) const
+	[[nodiscard]] uint32_t GetCurrentState( cmf::AnimationNetworkInstance& instance, const cmf::AnimationGraphBuilder& owner, cmf::AnimationNodeId node ) const
 	{
 		const auto [g, n] = Locate( owner, node );
-		return instance.GetCurrentState( g, n );
+		return instance.GetDebugView().GetCurrentState( g, n );
 	}
 
-	[[nodiscard]] uint32_t GetCurrentState( const cmf::AnimationNetworkInstance& instance ) const
+	[[nodiscard]] uint32_t GetCurrentState( cmf::AnimationNetworkInstance& instance ) const
 	{
 		return GetCurrentState( instance, graph, machine );
 	}
@@ -456,7 +456,7 @@ TEST_F( StateMachineFixture, MachineStartsInTheStartState )
 
 	cmf::AnimationNetworkInstance instance( network );
 	ASSERT_TRUE( instance.IsValid() );
-	EXPECT_EQ( GetCurrentState( instance ), cmf::AnimationNetworkInstance::INVALID_STATE );
+	EXPECT_EQ( GetCurrentState( instance ), cmf::AnimationNetworkDebugView::INVALID_STATE );
 	instance.Update( 0.f );
 	ASSERT_TRUE( instance.Evaluate() );
 	EXPECT_EQ( GetCurrentState( instance ), 1u );
@@ -464,7 +464,7 @@ TEST_F( StateMachineFixture, MachineStartsInTheStartState )
 	instance.Update( HALF );
 	ASSERT_TRUE( instance.Evaluate() );
 	ExpectPose( instance, Sample( LIFT_INDEX, HALF ) );
-	EXPECT_EQ( instance.GetCurrentState( 0, 0 ), cmf::AnimationNetworkInstance::INVALID_STATE );
+	EXPECT_EQ( instance.GetDebugView().GetCurrentState( 0, 0 ), cmf::AnimationNetworkDebugView::INVALID_STATE );
 }
 
 TEST_F( StateMachineFixture, ExpressionTransitionsFollowParameters )

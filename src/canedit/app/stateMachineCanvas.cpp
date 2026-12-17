@@ -830,7 +830,7 @@ void StateMachineCanvas::DrawStates( ImDrawList& drawList, const cmf::AnimationG
 
 	// Problems of unused StateMachine nodes are not reported
 	const bool used = document.IsNodeUsed( graph, node );
-	auto currentState = cmf::AnimationNetworkInstance::INVALID_STATE;
+	auto currentState = cmf::AnimationNetworkDebugView::INVALID_STATE;
 	if( const auto location = document.LocateExported( graph, node ) )
 	{
 		currentState = m_context->preview->GetCurrentState( document.GetNetwork(), *location );

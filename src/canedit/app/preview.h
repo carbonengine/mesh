@@ -59,7 +59,7 @@ public:
 	void Reload();
 
 	[[nodiscard]] bool IsNetworkReady() const;
-	/** Returns the current state of a StateMachine node in the preview, or AnimationNetworkInstance::INVALID_STATE.
+	/** Returns the current state of a StateMachine node in the preview, or AnimationNetworkDebugView::INVALID_STATE.
 	* The node is identified by its location in the save layout of the builder, so the preview must have been built
 	* from the current state of the builder. */
 	[[nodiscard]] uint32_t GetCurrentState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location ) const;
@@ -71,10 +71,10 @@ public:
 	[[nodiscard]] bool GetBlend1DInput( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, float& value, float& target ) const;
 	/** Gets the smoothed values of the inputs of a Blend2D or AdditiveBlend2D node in the preview and the values they move towards. The
 	* node is identified like in GetCurrentState. Returns false if the preview has no values for the node. */
-	[[nodiscard]] bool GetBlend2DInput( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkInstance::Blend2DInput& input ) const;
+	[[nodiscard]] bool GetBlend2DInput( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkDebugView::Blend2DInput& input ) const;
 	/** Gets the playback state of an AnimationSample node in the preview. The node is identified like in
 	* GetCurrentState. Returns false if the preview has no state for the node. */
-	[[nodiscard]] bool GetSampleState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkInstance::SampleState& state ) const;
+	[[nodiscard]] bool GetSampleState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location, cmf::AnimationNetworkDebugView::SampleState& state ) const;
 	/** Returns true if the network plays animations with markers, or the preview reported marker events. */
 	[[nodiscard]] bool HasMarkers() const;
 	/** Draws the marker and range events reported by the preview while it played, filling the available space: the
@@ -143,6 +143,8 @@ private:
 	// Network
 	cmf::AnimationNetwork m_network;
 	std::unique_ptr<cmf::AnimationNetworkInstance> m_instance;
+	/** Debug view of m_instance, or a view of no instance while there is none. */
+	cmf::AnimationNetworkDebugView m_debugView;
 	uint64_t m_builtGeneration = 0;
 	uint64_t m_seenGeneration = 0;
 	double m_changeTime = 0.0;
