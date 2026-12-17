@@ -328,9 +328,10 @@ std::optional<Blend2DCanvas::PreviewInput> Blend2DCanvas::GetPreviewInput() cons
 {
 	const auto& session = *m_context->session;
 	const auto& document = *m_context->document;
-	const auto location = document.LocateExported( session.GetGraph(), session.GetBlendSpace() );
+	const auto* preview = m_context->preview;
+	const auto location = preview != nullptr ? preview->Locate( document, session.GetGraph(), session.GetBlendSpace() ) : std::nullopt;
 	PreviewInput input;
-	if( !location || m_context->preview == nullptr || !m_context->preview->GetBlend2DInput( document.GetNetwork(), *location, input ) )
+	if( !location || !preview->GetBlend2DInput( document.GetNetwork(), *location, input ) )
 	{
 		return std::nullopt;
 	}

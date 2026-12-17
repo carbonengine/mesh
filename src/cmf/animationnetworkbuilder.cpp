@@ -1674,6 +1674,45 @@ void AnimationGraphBuilder::ReleaseAssets()
 	} );
 }
 
+void AnimationGraphBuilder::CopyFrom( const AnimationGraphBuilder& source ) // NOLINT(misc-no-recursion): recursion follows the finite nesting of graphs
+{
+	m_hasInterface = source.m_hasInterface;
+	m_slots.clear();
+	m_slots.resize( source.m_slots.size() );
+	for( uint32_t i = 0; i < source.m_slots.size(); ++i )
+	{
+		const auto& from = source.m_slots[i];
+		auto& to = m_slots[i];
+		// Removed slots keep their generation, so that nodes added to them later get the same handles as in the source
+		to.generation = from.generation;
+		to.alive = from.alive;
+		if( !from.alive )
+		{
+			continue;
+		}
+		to.node = from.node;
+		const AnimationNodeId id = { i, from.generation };
+		if( from.subgraph )
+		{
+			to.subgraph = std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *m_network, this, id, true ) );
+			to.subgraph->CopyFrom( *from.subgraph );
+		}
+		for( const auto& state : from.states )
+		{
+			to.states.push_back( std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *m_network, this, id, false ) ) );
+			to.states.back()->CopyFrom( *state );
+		}
+		ForEachAnimationAsset( to.node, [this]( const std::string& assetPath ) { m_network->AcquireAsset( assetPath ); } );
+		if( const auto* networkPath = GetNetworkPath( to.node ) )
+		{
+			m_network->AcquireNetwork( *networkPath );
+		}
+	}
+	m_edges = source.m_edges;
+	m_interfaceInputs = source.m_interfaceInputs;
+	m_interfaceOutputs = source.m_interfaceOutputs;
+}
+
 void AnimationGraphBuilder::MarkModified()
 {
 	m_network->MarkModified();
@@ -3723,4 +3762,25 @@ void AnimationNetworkBuilder::Clear()
 	MarkModified();
 }
 
+void AnimationNetworkBuilder::CopyFrom( const AnimationNetworkBuilder& source )
+{
+	if( &source == this )
+	{
+		return;
+	}
+	Clear();
+	// Assets are embedded first, so that the copied references resolve to them
+	for( const auto& [path, asset] : source.m_embeddedAssets )
+	{
+		// The source validated the file when it was embedded
+		static_cast<void>( EmbedAsset( path, asset.file ) );
+	}
+	m_ownPath = source.m_ownPath;
+	SetSkeleton( source.m_skeletonPath, source.m_skeletonName );
+	m_parameters = source.m_parameters;
+	m_signals = source.m_signals;
+	m_metadata = source.m_metadata;
+	m_rootGraph->CopyFrom( *source.m_rootGraph );
+	MarkModified();
+}
 }

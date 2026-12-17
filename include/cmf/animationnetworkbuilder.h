@@ -737,6 +737,9 @@ private:
 			visitor( *state );
 		}
 	}
+	/** Replaces the contents of this empty graph with a copy of another graph, keeping node handles, and acquires the
+	* assets and networks the copied nodes reference. */
+	void CopyFrom( const AnimationGraphBuilder& source );
 	/** Checks the parts of a transition that SetTransition requires to be valid: everything except the expression. */
 	[[nodiscard]] ValidationResult CheckTransition( AnimationNodeId node, const AnimationTransition& transition ) const;
 
@@ -950,6 +953,18 @@ public:
 
 	/** @brief Removes all nodes, parameters, signals, metadata, embedded assets and the skeleton reference. */
 	CARBON_MESH_EXPORT void Clear();
+
+	/** @brief Replaces the contents of the network with a copy of another network: its nodes and graphs, parameters,
+	* signals, metadata, embedded assets, skeleton reference and own path (see SetOwnPath).
+	*
+	* Node handles are kept, so a node of the source has the same handle in the copy, and graphs are at the same
+	* places: GetSubgraph and GetStateGraph return the corresponding graphs for the same handles. Editors can use the
+	* copy to change a network, for example for a preview, without changing the original.
+	*
+	* Referenced assets are requested through this network's loader, which may differ from the source's. With a
+	* loader that keeps loaded files, they are available immediately. Copying a network onto itself does nothing.
+	*/
+	CARBON_MESH_EXPORT void CopyFrom( const AnimationNetworkBuilder& source );
 
 	/** @brief Returns a counter that changes whenever the network or one of its assets changes, for example to
 	* track unsaved changes in an editor. */

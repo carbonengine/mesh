@@ -72,6 +72,7 @@ private:
 	void DrawLayout();
 	void DrawBreadcrumb();
 	void DrawSyncGroupToggle();
+	void DrawShownPoseBar();
 	/** Fits the open graph or state machine into the view. */
 	void FrameView( bool selectionOnly );
 	void DrawStatusBar();

@@ -19,6 +19,16 @@ constexpr float EVALUATED_STRIPE_OPACITY = 0.2f;
 /** Thickness of active edges and transitions in graph units, like the normal thickness of the canvases. */
 constexpr float ACTIVE_THICKNESS = 3.5f;
 
+/** Color of the edges carrying the shown pose, and of the text telling which pose is shown. */
+constexpr ImU32 SHOWN_POSE_COLOR = IM_COL32( 90, 200, 255, 255 );
+
+/** Background color of the graph and state machine canvases. */
+constexpr ImU32 CANVAS_BACKGROUND_COLOR = IM_COL32( 30, 30, 34, 255 );
+
+/** Fades a color of a node, edge or state that doesn't contribute to the output, or to the shown pose, into the canvas
+* background. Keeps it opaque so that edges don't show through. */
+[[nodiscard]] ImU32 FadeIfUnused( ImU32 color, bool used );
+
 /** Returns a color with the hue and saturation of color, its brightness (HSV value) multiplied by brightness and the
 * given opacity. */
 [[nodiscard]] ImU32 ScaleBrightness( ImU32 color, float brightness, float opacity );

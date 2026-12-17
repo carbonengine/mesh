@@ -75,7 +75,7 @@ void SyncHighlight::AddGraph( const Document& document, const PreviewController&
 			{
 				continue;
 			}
-			const auto location = document.LocateExported( graph, node );
+			const auto location = preview.Locate( document, graph, node );
 			if( location && preview.IsSyncLeader( document.GetNetwork(), *location ) )
 			{
 				m_leaders.insert( MakeKey( graph, node, NO_STATE ) );

@@ -868,6 +868,25 @@ own data, such as node positions, in their own files. CAN files don't store such
     std::vector<uint8_t> file;
     builder.Save( file );
 
+Copying Networks
+^^^^^^^^^^^^^^^^
+
+``AnimationNetworkBuilder::CopyFrom`` replaces a network with a copy of another one. Nodes keep their handles in the
+copy, and their subgraphs and state graphs are found with the same handles, so a tool can change the copy and still
+match its nodes to the original. CanEdit uses this to preview the pose of any edge: it connects the edge to the output
+of a copy and evaluates the copy, while the edited network stays unchanged.
+
+.. code-block:: cpp
+
+    cmf::AnimationNetworkBuilder preview( loader );
+    preview.CopyFrom( builder );
+    auto& root = preview.GetRootGraph();
+    root.Disconnect( { root.GetOutputNode(), 0 } );
+    root.Connect( { sampleNode, 0 }, { root.GetOutputNode(), 0 } ); // sampleNode is a handle from builder
+
+The copy requests its assets through its own loader; with a loader that keeps loaded files, such as the editor
+loaders, they are available right away.
+
 Node Types
 ^^^^^^^^^^
 

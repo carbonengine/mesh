@@ -99,7 +99,8 @@ std::string DescribeEvent( std::string_view name, std::string_view stringArgumen
 PreviewController::PreviewController( std::shared_ptr<Renderer> renderer, editorcommon::FileAssetLoader& loader ) :
 	m_loader( &loader ),
 	m_scene( std::move( renderer ) ),
-	m_network( loader )
+	m_network( loader ),
+	m_posePreview( loader )
 {
 }
 
@@ -118,6 +119,9 @@ void PreviewController::Reload()
 	m_network.Load( {} );
 	m_builtGeneration = 0;
 	m_seenGeneration = 0;
+	m_posePreview.Clear();
+	m_previewPose.reset();
+	m_networkPose.reset();
 }
 
 void PreviewController::UpdateModel( Document& document )
@@ -253,7 +257,30 @@ void PreviewController::LogEvent( char kind, std::string text )
 	m_events.push_back( { m_time, kind, std::move( text ) } );
 }
 
-void PreviewController::UpdateNetwork( Document& document )
+void PreviewController::UpdatePosePreview( const Document& document, const std::optional<ShownPose>& shownPose )
+{
+	if( !shownPose )
+	{
+		if( m_previewPose )
+		{
+			m_posePreview.Clear();
+			m_previewPose.reset();
+		}
+		return;
+	}
+	// Built right away, unlike the runtime network, so that the canvases always show which nodes contribute
+	const auto generation = document.GetNetwork().GetGeneration();
+	if( m_previewPose == shownPose && m_previewGeneration == generation )
+	{
+		return;
+	}
+	m_previewPose = shownPose;
+	m_previewGeneration = generation;
+	// A shown pose that can't be built shows the network output; the application stops showing invalid poses
+	static_cast<void>( m_posePreview.Build( document, *shownPose ) );
+}
+
+void PreviewController::UpdateNetwork( Document& document, const std::optional<ShownPose>& shownPose )
 {
 	const auto& builder = document.GetNetwork();
 	const auto generation = builder.GetGeneration();
@@ -262,17 +289,21 @@ void PreviewController::UpdateNetwork( Document& document )
 		m_seenGeneration = generation;
 		m_changeTime = ImGui::GetTime();
 	}
-	if( generation == m_builtGeneration || ImGui::GetTime() - m_changeTime < REBUILD_DELAY || builder.HasPendingAssets() )
+	// Showing another pose rebuilds right away; edits wait until they pause
+	const bool poseChanged = shownPose != m_networkPose;
+	if( ( !poseChanged && ( generation == m_builtGeneration || ImGui::GetTime() - m_changeTime < REBUILD_DELAY ) ) || builder.HasPendingAssets() )
 	{
 		return;
 	}
 	m_builtGeneration = generation;
+	m_networkPose = shownPose;
 	m_instance.reset();
 	m_debugView = {};
 	m_signals.clear();
+	const auto& source = shownPose && m_posePreview.IsBuilt() ? m_posePreview.GetNetwork() : builder;
 	// A network that can't be saved, for example because an embedded animation is missing, shows the rest pose
 	std::vector<uint8_t> file;
-	if( !builder.Save( file ) || !m_network.Load( std::move( file ) ) )
+	if( !source.Save( file ) || !m_network.Load( std::move( file ) ) )
 	{
 		return;
 	}
@@ -308,10 +339,11 @@ void PreviewController::ApplyPose( const cmf::AnimationNetworkBuilder& builder )
 	m_scene.ApplyPose( m_pose, m_blendShapeNames, blendShapeWeights );
 }
 
-void PreviewController::Update( float deltaTime, Document& document )
+void PreviewController::Update( float deltaTime, Document& document, const std::optional<ShownPose>& shownPose )
 {
 	UpdateModel( document );
-	UpdateNetwork( document );
+	UpdatePosePreview( document, shownPose );
+	UpdateNetwork( document, shownPose );
 	if( m_instance && !m_instance->IsValid() )
 	{
 		m_instance.reset();
@@ -462,6 +494,46 @@ bool PreviewController::IsShown( char kind ) const
 bool PreviewController::IsNetworkReady() const
 {
 	return m_network.IsReady();
+}
+
+bool PreviewController::IsShowingPose() const
+{
+	return m_previewPose.has_value() && m_posePreview.IsBuilt();
+}
+
+std::optional<NodeLocation> PreviewController::Locate( const Document& document, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const
+{
+	if( !m_networkPose )
+	{
+		return document.LocateExported( graph, node );
+	}
+	// The network of the shown pose is built again as soon as the network changes; the queries reject locations once
+	// the network changed since the runtime network was built
+	if( m_previewPose != m_networkPose || !m_posePreview.IsBuilt() )
+	{
+		return std::nullopt;
+	}
+	return m_posePreview.LocateExported( graph, node );
+}
+
+bool PreviewController::IsNodeShown( const Document& document, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const
+{
+	return IsShowingPose() ? m_posePreview.IsNodeUsed( graph, node ) : document.IsNodeUsed( graph, node );
+}
+
+bool PreviewController::IsStateShown( const Document& document, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, uint32_t state ) const
+{
+	if( !IsShowingPose() )
+	{
+		return true;
+	}
+	const auto* stateGraph = graph.GetStateGraph( node, state );
+	return stateGraph != nullptr && IsNodeShown( document, *stateGraph, stateGraph->GetOutputNode() );
+}
+
+bool PreviewController::AreTransitionsShown( const Document& document, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const
+{
+	return !IsShowingPose() || ( IsNodeShown( document, graph, node ) && !m_posePreview.GetPinnedState( graph, node ).has_value() );
 }
 
 uint32_t PreviewController::GetCurrentState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location ) const

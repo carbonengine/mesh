@@ -309,6 +309,30 @@ While the preview plays, the graphs show which parts of the network make the pos
 * A state machine that doesn't contribute to the pose highlights none of its transitions. Seeking on the timeline, or
   restarting, shows the transitions still blending at the new time but no fades for the transitions taken on the way.
 
+Showing the Pose of an Edge
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Right-click an edge that carries a pose and choose **Show Pose** to see the pose flowing through that edge in the
+preview instead of the output of the network, for example to check one input of a blend. All edges from the same
+output carry the same pose and are drawn in blue.
+
+While a pose is shown:
+
+* Nodes and edges that don't contribute to the shown pose are faded, like unconnected nodes. Hovering such a node says
+  so; its problems are still reported, because it is still exported. Inside a subgraph or state that contributes, all
+  connected nodes contribute.
+* A pose inside a state is shown as if the state machine were always in that state: it starts in the state and takes
+  no transitions. In its state machine view, the other states and all transitions are faded.
+* The bar below the breadcrumb and the line above the preview tell which pose is shown. **Go to** opens the graph of
+  the edge and selects its source node; **Exit** or Esc shows the output of the network again. Choosing **Show Pose**
+  on a shown edge does too.
+* The network can be edited as usual, and the preview follows the edits. Active paths, current states and the blend
+  space markers show what happens in the shown pose. Playback keeps its time and parameter values when a pose is shown
+  or hidden.
+
+The editor stops showing the pose when its output is deleted or loses its last edge. The shown pose isn't saved in the
+document and isn't part of the undo history; undo and redo keep it where they can.
+
 Keyboard and Mouse
 ^^^^^^^^^^^^^^^^^^
 
@@ -341,6 +365,8 @@ Keyboard and Mouse
       - New, open, save, save as
     * - Ctrl+E, Ctrl+Shift+E
       - Export, export as
+    * - Esc
+      - Stop showing the pose of an edge (see `Showing the Pose of an Edge`_)
 
 **Edit > Auto Arrange** lays out the open graph automatically, or arranges the states of the open state machine in a
 grid. It is also applied to nodes without a position when a

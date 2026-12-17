@@ -2,6 +2,7 @@
 
 #include "application.h"
 
+#include "activityHighlight.h"
 #include "blendSpaces.h"
 #include "networkDialogs.h"
 #include "userSettings.h"
@@ -71,6 +72,21 @@ std::string JoinLines( const std::vector<std::string>& lines )
 	return text;
 }
 
+/** Describes a shown pose: the title of the node and, for nodes with several outputs, the name of the output. */
+std::string DescribeShownPose( const Document& document, const ShownPose& pose )
+{
+	const auto* graph = document.FindGraph( pose.graph );
+	if( graph == nullptr || !graph->IsValid( pose.output.node ) )
+	{
+		return "?";
+	}
+	auto text = GetNodeTitle( *graph, pose.output.node );
+	if( graph->GetOutputCount( pose.output.node ) > 1 )
+	{
+		text += " > " + graph->GetOutputName( pose.output );
+	}
+	return text;
+}
 }
 
 Application::Application()
@@ -332,7 +348,14 @@ void Application::Run()
 		{
 			m_session->EndEdit();
 		}
-		m_preview->Update( deltaTime, *m_document );
+		// The shown output may have been removed or disconnected; picking up an edge only disconnects it during the drag
+		const auto& shownPose = m_session->GetShownPose();
+		if( shownPose && !m_canvas->IsInteracting() && !IsShownPoseValid( *m_document, *shownPose ) )
+		{
+			m_session->HidePose();
+			m_context.SetStatus( "Stopped showing the pose: its output was removed or disconnected" );
+		}
+		m_preview->Update( deltaTime, *m_document, m_session->GetShownPose() );
 		if( m_highlightSyncGroups )
 		{
 			m_syncHighlight.Update( *m_document, *m_preview );
@@ -553,6 +576,11 @@ void Application::HandleGlobalShortcuts()
 	if( ImGui::Shortcut( ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_E, ImGuiInputFlags_RouteGlobal ) )
 	{
 		ExportDocument( true );
+	}
+	// Escape closes open popups first
+	if( m_session->GetShownPose() && !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId ) && ImGui::IsKeyPressed( ImGuiKey_Escape, false ) )
+	{
+		m_session->HidePose();
 	}
 	if( !ImGui::GetIO().WantTextInput )
 	{
@@ -838,6 +866,38 @@ void Application::DrawBreadcrumb()
 	}
 }
 
+// Tells which pose the preview shows, below the breadcrumb, with buttons that open its graph and stop showing it
+void Application::DrawShownPoseBar()
+{
+	const auto& pose = m_session->GetShownPose();
+	if( !pose )
+	{
+		return;
+	}
+	ImGui::TextColored( ImGui::ColorConvertU32ToFloat4( SHOWN_POSE_COLOR ), "Showing pose: %s", DescribeShownPose( *m_document, *pose ).c_str() );
+	ImGui::SameLine();
+	if( ImGui::SmallButton( "Go to" ) )
+	{
+		const auto target = *pose;
+		m_session->OpenGraph( target.graph );
+		m_session->Select( target.output.node );
+		FrameView( true );
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Open the graph of the shown output and select its node" );
+	}
+	ImGui::SameLine();
+	if( ImGui::SmallButton( "Exit##shownPose" ) )
+	{
+		m_session->HidePose();
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Show the output of the network in the preview again (Esc)" );
+	}
+}
+
 // Toggles the sync group highlighting mode; placed at the right end of the breadcrumb row
 void Application::DrawSyncGroupToggle()
 {
@@ -937,6 +997,7 @@ void Application::DrawLayout()
 	ImGui::BeginChild( "##center", { centerWidth, mainHeight }, panelFlags, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse );
 	DrawBreadcrumb();
 	DrawSyncGroupToggle();
+	DrawShownPoseBar();
 	ImGui::Spacing();
 	if( m_session->GetStateMachine().IsSet() )
 	{
@@ -985,6 +1046,15 @@ void Application::DrawLayout()
 		const auto maxPreview = height - settings.parametersHeight - settings.signalsHeight - eventsHeight - MIN_PANEL_SIZE;
 		settings.previewHeight = std::clamp( settings.previewHeight, MIN_PANEL_SIZE, std::max( MIN_PANEL_SIZE, maxPreview ) );
 		ImGui::BeginChild( "Preview", { 0.f, settings.previewHeight * scale }, panelFlags, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse );
+		if( const auto& pose = m_session->GetShownPose() )
+		{
+			ImGui::TextColored( ImGui::ColorConvertU32ToFloat4( SHOWN_POSE_COLOR ), "Pose: %s", DescribeShownPose( *m_document, *pose ).c_str() );
+			ImGui::SameLine();
+			if( ImGui::SmallButton( "Exit##previewPose" ) )
+			{
+				m_session->HidePose();
+			}
+		}
 		m_preview->DrawViewport();
 		ImGui::EndChild();
 		Splitter( "##previewSplitter", false, rightWidth, settings.previewHeight, MIN_PANEL_SIZE, maxPreview );

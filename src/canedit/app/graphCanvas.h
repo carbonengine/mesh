@@ -88,6 +88,11 @@ private:
 	void ZoomAt( ImVec2 screenPosition, float factor );
 
 	void DrawGrid( ImDrawList& drawList ) const;
+	/** Returns true if a node contributes to what the preview shows (see PreviewController::IsNodeShown); other nodes
+	* and their edges are faded. */
+	[[nodiscard]] bool IsNodeShown( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;
+	/** Returns true if the output is the output whose pose the preview shows. */
+	[[nodiscard]] bool IsShownPose( cmf::AnimationSocketRef output ) const;
 	/** Returns how the pose of an edge contributes to the output of the preview, or nothing while highlighting active
 	* paths is off. */
 	[[nodiscard]] cmf::AnimationNetworkDebugView::InputWeight GetEdgeWeight( const cmf::AnimationGraphBuilder& graph, const cmf::AnimationEdge& edge ) const;
@@ -101,6 +106,7 @@ private:
 	void DrawContextMenus( cmf::AnimationGraphBuilder& graph );
 	void DrawCanvasMenu( cmf::AnimationGraphBuilder& graph );
 	void DrawNodeMenu( const cmf::AnimationGraphBuilder& graph );
+	void DrawEdgeMenu( const cmf::AnimationGraphBuilder& graph );
 	void DrawConnectMenu( const cmf::AnimationGraphBuilder& graph );
 	void DrawNodeTooltip( const cmf::AnimationGraphBuilder& graph ) const;
 	/** Lists node types that can be added; returns the chosen one. */
@@ -133,6 +139,8 @@ private:
 
 	// Context menus
 	std::optional<cmf::AnimationNodeId> m_contextNode;
+	/** Edge of the edge menu, identified by its input socket. */
+	std::optional<cmf::AnimationSocketRef> m_contextEdge;
 	Vec2 m_contextPosition{};
 	std::optional<Socket> m_pendingConnection;
 	std::string m_menuFilter;

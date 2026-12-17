@@ -16,6 +16,8 @@ set(CANEDIT_CORE_SOURCES
     history.h
     networkJson.cpp
     networkJson.h
+    posePreview.cpp
+    posePreview.h
     runtimeAnimations.cpp
     runtimeAnimations.h
     session.cpp

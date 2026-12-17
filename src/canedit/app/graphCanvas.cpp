@@ -69,10 +69,7 @@ constexpr float FILTER_WIDTH = 12.f;
 constexpr float MESSAGE_LINE_OFFSET = 1.5f;
 constexpr float HALF = 0.5f;
 constexpr size_t LABEL_BUFFER_SIZE = 32;
-/** How far the colors of unused nodes, which are not exported, are faded into the background. */
-constexpr float UNUSED_FADE = 0.6f;
 
-constexpr ImU32 BACKGROUND_COLOR = IM_COL32( 30, 30, 34, 255 );
 constexpr ImU32 GRID_COLOR = IM_COL32( 50, 50, 56, 255 );
 constexpr ImU32 NODE_BODY_COLOR = IM_COL32( 48, 48, 54, 245 );
 constexpr ImU32 NODE_BORDER_COLOR = IM_COL32( 15, 15, 15, 255 );
@@ -83,19 +80,6 @@ constexpr ImU32 ERROR_COLOR = IM_COL32( 230, 70, 60, 255 );
 constexpr ImU32 WARNING_COLOR = IM_COL32( 240, 170, 40, 255 );
 constexpr ImU32 BOX_FILL_COLOR = IM_COL32( 90, 140, 255, 40 );
 constexpr ImU32 BOX_BORDER_COLOR = IM_COL32( 90, 140, 255, 200 );
-
-// Fades a color of an unused node or edge into the background; keeps it opaque so that edges don't show through
-ImU32 FadeIfUnused( ImU32 color, bool used )
-{
-	if( used )
-	{
-		return color;
-	}
-	const auto from = ImGui::ColorConvertU32ToFloat4( color );
-	const auto to = ImGui::ColorConvertU32ToFloat4( BACKGROUND_COLOR );
-	const auto mix = []( float a, float b ) { return a + ( b - a ) * UNUSED_FADE; };
-	return ImGui::ColorConvertFloat4ToU32( { mix( from.x, to.x ), mix( from.y, to.y ), mix( from.z, to.z ), from.w } );
-}
 
 ImVec2 Add( ImVec2 a, ImVec2 b )
 {
@@ -570,6 +554,12 @@ void GraphCanvas::HandleRightButton( ImVec2 mouse )
 			m_contextNode = m_hoveredNode;
 			ImGui::OpenPopup( "NodeMenu" );
 		}
+		else if( const auto source = m_hoveredEdge ? m_context->session->GetGraph().GetConnection( *m_hoveredEdge ) : std::nullopt; source && m_context->session->GetGraph().GetOutputType( *source ) == cmf::AnimationSocketType::Pose )
+		{
+			// Only pose edges have a menu
+			m_contextEdge = m_hoveredEdge;
+			ImGui::OpenPopup( "EdgeMenu" );
+		}
 		else
 		{
 			m_menuFilter.clear();
@@ -796,7 +786,7 @@ void GraphCanvas::PasteFromClipboard()
 
 void GraphCanvas::DrawGrid( ImDrawList& drawList ) const
 {
-	drawList.AddRectFilled( m_origin, Add( m_origin, m_size ), BACKGROUND_COLOR );
+	drawList.AddRectFilled( m_origin, Add( m_origin, m_size ), CANVAS_BACKGROUND_COLOR );
 	const auto spacing = GRID_SPACING * m_view.zoom;
 	if( spacing < MIN_GRID_SPACING )
 	{
@@ -823,8 +813,21 @@ cmf::AnimationNetworkDebugView::InputWeight GraphCanvas::GetEdgeWeight( const cm
 	{
 		return {};
 	}
-	const auto location = document.LocateExported( graph, edge.to.node );
+	const auto location = m_context->preview->Locate( document, graph, edge.to.node );
 	return location ? m_context->preview->GetInputWeight( document.GetNetwork(), *location, edge.to.socket ) : cmf::AnimationNetworkDebugView::InputWeight{};
+}
+
+bool GraphCanvas::IsNodeShown( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const
+{
+	const auto& document = *m_context->document;
+	return m_context->preview != nullptr ? m_context->preview->IsNodeShown( document, graph, node ) : document.IsNodeUsed( graph, node );
+}
+
+bool GraphCanvas::IsShownPose( cmf::AnimationSocketRef output ) const
+{
+	const auto& session = *m_context->session;
+	const auto& pose = session.GetShownPose();
+	return pose && pose->output == output && pose->graph == session.GetGraphPath();
 }
 
 void GraphCanvas::DrawEdges( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph ) const
@@ -841,8 +844,9 @@ void GraphCanvas::DrawEdges( ImDrawList& drawList, const cmf::AnimationGraphBuil
 		const bool selected = selectedEdge && *selectedEdge == edge.to;
 		const bool hovered = m_hoveredEdge && *m_hoveredEdge == edge.to;
 		// Edges to used nodes come from used nodes, so the target tells whether the edge is used
-		auto color = FadeIfUnused( GetSocketColor( graph.GetOutputType( edge.from ) ), document.IsNodeUsed( graph, edge.to.node ) );
-		auto thickness = selected || hovered ? SELECTED_EDGE_THICKNESS : EDGE_THICKNESS;
+		const bool shownPose = IsShownPose( edge.from );
+		auto color = shownPose ? SHOWN_POSE_COLOR : FadeIfUnused( GetSocketColor( graph.GetOutputType( edge.from ) ), IsNodeShown( graph, edge.to.node ) );
+		auto thickness = selected || hovered || shownPose ? SELECTED_EDGE_THICKNESS : EDGE_THICKNESS;
 		// Edges whose pose contributes to the output of the preview get thicker, with stripes moving over them that are
 		// as opaque as the pose weighs; edges whose pose is computed without contributing get faint stripes that don't
 		// move
@@ -880,7 +884,7 @@ void GraphCanvas::DrawNode( ImDrawList& drawList, const cmf::AnimationGraphBuild
 	const auto rounding = NODE_ROUNDING * zoom;
 	const ImVec2 headerMax = { node.max.x, node.min.y + HEADER_HEIGHT * zoom };
 	const bool used = m_context->document->IsNodeUsed( graph, node.id );
-	bool bright = used;
+	bool bright = IsNodeShown( graph, node.id );
 
 	// The sync group highlighting mode colors the samples by group and fades the nodes that don't contain any
 	auto headerColor = GetNodeColor( data->type );
@@ -1071,12 +1075,18 @@ void GraphCanvas::DrawNodeTooltip( const cmf::AnimationGraphBuilder& graph ) con
 		ImGui::SetTooltip( "%s", UNUSED_NODE_HINT );
 		return;
 	}
+	// Problems of nodes outside the shown pose still matter, because the nodes are exported
+	const bool shown = IsNodeShown( graph, *m_hoveredNode );
 	const auto issues = DiagnoseNode( graph, *m_hoveredNode );
-	if( issues.errors.empty() && issues.warnings.empty() )
+	if( issues.errors.empty() && issues.warnings.empty() && shown )
 	{
 		return;
 	}
 	ImGui::BeginTooltip();
+	if( !shown )
+	{
+		ImGui::TextUnformatted( NOT_SHOWN_NODE_HINT );
+	}
 	for( const auto& error : issues.errors )
 	{
 		ImGui::TextColored( ImGui::ColorConvertU32ToFloat4( ERROR_COLOR ), "%s", error.c_str() );
@@ -1175,6 +1185,7 @@ void GraphCanvas::DrawContextMenus( cmf::AnimationGraphBuilder& graph )
 {
 	DrawCanvasMenu( graph );
 	DrawNodeMenu( graph );
+	DrawEdgeMenu( graph );
 	DrawConnectMenu( graph );
 }
 
@@ -1268,6 +1279,37 @@ void GraphCanvas::DrawNodeMenu( const cmf::AnimationGraphBuilder& graph )
 		session.DeleteSelection();
 	}
 	ImGui::EndDisabled();
+	ImGui::EndPopup();
+}
+
+void GraphCanvas::DrawEdgeMenu( const cmf::AnimationGraphBuilder& graph )
+{
+	if( !ImGui::BeginPopup( "EdgeMenu" ) )
+	{
+		return;
+	}
+	auto& session = *m_context->session;
+	const auto source = m_contextEdge && graph.IsValid( m_contextEdge->node ) ? graph.GetConnection( *m_contextEdge ) : std::nullopt;
+	if( !source )
+	{
+		// The edge was removed while the menu was open
+		ImGui::CloseCurrentPopup();
+	}
+	else if( ImGui::MenuItem( "Show Pose", nullptr, IsShownPose( *source ) ) )
+	{
+		if( IsShownPose( *source ) )
+		{
+			session.HidePose();
+		}
+		else
+		{
+			session.ShowPose( { session.GetGraphPath(), *source } );
+		}
+	}
+	if( source && ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Show the pose of this edge in the preview and fade the nodes that don't contribute to it" );
+	}
 	ImGui::EndPopup();
 }
 

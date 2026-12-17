@@ -5,6 +5,7 @@
 #include "clipboard.h"
 #include "document.h"
 #include "history.h"
+#include "posePreview.h"
 
 #include <optional>
 #include <string>
@@ -91,6 +92,16 @@ public:
 	[[nodiscard]] const std::optional<uint32_t>& GetSelectedSignal() const;
 	/** Selects a signal by its index in the network; nullopt or an invalid index clears the selection. */
 	void SelectSignal( std::optional<uint32_t> signal );
+
+	// Shown pose: an output whose pose the preview shows instead of the network output. It is not part of the
+	// document or the edit history, but follows undo and redo where it can.
+
+	/** Returns the shown pose, if the preview shows one. It may have become invalid (see IsShownPoseValid). */
+	[[nodiscard]] const std::optional<ShownPose>& GetShownPose() const;
+	/** Shows the pose of an output of a node in the graph at a path in the preview. */
+	void ShowPose( ShownPose pose );
+	/** Shows the output of the network in the preview again. */
+	void HidePose();
 
 	// Edits and history
 
@@ -189,6 +200,7 @@ private:
 	std::optional<uint32_t> m_selectedTransition;
 	std::optional<uint32_t> m_selectedBlendSpaceEntry;
 	std::optional<uint32_t> m_selectedSignal;
+	std::optional<ShownPose> m_shownPose;
 	int m_editDepth = 0;
 	Snapshot m_editStart;
 	uint64_t m_editStartRevision = 0;

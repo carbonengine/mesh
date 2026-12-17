@@ -637,4 +637,104 @@ TEST_F( NetworkFixture, InvalidEmbeddedAssetIsRejected )
 	EXPECT_TRUE( network.GetEmbeddedAssetPaths().empty() );
 }
 
+// Copying
+
+TEST_F( NetworkFixture, CopyKeepsHandlesAndContents )
+{
+	cmf::AnimationNetworkBuilder network( loader );
+	const auto output = SetUpNetwork( network );
+	ASSERT_NE( network.AddParameter( { "speed", 0.5f, 0.f, 1.f } ), cmf::AnimationNetworkBuilder::INVALID_PARAMETER );
+	ASSERT_TRUE( network.SetMetadata( "author", "test" ) );
+	network.SetOwnPath( "networks/own.can" );
+	auto& graph = network.GetRootGraph();
+	// A removed node leaves a slot with a newer generation behind
+	ASSERT_TRUE( graph.RemoveNode( graph.AddNode( cmf::AnimationNodeType::Blend ) ) );
+	const auto reused = graph.AddNode( cmf::AnimationNodeType::Blend );
+	const auto subgraphNode = graph.AddNode( cmf::AnimationNodeType::Subgraph );
+	auto& subgraph = *graph.GetSubgraph( subgraphNode );
+	const auto sample = subgraph.AddNode( cmf::AnimationNodeType::AnimationSample );
+	ASSERT_TRUE( subgraph.SetAnimation( sample, ASSET_PATH, MOVE_ANIMATION ) );
+	const auto subgraphOutput = subgraph.AddNode( cmf::AnimationNodeType::Output );
+	ASSERT_TRUE( subgraph.SetInterfaceSocket( subgraphOutput, "pose", cmf::AnimationSocketType::Pose ) );
+	ASSERT_TRUE( subgraph.Connect( { sample, 0 }, { subgraphOutput, 0 } ) );
+	const auto stateMachine = graph.AddNode( cmf::AnimationNodeType::StateMachine );
+	ASSERT_EQ( graph.AddState( stateMachine, "Idle" ), 0u );
+	auto& state = *graph.GetStateGraph( stateMachine, 0 );
+	const auto stateSample = state.AddNode( cmf::AnimationNodeType::AnimationSample );
+	ASSERT_TRUE( state.SetAnimation( stateSample, ASSET_PATH, LIFT_ANIMATION ) );
+	ASSERT_TRUE( state.Connect( { stateSample, 0 }, { state.AddNode( cmf::AnimationNodeType::Output ), 0 } ) );
+	ASSERT_TRUE( graph.Connect( { subgraphNode, 0 }, { reused, 0 } ) );
+	ASSERT_TRUE( graph.Connect( { stateMachine, 0 }, { reused, 1 } ) );
+	ASSERT_TRUE( graph.Connect( { reused, 0 }, { output, 0 } ) );
+	ASSERT_TRUE( network.IsReady() );
+
+	cmf::AnimationNetworkBuilder copy( loader );
+	copy.GetRootGraph().AddNode( cmf::AnimationNodeType::Output );
+	copy.CopyFrom( network );
+
+	const auto& copiedGraph = copy.GetRootGraph();
+	EXPECT_EQ( copiedGraph.GetNodes(), graph.GetNodes() );
+	EXPECT_EQ( copiedGraph.GetEdges().size(), graph.GetEdges().size() );
+	EXPECT_EQ( copiedGraph.GetConnection( { output, 0 } ), ( cmf::AnimationSocketRef{ reused, 0 } ) );
+	ASSERT_NE( copiedGraph.GetSubgraph( subgraphNode ), nullptr );
+	EXPECT_EQ( copiedGraph.GetSubgraph( subgraphNode )->GetInterfaceOutputs(), std::vector<cmf::AnimationNodeId>{ subgraphOutput } );
+	EXPECT_EQ( copiedGraph.GetSubgraph( subgraphNode )->GetParent(), &copiedGraph );
+	ASSERT_NE( copiedGraph.GetStateGraph( stateMachine, 0 ), nullptr );
+	EXPECT_EQ( copiedGraph.GetStateGraph( stateMachine, 0 )->GetNodes(), state.GetNodes() );
+	EXPECT_EQ( &copiedGraph.GetStateGraph( stateMachine, 0 )->GetNetwork(), &copy );
+	EXPECT_EQ( copy.GetParameters().size(), 1u );
+	EXPECT_EQ( copy.GetMetadata(), network.GetMetadata() );
+	EXPECT_EQ( copy.GetOwnPath(), network.GetOwnPath() );
+	EXPECT_EQ( copy.GetSkeletonPath(), ASSET_PATH );
+	EXPECT_TRUE( copy.IsReady() );
+	EXPECT_EQ( SaveNetwork( copy ), SaveNetwork( network ) );
+
+	// The copy is independent of the original
+	ASSERT_TRUE( copy.GetRootGraph().Disconnect( { output, 0 } ) );
+	EXPECT_TRUE( graph.GetConnection( { output, 0 } ).has_value() );
+}
+
+TEST_F( NetworkFixture, CopyAcquiresAndReleasesAssets )
+{
+	{
+		cmf::AnimationNetworkBuilder network( loader );
+		SetUpNetwork( network );
+		auto& graph = network.GetRootGraph();
+		const auto subgraphNode = graph.AddNode( cmf::AnimationNodeType::Subgraph );
+		auto& subgraph = *graph.GetSubgraph( subgraphNode );
+		ASSERT_TRUE( subgraph.SetAnimation( subgraph.AddNode( cmf::AnimationNodeType::AnimationSample ), OTHER_PATH, "" ) );
+		{
+			cmf::AnimationNetworkBuilder copy( loader );
+			copy.CopyFrom( network );
+			EXPECT_EQ( loader.GetReferenceBalance( ASSET_PATH ), 2 );
+			EXPECT_EQ( loader.GetReferenceBalance( OTHER_PATH ), 2 );
+			EXPECT_NE( copy.GetAssetData( OTHER_PATH ), nullptr );
+
+			// Copying again releases the assets of the previous copy
+			copy.CopyFrom( network );
+			EXPECT_EQ( loader.GetReferenceBalance( OTHER_PATH ), 2 );
+			copy.CopyFrom( copy );
+			EXPECT_EQ( loader.GetReferenceBalance( OTHER_PATH ), 2 ) << "copying onto itself does nothing";
+		}
+		EXPECT_EQ( loader.GetReferenceBalance( ASSET_PATH ), 1 );
+		EXPECT_EQ( loader.GetReferenceBalance( OTHER_PATH ), 1 );
+	}
+	EXPECT_EQ( loader.GetReferenceBalance( ASSET_PATH ), 0 );
+	EXPECT_EQ( loader.GetReferenceBalance( OTHER_PATH ), 0 );
+}
+
+TEST_F( NetworkFixture, CopyKeepsEmbeddedAssets )
+{
+	cmf::AnimationNetworkBuilder network( loader );
+	const std::string embeddedPath = "embedded/character.cmf";
+	ASSERT_TRUE( network.EmbedAsset( embeddedPath, asset.BuildCmfFile() ) );
+	network.SetSkeleton( embeddedPath, SKELETON_NAME );
+
+	cmf::AnimationNetworkBuilder copy( loader );
+	copy.CopyFrom( network );
+	EXPECT_TRUE( loader.GetRequests().empty() );
+	EXPECT_EQ( copy.GetEmbeddedAssetPaths(), std::vector<std::string>{ embeddedPath } );
+	ASSERT_NE( copy.GetSkeleton(), nullptr );
+	EXPECT_NE( copy.GetSkeleton(), network.GetSkeleton() ) << "the copy has its own embedded data";
+}
 }

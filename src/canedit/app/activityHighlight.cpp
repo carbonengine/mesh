@@ -16,6 +16,8 @@ namespace
 constexpr float STRIPE_LENGTH = 10.f;
 /** Speed of the stripes in screen pixels per second. */
 constexpr double STRIPE_SPEED = 40.0;
+/** How far the colors of unused nodes, edges and states are faded into the background. */
+constexpr float UNUSED_FADE = 0.6f;
 
 ImVec2 Lerp( ImVec2 a, ImVec2 b, float t )
 {
@@ -26,6 +28,23 @@ float Distance( ImVec2 a, ImVec2 b )
 {
 	return std::hypot( b.x - a.x, b.y - a.y );
 }
+
+}
+
+ImU32 FadeIfUnused( ImU32 color, bool used )
+{
+	if( used )
+	{
+		return color;
+	}
+	const auto from = ImGui::ColorConvertU32ToFloat4( color );
+	const auto to = ImGui::ColorConvertU32ToFloat4( CANVAS_BACKGROUND_COLOR );
+	const auto mix = []( float a, float b ) { return a + ( b - a ) * UNUSED_FADE; };
+	return ImGui::ColorConvertFloat4ToU32( { mix( from.x, to.x ), mix( from.y, to.y ), mix( from.z, to.z ), from.w } );
+}
+
+namespace
+{
 
 // Draws the part of a polyline between two distances from its start
 void DrawPathPart( ImDrawList& drawList, const std::vector<ImVec2>& points, const std::vector<float>& distances, float begin, float end, ImU32 color, float thickness )

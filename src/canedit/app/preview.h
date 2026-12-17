@@ -25,7 +25,8 @@ constexpr float DEFAULT_TIMELINE_LENGTH = 10.f;
 /** Evaluates the edited network and shows the result on a skinned model.
 *
 * The network is saved and loaded into a runtime network shortly after it changes. Playback time and parameter
-* values are kept across rebuilds. The models are the preview meshes of the document, drawn together, or the skeleton
+* values are kept across rebuilds. While the session shows the pose of an output, the preview evaluates a network
+* whose output is that output instead (see PosePreview). The models are the preview meshes of the document, drawn together, or the skeleton
 * file when no mesh is set; the skeleton is always drawn when the models have no meshes. */
 class PreviewController
 {
@@ -40,8 +41,9 @@ public:
 
 	/** Applies a resize of the viewport requested in the previous frame. Call before the ImGui frame starts. */
 	void BeginFrame();
-	/** Rebuilds the network after changes, advances playback and poses the model. */
-	void Update( float deltaTime, Document& document );
+	/** Rebuilds the network after changes, advances playback and poses the model. While the shown pose is not valid
+	* (see IsShownPoseValid), the preview shows the output of the network. */
+	void Update( float deltaTime, Document& document, const std::optional<ShownPose>& shownPose );
 	/** Records the skinning compute pass. Call between Renderer::BeginCompute and EndCompute. */
 	void PrePass();
 	/** Renders the scene into the viewport texture. Call after Renderer::BeginRender, before ImGui is rendered. */
@@ -59,9 +61,23 @@ public:
 	void Reload();
 
 	[[nodiscard]] bool IsNetworkReady() const;
+	/** Returns true while the preview evaluates the network of a shown pose. */
+	[[nodiscard]] bool IsShowingPose() const;
+	/** Returns the location of a node of the document in the network the preview evaluates, to pass to the queries
+	* below, or nullopt if the preview doesn't evaluate the node. */
+	[[nodiscard]] std::optional<NodeLocation> Locate( const Document& document, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;
+	/** Returns true if a node contributes to what the preview shows: the shown pose, or the output of the network if
+	* no pose is shown (see Document::IsNodeUsed). */
+	[[nodiscard]] bool IsNodeShown( const Document& document, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;
+	/** Returns true if a state of a StateMachine node contributes to what the preview shows. All states do if no
+	* pose is shown. */
+	[[nodiscard]] bool IsStateShown( const Document& document, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, uint32_t state ) const;
+	/** Returns true if the transitions of a StateMachine node can be taken in what the preview shows. All can if no
+	* pose is shown. */
+	[[nodiscard]] bool AreTransitionsShown( const Document& document, const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node ) const;
 	/** Returns the current state of a StateMachine node in the preview, or AnimationNetworkDebugView::INVALID_STATE.
-	* The node is identified by its location in the save layout of the builder, so the preview must have been built
-	* from the current state of the builder. */
+	* The node is identified by its location from Locate, so the preview must have been built from the current state
+	* of the builder. */
 	[[nodiscard]] uint32_t GetCurrentState( const cmf::AnimationNetworkBuilder& builder, const NodeLocation& location ) const;
 	/** Returns true if an AnimationSample node leads its sync group in the preview. The node is identified like in
 	* GetCurrentState. */
@@ -120,7 +136,9 @@ private:
 	void UpdateModel( Document& document );
 	/** Loads a model file, preferring an embedded copy. Returns nullptr and sets the error when it can't be loaded. */
 	[[nodiscard]] std::shared_ptr<CmfContent> LoadModel( const cmf::AnimationNetworkBuilder& builder, const std::string& reference, std::string& error ) const;
-	void UpdateNetwork( Document& document );
+	/** Builds the network of the shown pose again when the shown pose or the network changed. */
+	void UpdatePosePreview( const Document& document, const std::optional<ShownPose>& shownPose );
+	void UpdateNetwork( Document& document, const std::optional<ShownPose>& shownPose );
 	/** Creates a new instance at time 0 with the current parameter values. */
 	void StartInstance();
 	void ApplyPose( const cmf::AnimationNetworkBuilder& builder );
@@ -163,6 +181,12 @@ private:
 	uint64_t m_seenGeneration = 0;
 	double m_changeTime = 0.0;
 	std::map<std::string, float> m_parameterValues;
+	/** The network of the shown pose, built for m_previewPose at the network generation m_previewGeneration. */
+	PosePreview m_posePreview;
+	std::optional<ShownPose> m_previewPose;
+	uint64_t m_previewGeneration = 0;
+	/** The shown pose the runtime network was built for. */
+	std::optional<ShownPose> m_networkPose;
 	cmf::SkeletonPose m_pose;
 	/** Blend shapes of the last network that could be evaluated. */
 	std::vector<std::string> m_blendShapeNames;

@@ -184,8 +184,9 @@ void DrawStartArrow( ImDrawList& drawList, ImVec2 min, ImVec2 max, float zoom )
 	DrawArrowHead( drawList, { min.x, centerY }, { 1.f, 0.f }, ARROW_SIZE * zoom, START_COLOR );
 }
 
-// Draws the name of a state centered in its box, with an optional note below it
-void DrawStateText( ImDrawList& drawList, ImVec2 min, ImVec2 max, float zoom, const std::string& title, const char* note )
+// Draws the name of a state centered in its box, with an optional note below it; faded for states outside the shown
+// pose
+void DrawStateText( ImDrawList& drawList, ImVec2 min, ImVec2 max, float zoom, const std::string& title, const char* note, bool shown )
 {
 	auto* font = ImGui::GetFont();
 	const auto fontSize = ImGui::GetFontSize() * zoom;
@@ -193,11 +194,11 @@ void DrawStateText( ImDrawList& drawList, ImVec2 min, ImVec2 max, float zoom, co
 	const ImVec4 clip = { min.x, min.y, max.x, max.y };
 	const auto size = font->CalcTextSizeA( fontSize, FLT_MAX, 0.f, title.c_str() );
 	const auto titleY = note != nullptr ? center.y - size.y : center.y - size.y * HALF;
-	drawList.AddText( font, fontSize, { center.x - size.x * HALF, titleY }, TEXT_COLOR, title.c_str(), nullptr, 0.f, &clip );
+	drawList.AddText( font, fontSize, { center.x - size.x * HALF, titleY }, FadeIfUnused( TEXT_COLOR, shown ), title.c_str(), nullptr, 0.f, &clip );
 	if( note != nullptr )
 	{
 		const auto noteSize = font->CalcTextSizeA( fontSize, FLT_MAX, 0.f, note );
-		drawList.AddText( font, fontSize, { center.x - noteSize.x * HALF, center.y }, DIM_TEXT_COLOR, note, nullptr, 0.f, &clip );
+		drawList.AddText( font, fontSize, { center.x - noteSize.x * HALF, center.y }, FadeIfUnused( DIM_TEXT_COLOR, shown ), note, nullptr, 0.f, &clip );
 	}
 }
 
@@ -784,8 +785,8 @@ void StateMachineCanvas::UpdateTransitionActivity( const cmf::AnimationGraphBuil
 	const auto& document = *m_context->document;
 	const auto* preview = m_context->preview;
 	cmf::AnimationNetworkDebugView::StateMachineState state;
-	const auto location = document.LocateExported( graph, node );
-	const bool known = m_context->settings->highlightActivePaths && preview != nullptr && location && preview->GetStateMachineState( document.GetNetwork(), *location, state );
+	const auto location = preview != nullptr ? preview->Locate( document, graph, node ) : std::nullopt;
+	const bool known = m_context->settings->highlightActivePaths && location && preview->GetStateMachineState( document.GetNetwork(), *location, state );
 	m_transitionActivity.Update( graph, node, preview != nullptr ? preview->GetReplayCount() : 0, known ? &state : nullptr, ImGui::GetTime() );
 }
 
@@ -799,6 +800,8 @@ void StateMachineCanvas::DrawTransitions( ImDrawList& drawList, const cmf::Anima
 	const auto fontSize = ImGui::GetFontSize() * zoom * LABEL_SCALE;
 	// Problems of unused StateMachine nodes are not reported
 	const bool used = m_context->document->IsNodeUsed( graph, node );
+	// While a pose is shown, transitions the preview can't take are faded
+	const bool shown = m_context->preview == nullptr || m_context->preview->AreTransitionsShown( *m_context->document, graph, node );
 	const auto time = ImGui::GetTime();
 	const auto scale = std::max( zoom, HALF );
 	for( const auto& geometry : m_transitions )
@@ -810,7 +813,7 @@ void StateMachineCanvas::DrawTransitions( ImDrawList& drawList, const cmf::Anima
 		// Transitions blending in the preview get thicker, with stripes moving over them, and finished ones fade back
 		const auto activity = m_transitionActivity.Get( geometry.index, time );
 		const float amount = activity.blending ? 1.f : activity.fade;
-		auto color = hasError ? ERROR_COLOR : TRANSITION_COLOR;
+		auto color = FadeIfUnused( hasError ? ERROR_COLOR : TRANSITION_COLOR, shown );
 		color = isHovered ? HOVER_COLOR : color;
 		color = isSelected ? SELECTION_COLOR : color;
 		auto thickness = isSelected || isHovered ? SELECTED_TRANSITION_THICKNESS : TRANSITION_THICKNESS;
@@ -853,7 +856,7 @@ void StateMachineCanvas::DrawTransitions( ImDrawList& drawList, const cmf::Anima
 			const ImVec2 textMin = { labelPosition.x - size.x * HALF, labelPosition.y - size.y * HALF };
 			const auto padding = LABEL_PADDING * zoom;
 			drawList.AddRectFilled( Sub( textMin, { padding, padding } ), Add( Add( textMin, size ), { padding, padding } ), LABEL_BACKGROUND_COLOR, padding );
-			drawList.AddText( font, fontSize, textMin, isSelected ? SELECTION_COLOR : DIM_TEXT_COLOR, label.c_str() );
+			drawList.AddText( font, fontSize, textMin, isSelected ? SELECTION_COLOR : FadeIfUnused( DIM_TEXT_COLOR, shown ), label.c_str() );
 		}
 	}
 }
@@ -870,7 +873,7 @@ void StateMachineCanvas::DrawStates( ImDrawList& drawList, const cmf::AnimationG
 	// Problems of unused StateMachine nodes are not reported
 	const bool used = document.IsNodeUsed( graph, node );
 	auto currentState = cmf::AnimationNetworkDebugView::INVALID_STATE;
-	if( const auto location = document.LocateExported( graph, node ) )
+	if( const auto location = m_context->preview->Locate( document, graph, node ) )
 	{
 		currentState = m_context->preview->GetCurrentState( document.GetNetwork(), *location );
 	}
@@ -882,17 +885,19 @@ void StateMachineCanvas::DrawStates( ImDrawList& drawList, const cmf::AnimationG
 		const bool isHovered = m_hoveredState && *m_hoveredState == state;
 		const bool isStart = state == settings.startState;
 		const bool isCurrent = state == currentState;
+		// While a pose is shown, states that don't contribute to it are faded
+		const bool shown = m_context->preview == nullptr || m_context->preview->IsStateShown( document, graph, node, state );
 		if( isStart )
 		{
 			DrawStartArrow( drawList, geometry.min, geometry.max, zoom );
 		}
 
-		drawList.AddRectFilled( geometry.min, geometry.max, isCurrent ? CURRENT_STATE_COLOR : STATE_BODY_COLOR, rounding );
+		drawList.AddRectFilled( geometry.min, geometry.max, FadeIfUnused( isCurrent ? CURRENT_STATE_COLOR : STATE_BODY_COLOR, shown ), rounding );
 		DrawStateBorder( drawList, geometry.min, geometry.max, rounding, isStart, isHovered, isSelected );
 
 		if( drawText )
 		{
-			DrawStateText( drawList, geometry.min, geometry.max, zoom, GetStateTitle( settings, state ), GetStateNote( isCurrent, isStart ) );
+			DrawStateText( drawList, geometry.min, geometry.max, zoom, GetStateTitle( settings, state ), GetStateNote( isCurrent, isStart ), shown );
 		}
 		if( used && !DiagnoseState( graph, node, state ).empty() )
 		{

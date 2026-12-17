@@ -8,6 +8,7 @@ set(CANEDIT_TEST_SOURCES
     documenttest.cpp
     loadertest.cpp
     main.cpp
+    posepreviewtest.cpp
     referencetest.cpp
     runtimeanimationtest.cpp
     sessiontest.cpp

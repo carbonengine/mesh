@@ -171,6 +171,7 @@ void EditorSession::Reset()
 	m_history.Clear();
 	m_graphPath.clear();
 	ClearAllSelections();
+	m_shownPose.reset();
 	m_editDepth = 0;
 }
 
@@ -528,10 +529,30 @@ void EditorSession::Restore( const Snapshot& snapshot )
 			}
 		}
 	}
+	// The shown pose is found again by location, like the open graph
+	std::vector<PathLocation> shownPath;
+	std::optional<NodeLocation> shownNode;
+	if( m_shownPose )
+	{
+		shownPath = m_document->LocatePath( m_shownPose->graph );
+		const auto* graph = m_document->FindGraph( m_shownPose->graph );
+		shownNode = graph != nullptr && shownPath.size() == m_shownPose->graph.size() ? m_document->Locate( *graph, m_shownPose->output.node ) : std::nullopt;
+	}
 	std::string error;
 	if( !m_document->Deserialize( snapshot.document, error ) )
 	{
 		return;
+	}
+	if( m_shownPose )
+	{
+		const auto socket = m_shownPose->output.socket;
+		m_shownPose.reset();
+		auto path = shownNode ? m_document->FindPath( shownPath ) : GraphPath{};
+		const auto [graph, node] = shownNode ? m_document->Find( *shownNode ) : std::pair<cmf::AnimationGraphBuilder*, cmf::AnimationNodeId>{};
+		if( graph != nullptr && path.size() == shownPath.size() && graph == m_document->FindGraph( path ) )
+		{
+			m_shownPose = ShownPose{ std::move( path ), { node, socket } };
+		}
 	}
 	m_document->SetExportPath( exportPath );
 	const auto layout = network.GetLayout();
@@ -566,6 +587,21 @@ void EditorSession::Restore( const Snapshot& snapshot )
 	{
 		SelectSignal( snapshot.selectedSignal );
 	}
+}
+
+const std::optional<ShownPose>& EditorSession::GetShownPose() const
+{
+	return m_shownPose;
+}
+
+void EditorSession::ShowPose( ShownPose pose )
+{
+	m_shownPose = std::move( pose );
+}
+
+void EditorSession::HidePose()
+{
+	m_shownPose.reset();
 }
 
 void EditorSession::BeginEdit()
