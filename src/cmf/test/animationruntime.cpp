@@ -412,7 +412,7 @@ TEST_F( RuntimeAnimationFixture, AnimationsSharedByInstances )
 TEST_F( RuntimeAnimationFixture, PreparingNeedsBoundCurves )
 {
 	StartRest();
-	const cmf::Animation empty;
+	const cmf::Animation empty{};
 	std::vector<std::string> warnings;
 	EXPECT_EQ( network.PrepareRuntimeAnimation( empty, nullptr, &warnings ), nullptr );
 	EXPECT_FALSE( warnings.empty() );
