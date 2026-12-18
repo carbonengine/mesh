@@ -142,12 +142,7 @@ bool IsShownPoseValid( const Document& document, const ShownPose& pose )
 		return false;
 	}
 	const auto* graph = document.FindGraph( pose.graph );
-	if( graph == nullptr || pose.output.socket >= graph->GetOutputCount( pose.output.node ) || graph->GetOutputType( pose.output ) != cmf::AnimationSocketType::Pose )
-	{
-		return false;
-	}
-	const auto& edges = graph->GetEdges();
-	return std::any_of( edges.begin(), edges.end(), [&pose]( const cmf::AnimationEdge& edge ) { return edge.from == pose.output; } );
+	return graph != nullptr && pose.output.socket < graph->GetOutputCount( pose.output.node ) && graph->GetOutputType( pose.output ) == cmf::AnimationSocketType::Pose;
 }
 
 PosePreview::PosePreview( cmf::AnimationAssetLoader& loader ) :

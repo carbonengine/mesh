@@ -54,6 +54,16 @@ private:
 		std::vector<ImVec2> outputs;
 	};
 
+	/** Screen space geometry of the callout next to the shown output: a pill with an eye and a close button. */
+	struct Callout
+	{
+		ImVec2 min;
+		ImVec2 max;
+		ImVec2 eye;
+		ImVec2 close;
+		float height = 0.f;
+	};
+
 	enum class Mode : uint8_t
 	{
 		None,
@@ -72,6 +82,9 @@ private:
 	[[nodiscard]] const NodeGeometry* FindNode( ImVec2 position ) const;
 	[[nodiscard]] std::optional<cmf::AnimationSocketRef> FindEdge( ImVec2 position ) const;
 	[[nodiscard]] ImVec2 GetSocketPosition( const Socket& socket ) const;
+	/** Returns the callout of the shown output, or nothing if the output is not in the open graph or the view is
+	* zoomed out too far. */
+	[[nodiscard]] std::optional<Callout> GetShownPoseCallout() const;
 
 	void HandleInput( cmf::AnimationGraphBuilder& graph, bool hovered );
 	void UpdateHover( ImVec2 mouse, bool hovered );
@@ -103,10 +116,15 @@ private:
 	void DrawSyncGroupMarks( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, const NodeGeometry& node, const SyncHighlight& highlight, const cmf::AnimationSampleSettings* sample, const std::set<std::string>& containedGroups ) const;
 	static void DrawNodeIssues( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph, const NodeGeometry& node, float zoom, bool drawText );
 	void DrawInteraction( ImDrawList& drawList, const cmf::AnimationGraphBuilder& graph ) const;
+	void DrawShownPoseCallout( ImDrawList& drawList ) const;
 	void DrawContextMenus( cmf::AnimationGraphBuilder& graph );
 	void DrawCanvasMenu( cmf::AnimationGraphBuilder& graph );
 	void DrawNodeMenu( const cmf::AnimationGraphBuilder& graph );
-	void DrawEdgeMenu( const cmf::AnimationGraphBuilder& graph );
+	void DrawSocketMenu( const cmf::AnimationGraphBuilder& graph );
+	/** Adds the Show Pose items of the Pose outputs of a node to the open menu. */
+	void DrawShowPoseItems( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
+	/** Adds a checkable menu item that shows the pose of an output, or stops showing it. */
+	void DrawShowPoseItem( cmf::AnimationSocketRef output, const char* label );
 	void DrawConnectMenu( const cmf::AnimationGraphBuilder& graph );
 	void DrawNodeTooltip( const cmf::AnimationGraphBuilder& graph ) const;
 	/** Lists node types that can be added; returns the chosen one. */
@@ -134,13 +152,16 @@ private:
 	std::optional<Socket> m_hoveredSocket;
 	std::optional<cmf::AnimationNodeId> m_hoveredNode;
 	std::optional<cmf::AnimationSocketRef> m_hoveredEdge;
+	/** True while the mouse is over the callout of the shown output, which covers what is below it. */
+	bool m_calloutHovered = false;
+	bool m_calloutCloseHovered = false;
 	bool m_editStarted = false;
 	bool m_moved = false;
 
 	// Context menus
 	std::optional<cmf::AnimationNodeId> m_contextNode;
-	/** Edge of the edge menu, identified by its input socket. */
-	std::optional<cmf::AnimationSocketRef> m_contextEdge;
+	/** Output of the socket menu. */
+	std::optional<cmf::AnimationSocketRef> m_contextSocket;
 	Vec2 m_contextPosition{};
 	std::optional<Socket> m_pendingConnection;
 	std::string m_menuFilter;

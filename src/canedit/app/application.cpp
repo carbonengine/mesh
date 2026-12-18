@@ -348,12 +348,12 @@ void Application::Run()
 		{
 			m_session->EndEdit();
 		}
-		// The shown output may have been removed or disconnected; picking up an edge only disconnects it during the drag
+		// The node of the shown output may have been removed, or its interface socket may no longer be a pose
 		const auto& shownPose = m_session->GetShownPose();
-		if( shownPose && !m_canvas->IsInteracting() && !IsShownPoseValid( *m_document, *shownPose ) )
+		if( shownPose && !IsShownPoseValid( *m_document, *shownPose ) )
 		{
 			m_session->HidePose();
-			m_context.SetStatus( "Stopped showing the pose: its output was removed or disconnected" );
+			m_context.SetStatus( "Stopped showing the pose: its output was removed" );
 		}
 		m_preview->Update( deltaTime, *m_document, m_session->GetShownPose() );
 		if( m_highlightSyncGroups )

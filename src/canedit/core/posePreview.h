@@ -32,8 +32,8 @@ struct ShownPose
 	}
 };
 
-/** Returns true if the output of a shown pose is a Pose output of a node in a graph of the document and has at least
-* one edge. */
+/** Returns true if the output of a shown pose is a Pose output of a node in a graph of the document. The output
+* doesn't need to be connected. */
 [[nodiscard]] bool IsShownPoseValid( const Document& document, const ShownPose& pose );
 
 /** The network the preview evaluates to show a pose: a copy of the document network whose output is the shown

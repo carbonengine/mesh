@@ -309,12 +309,16 @@ While the preview plays, the graphs show which parts of the network make the pos
 * A state machine that doesn't contribute to the pose highlights none of its transitions. Seeking on the timeline, or
   restarting, shows the transitions still blending at the new time but no fades for the transitions taken on the way.
 
-Showing the Pose of an Edge
-^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Showing the Pose of an Output
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Right-click an edge that carries a pose and choose **Show Pose** to see the pose flowing through that edge in the
-preview instead of the output of the network, for example to check one input of a blend. All edges from the same
-output carry the same pose and are drawn in blue.
+Right-click the output socket of a node that carries a pose and choose **Show Pose** to see that pose in the preview
+instead of the output of the network, for example to check one input of a blend. The context menu of a node offers the
+same, with a submenu when the node has several pose outputs. The output doesn't need to be connected, so the pose of a
+node can be checked before it is wired up.
+
+The shown output gets a blue ring and, next to it, a callout with an eye and a close button; the close button stops
+showing the pose. When the view is zoomed far out, only the ring is drawn.
 
 While a pose is shown:
 
@@ -324,13 +328,13 @@ While a pose is shown:
 * A pose inside a state is shown as if the state machine were always in that state: it starts in the state and takes
   no transitions. In its state machine view, the other states and all transitions are faded.
 * The bar below the breadcrumb and the line above the preview tell which pose is shown. **Go to** opens the graph of
-  the edge and selects its source node; **Exit** or Esc shows the output of the network again. Choosing **Show Pose**
-  on a shown edge does too.
+  the output and selects its node; **Exit**, the close button of the callout or Esc shows the output of the network
+  again. Choosing the checked **Show Pose** of the shown output does too.
 * The network can be edited as usual, and the preview follows the edits. Active paths, current states and the blend
   space markers show what happens in the shown pose. Playback keeps its time and parameter values when a pose is shown
   or hidden.
 
-The editor stops showing the pose when its output is deleted or loses its last edge. The shown pose isn't saved in the
+The editor stops showing the pose when its node is deleted, or when its output no longer carries a pose. The shown pose isn't saved in the
 document and isn't part of the undo history; undo and redo keep it where they can.
 
 Keyboard and Mouse
@@ -366,7 +370,7 @@ Keyboard and Mouse
     * - Ctrl+E, Ctrl+Shift+E
       - Export, export as
     * - Esc
-      - Stop showing the pose of an edge (see `Showing the Pose of an Edge`_)
+      - Stop showing the pose of an output (see `Showing the Pose of an Output`_)
 
 **Edit > Auto Arrange** lays out the open graph automatically, or arranges the states of the open state machine in a
 grid. It is also applied to nodes without a position when a

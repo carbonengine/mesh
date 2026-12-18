@@ -115,6 +115,23 @@ TEST_F( PosePreviewFixture, ShowsAnOutputOfTheRootGraph )
 	EXPECT_TRUE( document.IsNodeUsed( Root(), nodes.move ) );
 }
 
+TEST_F( PosePreviewFixture, ShowsAnUnconnectedOutput )
+{
+	const auto nodes = AddBlend( Root() );
+	ASSERT_TRUE( Root().Connect( { nodes.move, 0 }, { Output(), 0 } ) );
+	ASSERT_TRUE( Root().Disconnect( { nodes.blend, 1 } ) );
+
+	const canedit::ShownPose pose{ {}, { nodes.lift, 0 } };
+	EXPECT_TRUE( canedit::IsShownPoseValid( document, pose ) );
+	const auto result = preview.Build( document, pose );
+	ASSERT_TRUE( result ) << result.error;
+	ExpectLiftPose( Evaluate() );
+
+	EXPECT_TRUE( preview.IsNodeUsed( Root(), nodes.lift ) );
+	EXPECT_FALSE( preview.IsNodeUsed( Root(), nodes.move ) );
+	EXPECT_FALSE( document.IsNodeUsed( Root(), nodes.lift ) ) << "the document is unchanged";
+}
+
 TEST_F( PosePreviewFixture, ShowsAnOutputInASubgraph )
 {
 	const auto subgraphNode = Root().AddNode( cmf::AnimationNodeType::Subgraph );
@@ -179,11 +196,10 @@ TEST_F( PosePreviewFixture, InvalidShownPosesAreRejected )
 	Root().AddState( machine, "Idle" );
 	const auto parameter = Root().AddNode( cmf::AnimationNodeType::Parameter );
 
-	EXPECT_FALSE( canedit::IsShownPoseValid( document, { {}, { nodes.blend, 0 } } ) ) << "the output has no edge";
 	EXPECT_FALSE( canedit::IsShownPoseValid( document, { {}, { nodes.lift, 1 } } ) ) << "the socket doesn't exist";
 	EXPECT_FALSE( canedit::IsShownPoseValid( document, { {}, { parameter, 0 } } ) ) << "not a Pose output";
 	EXPECT_FALSE( canedit::IsShownPoseValid( document, { { { machine, canedit::NO_STATE } }, { nodes.lift, 0 } } ) ) << "a state machine view";
-	EXPECT_FALSE( preview.Build( document, { {}, { nodes.blend, 0 } } ) );
+	EXPECT_FALSE( preview.Build( document, { {}, { nodes.lift, 1 } } ) );
 	EXPECT_FALSE( preview.IsBuilt() );
 	EXPECT_FALSE( preview.IsNodeUsed( Root(), nodes.lift ) );
 }

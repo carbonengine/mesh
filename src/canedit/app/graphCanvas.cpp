@@ -81,6 +81,28 @@ constexpr ImU32 WARNING_COLOR = IM_COL32( 240, 170, 40, 255 );
 constexpr ImU32 BOX_FILL_COLOR = IM_COL32( 90, 140, 255, 40 );
 constexpr ImU32 BOX_BORDER_COLOR = IM_COL32( 90, 140, 255, 200 );
 
+// Callout of the shown output
+/** Radius of the ring around the shown output, relative to the socket radius. */
+constexpr float SHOWN_RING_SCALE = 1.7f;
+/** Height of the callout in pixels at zoom 1; it scales with the zoom within the range below. */
+constexpr float CALLOUT_HEIGHT = 20.f;
+constexpr float MIN_CALLOUT_SCALE = 0.8f;
+constexpr float MAX_CALLOUT_SCALE = 1.4f;
+/** Distance of the callout from the shown socket, in pixels at zoom 1. */
+constexpr float CALLOUT_OFFSET = 2.f;
+constexpr float CALLOUT_ICON_THICKNESS = 1.5f;
+/** Sizes of the eye, relative to the callout height. */
+constexpr float EYE_WIDTH = 0.65f;
+constexpr float PUPIL_RADIUS = 0.1f;
+/** Control points of the eye outline, relative to the eye width. */
+constexpr float EYE_CONTROL_X = 0.25f;
+constexpr float EYE_CONTROL_Y = 0.4f;
+/** Half size of the cross of the close button and radius of its hover circle, relative to the callout height. */
+constexpr float CROSS_HALF_SIZE = 0.17f;
+constexpr float CLOSE_HOVER_RADIUS = 0.4f;
+constexpr ImU32 CALLOUT_ICON_COLOR = IM_COL32( 20, 30, 40, 255 );
+constexpr ImU32 CLOSE_HOVER_COLOR = IM_COL32( 255, 255, 255, 110 );
+
 ImVec2 Add( ImVec2 a, ImVec2 b )
 {
 	return { a.x + b.x, a.y + b.y };
@@ -303,6 +325,31 @@ ImVec2 GraphCanvas::GetSocketPosition( const Socket& socket ) const
 	return socket.ref.socket < sockets.size() ? sockets[socket.ref.socket] : node.min;
 }
 
+std::optional<GraphCanvas::Callout> GraphCanvas::GetShownPoseCallout() const
+{
+	const auto& session = *m_context->session;
+	const auto& pose = session.GetShownPose();
+	if( !pose || pose->graph != session.GetGraphPath() || m_view.zoom < MIN_TEXT_ZOOM )
+	{
+		return std::nullopt;
+	}
+	const auto it = m_nodeIndices.find( pose->output.node.index );
+	if( it == m_nodeIndices.end() || m_nodes[it->second].id != pose->output.node || pose->output.socket >= m_nodes[it->second].outputs.size() )
+	{
+		return std::nullopt;
+	}
+	// Above the edges that leave the socket, touching the ring around it
+	const auto socket = m_nodes[it->second].outputs[pose->output.socket];
+	const auto scale = std::clamp( m_view.zoom, MIN_CALLOUT_SCALE, MAX_CALLOUT_SCALE );
+	Callout callout;
+	callout.height = CALLOUT_HEIGHT * scale;
+	callout.min = { socket.x + CALLOUT_OFFSET * scale, socket.y - SOCKET_RADIUS * SHOWN_RING_SCALE * m_view.zoom - callout.height };
+	callout.max = { callout.min.x + callout.height + callout.height, callout.min.y + callout.height };
+	callout.eye = { callout.min.x + callout.height * HALF, callout.min.y + callout.height * HALF };
+	callout.close = { callout.eye.x + callout.height, callout.eye.y };
+	return callout;
+}
+
 std::optional<cmf::AnimationSocketRef> GraphCanvas::FindEdge( ImVec2 position ) const
 {
 	const auto& graph = m_context->session->GetGraph();
@@ -402,6 +449,7 @@ void GraphCanvas::Draw()
 	DrawEdges( drawList, currentGraph );
 	DrawNodes( drawList, currentGraph );
 	DrawInteraction( drawList, currentGraph );
+	DrawShownPoseCallout( drawList );
 	if( const auto* highlight = m_context->syncHighlight )
 	{
 		DrawSyncGroupLegend( drawList, m_origin, Add( m_origin, m_size ), *highlight );
@@ -503,8 +551,17 @@ void GraphCanvas::UpdateHover( ImVec2 mouse, bool hovered )
 	m_hoveredSocket.reset();
 	m_hoveredNode.reset();
 	m_hoveredEdge.reset();
+	m_calloutHovered = false;
+	m_calloutCloseHovered = false;
 	if( !hovered && m_mode != Mode::Connecting )
 	{
+		return;
+	}
+	if( const auto callout = GetShownPoseCallout(); callout && m_mode == Mode::None && mouse.x >= callout->min.x && mouse.x <= callout->max.x && mouse.y >= callout->min.y && mouse.y <= callout->max.y )
+	{
+		const auto closeRadius = callout->height * HALF;
+		m_calloutHovered = true;
+		m_calloutCloseHovered = DistanceSquared( mouse, callout->close ) <= closeRadius * closeRadius;
 		return;
 	}
 	m_hoveredSocket = FindSocket( mouse );
@@ -523,6 +580,17 @@ bool GraphCanvas::HandleIdleInput( cmf::AnimationGraphBuilder& graph, ImVec2 mou
 	if( ImGui::IsMouseClicked( ImGuiMouseButton_Middle ) || ( ImGui::IsMouseClicked( ImGuiMouseButton_Left ) && ImGui::IsKeyDown( ImGuiKey_Space ) ) )
 	{
 		m_mode = Mode::Panning;
+	}
+	else if( m_calloutHovered )
+	{
+		if( m_calloutCloseHovered && ImGui::IsMouseClicked( ImGuiMouseButton_Left ) )
+		{
+			m_context->session->HidePose();
+		}
+		else if( ImGui::IsMouseDragging( ImGuiMouseButton_Right ) )
+		{
+			m_mode = Mode::Panning;
+		}
 	}
 	else if( ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) && m_hoveredNode && m_context->session->CanEnter( *m_hoveredNode ) )
 	{
@@ -545,7 +613,14 @@ void GraphCanvas::HandleRightButton( ImVec2 mouse )
 	if( ImGui::IsMouseReleased( ImGuiMouseButton_Right ) && ImGui::GetMouseDragDelta( ImGuiMouseButton_Right ).x == 0.f && ImGui::GetMouseDragDelta( ImGuiMouseButton_Right ).y == 0.f )
 	{
 		m_contextPosition = ToGraph( mouse );
-		if( m_hoveredNode )
+		const auto& graph = m_context->session->GetGraph();
+		if( m_hoveredSocket && m_hoveredSocket->output && graph.GetOutputType( m_hoveredSocket->ref ) == cmf::AnimationSocketType::Pose )
+		{
+			// Pose outputs have their own menu, which doesn't select the node
+			m_contextSocket = m_hoveredSocket->ref;
+			ImGui::OpenPopup( "SocketMenu" );
+		}
+		else if( m_hoveredNode )
 		{
 			if( !m_context->session->IsSelected( *m_hoveredNode ) )
 			{
@@ -553,12 +628,6 @@ void GraphCanvas::HandleRightButton( ImVec2 mouse )
 			}
 			m_contextNode = m_hoveredNode;
 			ImGui::OpenPopup( "NodeMenu" );
-		}
-		else if( const auto source = m_hoveredEdge ? m_context->session->GetGraph().GetConnection( *m_hoveredEdge ) : std::nullopt; source && m_context->session->GetGraph().GetOutputType( *source ) == cmf::AnimationSocketType::Pose )
-		{
-			// Only pose edges have a menu
-			m_contextEdge = m_hoveredEdge;
-			ImGui::OpenPopup( "EdgeMenu" );
 		}
 		else
 		{
@@ -844,9 +913,8 @@ void GraphCanvas::DrawEdges( ImDrawList& drawList, const cmf::AnimationGraphBuil
 		const bool selected = selectedEdge && *selectedEdge == edge.to;
 		const bool hovered = m_hoveredEdge && *m_hoveredEdge == edge.to;
 		// Edges to used nodes come from used nodes, so the target tells whether the edge is used
-		const bool shownPose = IsShownPose( edge.from );
-		auto color = shownPose ? SHOWN_POSE_COLOR : FadeIfUnused( GetSocketColor( graph.GetOutputType( edge.from ) ), IsNodeShown( graph, edge.to.node ) );
-		auto thickness = selected || hovered || shownPose ? SELECTED_EDGE_THICKNESS : EDGE_THICKNESS;
+		auto color = FadeIfUnused( GetSocketColor( graph.GetOutputType( edge.from ) ), IsNodeShown( graph, edge.to.node ) );
+		auto thickness = selected || hovered ? SELECTED_EDGE_THICKNESS : EDGE_THICKNESS;
 		// Edges whose pose contributes to the output of the preview get thicker, with stripes moving over them that are
 		// as opaque as the pose weighs; edges whose pose is computed without contributing get faint stripes that don't
 		// move
@@ -1010,6 +1078,10 @@ void GraphCanvas::DrawNodeSockets( ImDrawList& drawList, const cmf::AnimationGra
 	{
 		const cmf::AnimationSocketRef ref = { node.id, i };
 		drawList.AddCircleFilled( node.outputs[i], radius, FadeIfUnused( GetSocketColor( graph.GetOutputType( ref ) ), used ) );
+		if( IsShownPose( ref ) )
+		{
+			drawList.AddCircle( node.outputs[i], radius * SHOWN_RING_SCALE, SHOWN_POSE_COLOR, 0, SOCKET_OUTLINE_THICKNESS * std::max( zoom, HALF ) );
+		}
 		if( drawText )
 		{
 			const auto label = graph.GetOutputName( ref );
@@ -1056,13 +1128,67 @@ void GraphCanvas::DrawInteraction( ImDrawList& drawList, const cmf::AnimationGra
 	}
 }
 
+void GraphCanvas::DrawShownPoseCallout( ImDrawList& drawList ) const
+{
+	const auto callout = GetShownPoseCallout();
+	if( !callout )
+	{
+		return;
+	}
+	const auto height = callout->height;
+	const auto thickness = CALLOUT_ICON_THICKNESS * height / CALLOUT_HEIGHT;
+	drawList.AddRectFilled( callout->min, callout->max, SHOWN_POSE_COLOR, height * HALF );
+
+	const auto& eye = callout->eye;
+	const auto eyeWidth = height * EYE_WIDTH;
+	const ImVec2 left = { eye.x - eyeWidth * HALF, eye.y };
+	const ImVec2 right = { eye.x + eyeWidth * HALF, eye.y };
+	const auto controlX = eyeWidth * EYE_CONTROL_X;
+	const auto controlY = eyeWidth * EYE_CONTROL_Y;
+	drawList.PathLineTo( left );
+	drawList.PathBezierCubicCurveTo( { eye.x - controlX, eye.y - controlY }, { eye.x + controlX, eye.y - controlY }, right );
+	drawList.PathBezierCubicCurveTo( { eye.x + controlX, eye.y + controlY }, { eye.x - controlX, eye.y + controlY }, left );
+	drawList.PathStroke( CALLOUT_ICON_COLOR, ImDrawFlags_Closed, thickness );
+	drawList.AddCircleFilled( eye, height * PUPIL_RADIUS, CALLOUT_ICON_COLOR );
+
+	const auto& close = callout->close;
+	if( m_calloutCloseHovered )
+	{
+		drawList.AddCircleFilled( close, height * CLOSE_HOVER_RADIUS, CLOSE_HOVER_COLOR );
+	}
+	const auto cross = height * CROSS_HALF_SIZE;
+	drawList.AddLine( { close.x - cross, close.y - cross }, { close.x + cross, close.y + cross }, CALLOUT_ICON_COLOR, thickness );
+	drawList.AddLine( { close.x - cross, close.y + cross }, { close.x + cross, close.y - cross }, CALLOUT_ICON_COLOR, thickness );
+}
+
 void GraphCanvas::DrawNodeTooltip( const cmf::AnimationGraphBuilder& graph ) const
 {
+	if( const auto& pose = m_context->session->GetShownPose(); m_calloutHovered && pose )
+	{
+		if( m_calloutCloseHovered )
+		{
+			ImGui::SetTooltip( "Stop showing this pose (Esc)" );
+			return;
+		}
+		const auto& output = pose->output;
+		auto name = GetNodeTitle( graph, output.node );
+		if( graph.GetOutputCount( output.node ) > 1 )
+		{
+			name += " > " + graph.GetOutputName( output );
+		}
+		ImGui::SetTooltip( "Shown in the preview: %s", name.c_str() );
+		return;
+	}
 	if( m_hoveredSocket )
 	{
 		const auto& ref = m_hoveredSocket->ref;
 		const auto type = m_hoveredSocket->output ? graph.GetOutputType( ref ) : graph.GetInputType( ref );
 		const auto name = m_hoveredSocket->output ? graph.GetOutputName( ref ) : graph.GetInputName( ref );
+		if( m_hoveredSocket->output && type == cmf::AnimationSocketType::Pose )
+		{
+			ImGui::SetTooltip( "%s (%s)\n%s", name.c_str(), GetSocketTypeName( type ), IsShownPose( ref ) ? "Shown in the preview" : "Right-click to show this pose" );
+			return;
+		}
 		ImGui::SetTooltip( "%s (%s)", name.c_str(), GetSocketTypeName( type ) );
 		return;
 	}
@@ -1185,7 +1311,7 @@ void GraphCanvas::DrawContextMenus( cmf::AnimationGraphBuilder& graph )
 {
 	DrawCanvasMenu( graph );
 	DrawNodeMenu( graph );
-	DrawEdgeMenu( graph );
+	DrawSocketMenu( graph );
 	DrawConnectMenu( graph );
 }
 
@@ -1260,6 +1386,10 @@ void GraphCanvas::DrawNodeMenu( const cmf::AnimationGraphBuilder& graph )
 	{
 		session.EnterSubgraph( *m_contextNode );
 	}
+	if( m_contextNode && graph.IsValid( *m_contextNode ) )
+	{
+		DrawShowPoseItems( graph, *m_contextNode );
+	}
 	ImGui::BeginDisabled( !session.CanEdit() );
 	if( ImGui::MenuItem( "Copy", "Ctrl+C" ) )
 	{
@@ -1282,35 +1412,72 @@ void GraphCanvas::DrawNodeMenu( const cmf::AnimationGraphBuilder& graph )
 	ImGui::EndPopup();
 }
 
-void GraphCanvas::DrawEdgeMenu( const cmf::AnimationGraphBuilder& graph )
+void GraphCanvas::DrawSocketMenu( const cmf::AnimationGraphBuilder& graph )
 {
-	if( !ImGui::BeginPopup( "EdgeMenu" ) )
+	if( !ImGui::BeginPopup( "SocketMenu" ) )
 	{
 		return;
 	}
-	auto& session = *m_context->session;
-	const auto source = m_contextEdge && graph.IsValid( m_contextEdge->node ) ? graph.GetConnection( *m_contextEdge ) : std::nullopt;
-	if( !source )
+	const auto& output = m_contextSocket;
+	if( !output || !graph.IsValid( output->node ) || output->socket >= graph.GetOutputCount( output->node ) || graph.GetOutputType( *output ) != cmf::AnimationSocketType::Pose )
 	{
-		// The edge was removed while the menu was open
+		// The output was removed while the menu was open
 		ImGui::CloseCurrentPopup();
 	}
-	else if( ImGui::MenuItem( "Show Pose", nullptr, IsShownPose( *source ) ) )
+	else
 	{
-		if( IsShownPose( *source ) )
+		DrawShowPoseItem( *output, "Show Pose" );
+	}
+	ImGui::EndPopup();
+}
+
+void GraphCanvas::DrawShowPoseItems( const cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node )
+{
+	std::vector<cmf::AnimationSocketRef> outputs;
+	for( uint32_t socket = 0; socket < graph.GetOutputCount( node ); ++socket )
+	{
+		if( graph.GetOutputType( { node, socket } ) == cmf::AnimationSocketType::Pose )
+		{
+			outputs.push_back( { node, socket } );
+		}
+	}
+	if( outputs.size() == 1 )
+	{
+		DrawShowPoseItem( outputs.front(), "Show Pose" );
+	}
+	else if( !outputs.empty() && ImGui::BeginMenu( "Show Pose" ) )
+	{
+		for( const auto& output : outputs )
+		{
+			DrawShowPoseItem( output, graph.GetOutputName( output ).c_str() );
+		}
+		ImGui::EndMenu();
+	}
+	if( !outputs.empty() )
+	{
+		ImGui::Separator();
+	}
+}
+
+void GraphCanvas::DrawShowPoseItem( cmf::AnimationSocketRef output, const char* label )
+{
+	auto& session = *m_context->session;
+	const bool shown = IsShownPose( output );
+	if( ImGui::MenuItem( label, nullptr, shown ) )
+	{
+		if( shown )
 		{
 			session.HidePose();
 		}
 		else
 		{
-			session.ShowPose( { session.GetGraphPath(), *source } );
+			session.ShowPose( { session.GetGraphPath(), output } );
 		}
 	}
-	if( source && ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
 	{
-		ImGui::SetTooltip( "Show the pose of this edge in the preview and fade the nodes that don't contribute to it" );
+		ImGui::SetTooltip( "Show the pose of this output in the preview and fade the nodes that don't contribute to it" );
 	}
-	ImGui::EndPopup();
 }
 
 void GraphCanvas::DrawConnectMenu( const cmf::AnimationGraphBuilder& graph )
