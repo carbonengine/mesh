@@ -3,6 +3,7 @@
 #pragma once
 
 #include <faLookup.h>
+#include <algorithm>
 #include <vector>
 #include <string>
 
@@ -25,6 +26,14 @@ bool FontAwesomeSlashedButton( const FaIcon& icon, int id = 0, float width = UiC
 void FontAwesomeText( const FaIcon& icon, float width );
 const char* OpenCmfFileDialog();
 
+/**
+ * @brief Reads a step for the last item (a closed combo): mouse wheel while hovered, Left/Right arrows while focused.
+ * Claims the wheel and arrow keys for the item so the window doesn't scroll and ImGui navigation doesn't move.
+ * Call right after the item. One wheel event per frame gives one step, whatever its size.
+ * @return -1 for wheel up or Left, 1 for wheel down or Right, 0 otherwise.
+ */
+int32_t GetComboStep();
+
 template <typename Callable>
 void ComboBox( const char* name, const std::vector<std::string>& items, int32_t selectedIndex, Callable onChange )
 {
@@ -42,7 +51,17 @@ void ComboBox( const char* name, const std::vector<std::string>& items, int32_t 
 		selectedIndex = 0;
 	}
 
-	if( ImGui::BeginCombo( name, items[selectedIndex].c_str() ) )
+	if( !ImGui::BeginCombo( name, items[selectedIndex].c_str() ) )
+	{
+		// Closed combo: mouse wheel (hovered) or Left/Right (focused) step to the previous/next item
+		const int32_t step = GetComboStep();
+		const int32_t newIndex = std::clamp( selectedIndex + step, 0, static_cast<int32_t>( items.size() ) - 1 );
+		if( newIndex != selectedIndex )
+		{
+			onChange( newIndex );
+		}
+	}
+	else
 	{
 		for( int32_t itemIndex = 0; itemIndex < static_cast<int32_t>( items.size() ); ++itemIndex )
 		{

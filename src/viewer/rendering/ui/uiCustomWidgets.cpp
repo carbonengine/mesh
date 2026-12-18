@@ -107,5 +107,40 @@ const char* OpenCmfFileDialog()
 		"CMF Files",
 		0 );
 }
+
+int32_t GetComboStep()
+{
+	const ImGuiID id = ImGui::GetItemID();
+
+	// Hovered: the wheel steps the value. Owning the wheel stops the window under it from scrolling
+	if( ImGui::IsItemHovered() )
+	{
+		ImGui::SetKeyOwner( ImGuiKey_MouseWheelY, id );
+		const float wheel = ImGui::GetIO().MouseWheel;
+		if( wheel != 0.0f )
+		{
+			return wheel > 0.0f ? -1 : 1;
+		}
+	}
+
+	if( !ImGui::IsItemFocused() )
+	{
+		return 0;
+	}
+
+	// Own the keys every frame while focused; keyboard navigation only reads arrows that have no owner
+	ImGui::SetKeyOwner( ImGuiKey_LeftArrow, id );
+	ImGui::SetKeyOwner( ImGuiKey_RightArrow, id );
+
+	if( ImGui::IsKeyPressed( ImGuiKey_LeftArrow, ImGuiInputFlags_Repeat, id ) )
+	{
+		return -1;
+	}
+	if( ImGui::IsKeyPressed( ImGuiKey_RightArrow, ImGuiInputFlags_Repeat, id ) )
+	{
+		return 1;
+	}
+	return 0;
+}
 }
 // NOLINTEND(cppcoreguidelines-pro-type-vararg)
