@@ -427,6 +427,11 @@ void UIGeneralWindow::RenderMeshList( AppState& appState )
 		return;
 	}
 
+	if( meshCount == 0 )
+	{
+		ImGui::SetItemTooltip( "No meshes loaded." );
+	}
+
 	for( int32_t index = 0; index < appState.modelState.meshes.size(); ++index )
 	{
 		const auto& mesh = data->m_cmfData->meshes[index];
@@ -603,7 +608,10 @@ void UIGeneralWindow::RenderAreaList( const cmf::Mesh& mesh, MeshState& meshStat
 
 void UIGeneralWindow::RenderMorphList( const cmf::Mesh& mesh, MeshState& meshState )
 {
-	if( ImGui::TreeNode( "##morphs", "Morphs (%zu)", mesh.morphTargets.targets.size() ) )
+	auto morphCount = mesh.morphTargets.targets.size();
+	const bool disabled = morphCount == 0;
+	ImGui::BeginDisabled( disabled );
+	if( ImGui::TreeNode( "##morphs", "Morphs (%zu)", morphCount ) )
 	{
 		ImGui::AlignTextToFramePadding();
 		ImGui::TextUnformatted( ICON_FA_MAGNIFYING_GLASS.text );
@@ -654,6 +662,12 @@ void UIGeneralWindow::RenderMorphList( const cmf::Mesh& mesh, MeshState& meshSta
 		}
 		ImGui::TreePop();
 	}
+
+	if( disabled )
+	{
+		ImGui::SetItemTooltip( "No morph targets loaded." );
+	}
+	ImGui::EndDisabled();
 }
 
 void UIGeneralWindow::RenderSkeletonList( AppState& appState )
@@ -664,7 +678,7 @@ void UIGeneralWindow::RenderSkeletonList( AppState& appState )
 	std::string header = "Skeletons (" + std::to_string( skeletonCount ) + ")";
 	ImGui::SeparatorText( header.c_str() );
 
-	if( ImGui::BeginTable( "##table", 2 ) )
+	if( skeletonCount > 0 && ImGui::BeginTable( "##table", 2 ) )
 	{
 		ImGui::TableSetupColumn( "", ImGuiTableColumnFlags_WidthFixed );
 		ImGui::TableSetupColumn( "", ImGuiTableColumnFlags_WidthStretch );
@@ -693,6 +707,10 @@ void UIGeneralWindow::RenderSkeletonList( AppState& appState )
 			}
 		} );
 		ImGui::EndTable();
+	}
+	if( skeletonCount == 0 )
+	{
+		ImGui::SetItemTooltip( "No skeletons loaded." );
 	}
 }
 
