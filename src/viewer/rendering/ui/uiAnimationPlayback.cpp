@@ -134,6 +134,28 @@ void UIAnimationPlayback::Render( AppState& appState )
 	ImGui::End();
 }
 
+void UIAnimationPlayback::OnModelLoaded( AppState& appState )
+{
+	m_playing = false;
+	m_currentTime = 0.0f;
+	m_duration = 0.0f;
+
+	const auto& activeAnimationOwner = appState.modelState.activeAnimationOwner.GetValue();
+	const auto& currentAnimation = appState.modelState.currentAnimation.GetValue();
+	if( activeAnimationOwner != nullptr && !currentAnimation.empty() )
+	{
+		const auto& animations = activeAnimationOwner->m_cmfData->animations;
+		const auto* const found = std::find_if( animations.begin(), animations.end(), [&currentAnimation]( const cmf::Animation& animation ) {
+			return cmf::ToStdString( animation.name ) == currentAnimation;
+		} );
+		if( found != animations.end() )
+		{
+			m_duration = found->duration;
+		}
+	}
+	appState.modelState.currentAnimationTime.SetValue( m_currentTime );
+}
+
 void UIAnimationPlayback::UpdateState( AppState& appState )
 {
 	if( m_playing )

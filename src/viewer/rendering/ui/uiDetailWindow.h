@@ -8,6 +8,8 @@ class UIDetailWindow
 {
 public:
 	void Render( AppState& appState, float marginTop, float marginBottom );
+	/// Clears the selection, which points into the data of the previous model
+	void OnModelLoaded( AppState& appState );
 
 private:
 	struct SelectedItem

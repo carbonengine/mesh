@@ -293,6 +293,12 @@ void UIDetailWindow::Render( AppState& appState, float marginTop, float marginBo
 	ImGui::End();
 }
 
+void UIDetailWindow::OnModelLoaded( AppState& appState )
+{
+	m_selectedItem = {};
+	appState.modelState.selectedBones.Clear();
+}
+
 void UIDetailWindow::UpdateSelection( AppState& appState )
 {
 	if( m_selectedItem.type == SelectedItem::SkeletonBones )

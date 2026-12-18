@@ -128,6 +128,12 @@ void UIRenderer::Initialize( GLFWwindow* window, AppState& state )
 		m_graphicsCommandBuffer.SetRenderSize( width, height );
 	} );
 
+	// a new model invalidates what the ui keeps about the previous one
+	state.cmfContent.RegisterCallback( [this]( const std::shared_ptr<CmfContent>&, AppState& appState ) {
+		m_detailWindow.OnModelLoaded( appState );
+		m_animationPlayback.OnModelLoaded( appState );
+	} );
+
 	state.uiScale.RegisterCallback( [this]( float scale, AppState& appState ) {
 		ApplyUiScale( scale );
 		ImGui_ImplVulkan_CreateFontsTexture();
