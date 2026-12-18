@@ -893,7 +893,7 @@ private:
 			const auto& entry = data.entries[e];
 			animations.push_back( NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry ) );
 			inverseBases.push_back( AddInverseBase( entry, animations.back() ) );
-			markers.push_back( GetMarkerSource( ref.scope, entry.assetIndex, entry.animationName ) );
+			markers.push_back( animations.back() ? GetMarkerSource( ref.scope, entry.assetIndex, *animations.back() ) : MarkerSource{} );
 			m_blendSpacePositions.push_back( entry.x );
 		}
 		return AddBlendSpaceOp( ref, info, animations, inverseBases, markers );
@@ -934,7 +934,7 @@ private:
 		{
 			animations.push_back( NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry ) );
 			inverseBases.push_back( AddInverseBase( entry, animations.back() ) );
-			markers.push_back( GetMarkerSource( ref.scope, entry.assetIndex, entry.animationName ) );
+			markers.push_back( animations.back() ? GetMarkerSource( ref.scope, entry.assetIndex, *animations.back() ) : MarkerSource{} );
 			points.push_back( ScaleBlend2DPoint( entry.x, entry.y, data.minX, data.maxX, data.minY, data.maxY ) );
 			m_blendSpacePositions.push_back( 0.f );
 		}
@@ -1498,14 +1498,16 @@ private:
 			sample.graph = ref.graph;
 			sample.node = ref.node;
 		}
-		return AddSample( animation, sample, GetMarkerSource( ref.scope, data.assetIndex, data.animationName ) );
+		return AddSample( animation, sample, GetMarkerSource( ref.scope, data.assetIndex, animation ) );
 	}
 
-	[[nodiscard]] MarkerSource GetMarkerSource( uint32_t scope, uint32_t assetIndex, const String& animationName ) const
+	// Returns the markers of an animation played from an asset. They are found by the name of the animation, not the
+	// name the node gives, which is empty for the first animation of the file.
+	[[nodiscard]] MarkerSource GetMarkerSource( uint32_t scope, uint32_t assetIndex, const Animation& animation ) const
 	{
 		const auto network = m_scopes[scope].network;
 		const auto* file = NetworkAccess::GetMarkers( *m_network, network, assetIndex );
-		const auto* markers = file ? cam::FindAnimationMarkers( *file, ToStdStringView( animationName ) ) : nullptr;
+		const auto* markers = file ? cam::FindAnimationMarkers( *file, ToStdStringView( animation.name ) ) : nullptr;
 		return markers ? MarkerSource{ markers, NetworkAccess::GetAssetPath( *m_network, network, assetIndex ) } : MarkerSource{};
 	}
 

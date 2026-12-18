@@ -423,6 +423,27 @@ TEST_F( EventFixture, BlendSpaceAnimationsReportMarkers )
 	EXPECT_EQ( Update( 1.f ), Log{ "Step" } );
 }
 
+TEST_F( EventFixture, SamplesOfTheFirstAnimationReportItsMarkers )
+{
+	// An empty animation name plays the first animation of the file, Move, with its markers
+	SetMarkers( { { "Step", 0.5f } } );
+	const auto sample = graph.AddNode( cmf::AnimationNodeType::AnimationSample );
+	ExpectOk( graph.SetAnimation( sample, CAM_PATH, "" ) );
+	Start( sample );
+	EXPECT_EQ( Update( 1.f ), Log{ "Step" } );
+}
+
+TEST_F( EventFixture, BlendSpaceAnimationsOfTheFirstAnimationReportItsMarkers )
+{
+	SetMarkers( { { "Step", 0.5f } } );
+	const auto blend = graph.AddNode( cmf::AnimationNodeType::Blend1D );
+	cmf::AnimationBlend1DSettings settings;
+	settings.entries = { { CAM_PATH, "", 0.f }, { ASSET_PATH, LIFT_ANIMATION, 1.f } };
+	ExpectOk( graph.SetBlend1D( blend, settings ) );
+	Start( blend );
+	EXPECT_EQ( Update( 1.f ), Log{ "Step" } );
+}
+
 TEST_F( EventFixture, ListenersCanBeRemovedWhileTheyAreCalled )
 {
 	SetMarkers( { { "Start", 0.f }, { "Step", 0.5f } } );
