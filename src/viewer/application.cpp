@@ -119,10 +119,7 @@ void Application::Initialize()
 		Application* app = reinterpret_cast<Application*>( glfwGetWindowUserPointer( window ) );
 		if( app )
 		{
-			for( int i = 0; i < count; ++i )
-			{
-				app->LoadCmfFile( std::string( paths[i] ) );
-			}
+			app->LoadCmfFiles( std::vector<std::string>( paths, paths + count ) );
 		}
 	} );
 
@@ -252,12 +249,36 @@ void Application::Run()
 
 void Application::LoadCmfFile( const std::string& path )
 {
-	std::shared_ptr<CmfContent> data;
-	if( !m_appState.LoadContent( path, data ).Succeeded() )
+	LoadCmfFiles( { path } );
+}
+
+void Application::LoadCmfFiles( const std::vector<std::string>& paths )
+{
+	std::vector<std::shared_ptr<CmfContent>> loaded;
+	for( const auto& path : paths )
 	{
-		// keep whatever is currently loaded
-		return;
+		std::shared_ptr<CmfContent> data;
+		// failures are recorded in failedLoads, keep going with the other files
+		if( m_appState.LoadContent( path, data ).Succeeded() )
+		{
+			loaded.push_back( data );
+		}
 	}
+
+	// apply models before animation/pose files so the animations have a model to attach to,
+	// whatever order the files were given in
+	std::stable_partition( loaded.begin(), loaded.end(), []( const std::shared_ptr<CmfContent>& data ) {
+		return !data->m_cmfData->meshes.empty();
+	} );
+	for( const auto& data : loaded )
+	{
+		ApplyCmfContent( data );
+	}
+}
+
+void Application::ApplyCmfContent( const std::shared_ptr<CmfContent>& data )
+{
+	const std::string& path = data->m_filePath;
 
 	// check if we are loading a full model or an animation/pose file
 	auto currentData = m_appState.cmfContent.GetValue();

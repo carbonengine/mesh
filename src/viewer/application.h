@@ -18,8 +18,11 @@ public:
 	void Initialize();
 	void Run();
 	void LoadCmfFile( const std::string& path );
+	/// Loads several cmf files at once, applying models before animation/pose files regardless of order.
+	void LoadCmfFiles( const std::vector<std::string>& paths );
 
 private:
+	void ApplyCmfContent( const std::shared_ptr<CmfContent>& data );
 	void OnMouseButton( int button, int action, int mods );
 	void OnMouseMove( double xpos, double ypos );
 	void OnKey( int key, int scancode, int action, int mods );

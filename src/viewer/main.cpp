@@ -23,11 +23,7 @@ int main( int argc, char** argv )
 	app.Initialize();
 	if( argc > 1 )
 	{
-		for( int i = 1; i < argc; ++i )
-		{
-			Log::Info( "Loading file: %s", argv[i] );
-			app.LoadCmfFile( argv[i] );
-		}
+		app.LoadCmfFiles( std::vector<std::string>( argv + 1, argv + argc ) );
 	}
 	app.Run();
 
