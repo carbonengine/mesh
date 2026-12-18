@@ -70,6 +70,8 @@ void Application::Initialize()
 #ifdef APPLE
 	extensions.push_back( VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME );
 #endif
+	extensions.push_back( VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME ); 
+
 	// Initialize renderer
 	m_renderer = std::make_shared<Renderer>();
 	m_renderer->Resize( width, height );
@@ -250,10 +252,16 @@ void Application::Run()
 
 void Application::LoadCmfFile( const std::string& path )
 {
+	std::shared_ptr<CmfContent> data;
+	if( !m_appState.LoadContent( path, data ).Succeeded() )
+	{
+		// keep whatever is currently loaded
+		return;
+	}
+
 	// check if we are loading a full model or an animation/pose file
-	std::shared_ptr<CmfContent> data = CmfContentLoader::LoadContentFromFile( path );
 	auto currentData = m_appState.cmfContent.GetValue();
-	if( currentData != nullptr && data && data->m_cmfData->meshes.empty() )
+	if( currentData != nullptr && data->m_cmfData->meshes.empty() )
 	{
 		Log::Info( "Applying animation/pose file %s", path.c_str() );
 		m_appState.modelState.animationOverrides.AddState( data );

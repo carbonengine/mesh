@@ -197,6 +197,8 @@ struct AppState
 	State<std::string> cmfPath{ "" };
 	// requests from ui to load cmf data
 	State<std::string> cmfLoadRequest{ "" };
+	/// failed loads that the user has not dismissed yet
+	std::vector<LoadResult> failedLoads;
 
 	State<bool> exitRequested{ false };
 	State<bool> showUi{ true };
@@ -209,6 +211,9 @@ struct AppState
 
 	void CallStateCallbacks();
 	void ResetModelState();
+
+	/// Loads a cmf file into content without applying it. On failure content is nullptr and the result is added to failedLoads.
+	LoadResult LoadContent( const std::string& filePath, std::shared_ptr<CmfContent>& content );
 };
 
 

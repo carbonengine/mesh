@@ -710,8 +710,8 @@ void UIGeneralWindow::RenderAnimationOverrideList( AppState& appState )
 		auto* path = ImGui::OpenCmfFileDialog();
 		if( path != nullptr )
 		{
-			auto data = CmfContentLoader::LoadContentFromFile( path );
-			if( data )
+			std::shared_ptr<CmfContent> data;
+			if( appState.LoadContent( path, data ).Succeeded() )
 			{
 				appState.modelState.animationOverrides.AddState( data );
 				appState.modelState.activeAnimationOwner.SetValue( data );

@@ -3,7 +3,9 @@
 #pragma once
 
 #include <cmf/cmf.h>
+#include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 
@@ -30,7 +32,33 @@ private:
 	mutable std::vector<std::unique_ptr<uint8_t[]>> m_decompressedSections;
 };
 
+/// Outcome of loading a cmf file
+enum class LoadResultCode : uint8_t
+{
+	Success,
+	OpenFailed,
+	ReadFailed,
+	InvalidFile,
+};
+
+/// The outcome of loading a cmf file
+struct LoadResult
+{
+	LoadResultCode code{ LoadResultCode::Success };
+	std::string filePath;
+	/// untranslated message from the OS or the cmf validation, may be empty
+	std::string detail;
+
+	[[nodiscard]] bool Succeeded() const;
+};
+
 namespace CmfContentLoader
 {
-std::shared_ptr<CmfContent> LoadContentFromFile( const std::string& filePath );
+/**
+ * @brief Loads and validates a cmf file.
+ * @param filePath The file to load.
+ * @param content Receives the loaded content, or nullptr on failure.
+ * @return Success, or the reason loading failed.
+ */
+LoadResult LoadContentFromFile( const std::string& filePath, std::shared_ptr<CmfContent>& content );
 };

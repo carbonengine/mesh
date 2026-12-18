@@ -5,6 +5,7 @@
 #include <cmf/utils.h>
 #include <cmf/animation.h>
 #include <cmf/compression.h>
+#include <system_error>
 
 #ifndef _WIN32
 // Special case for non windows builders
@@ -20,10 +21,17 @@ inline errno_t fopen_s( FILE** stream, char const* fileName, char const* mode )
 }
 #endif
 
+
+bool LoadResult::Succeeded() const
+{
+	return code == LoadResultCode::Success;
+}
+
 namespace CmfContentLoader
 {
-std::shared_ptr<CmfContent> LoadContentFromFile( const std::string& filePath )
+LoadResult LoadContentFromFile( const std::string& filePath, std::shared_ptr<CmfContent>& content )
 {
+	content.reset();
 	Log::Info( "Loading cmf file: %s", filePath.c_str() );
 
 	// read the file and create a CmfContent object
@@ -31,12 +39,11 @@ std::shared_ptr<CmfContent> LoadContentFromFile( const std::string& filePath )
 	const char* mode = "rb";
 
 	FILE* file = nullptr;
-	fopen_s( &file, filename, mode );
+	const auto openError = fopen_s( &file, filename, mode );
 
 	if( !file )
 	{
-		Log::Error( "Failed to open file: %s", filename );
-		return nullptr;
+		return { LoadResultCode::OpenFailed, filePath, std::generic_category().message( openError ) };
 	}
 
 	fseek( file, 0, SEEK_END );
@@ -46,21 +53,20 @@ std::shared_ptr<CmfContent> LoadContentFromFile( const std::string& filePath )
 	size_t bytesRead = fread( fileData.data(), 1, fileSize, file );
 	if( bytesRead != fileSize )
 	{
-		Log::Error( "Failed to read file: %s", filename );
 		fclose( file );
-		return nullptr;
+		return { LoadResultCode::ReadFailed, filePath, "" };
 	}
 	fclose( file );
 
 	auto validationResult = cmf::ValidateFile( fileData.data(), fileData.size(), { true, true, true } );
 	if( !validationResult )
 	{
-		Log::Error( "File %s validation failed: %s", filename, validationResult.error.c_str() );
-		return nullptr;
+		return { LoadResultCode::InvalidFile, filePath, validationResult.error };
 	}
 
 	// cast the data to m_cmfModel
-	return std::make_shared<CmfContent>( fileData, filePath );
+	content = std::make_shared<CmfContent>( fileData, filePath );
+	return { LoadResultCode::Success, filePath, "" };
 }
 };
 

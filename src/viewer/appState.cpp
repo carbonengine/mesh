@@ -33,3 +33,14 @@ void AppState::ResetModelState()
 {
 	modelState = {};
 }
+
+LoadResult AppState::LoadContent( const std::string& filePath, std::shared_ptr<CmfContent>& content )
+{
+	LoadResult result = CmfContentLoader::LoadContentFromFile( filePath, content );
+	if( !result.Succeeded() )
+	{
+		Log::Error( "Failed to load %s (error code %d) %s", filePath.c_str(), static_cast<int>( result.code ), result.detail.c_str() ); // NOLINT(cppcoreguidelines-pro-type-vararg) the log API is variadic
+		failedLoads.push_back( result );
+	}
+	return result;
+}

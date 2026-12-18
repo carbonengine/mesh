@@ -17,6 +17,24 @@
 // ImGui is using a lot of variadic functions for text formatting, so we disable the cppcoreguidelines-pro-type-vararg lint for this file
 // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg)
 
+namespace
+{
+const char* GetLoadResultText( LoadResultCode code )
+{
+	switch( code )
+	{
+	case LoadResultCode::Success:
+		return "Loaded";
+	case LoadResultCode::OpenFailed:
+		return "Could not open the file";
+	case LoadResultCode::ReadFailed:
+		return "Could not read the file";
+	case LoadResultCode::InvalidFile:
+		return "Not a valid CMF file";
+	}
+	return "Unknown error";
+}
+}
 
 UIRenderer::UIRenderer( std::shared_ptr<const Renderer> renderer ) :
 	m_renderer( renderer ),
@@ -110,17 +128,6 @@ void UIRenderer::Initialize( GLFWwindow* window, AppState& state )
 		m_graphicsCommandBuffer.SetRenderSize( width, height );
 	} );
 
-	state.cmfContent.RegisterCallback( [this]( std::shared_ptr<CmfContent> content, AppState& appState ) {
-		if( content == nullptr )
-		{
-			m_loadStatus = LoadStatus::FAILED;
-		}
-		else
-		{
-			m_loadStatus = LoadStatus::SUCCESSFUL;
-		}
-	} );
-
 	state.uiScale.RegisterCallback( [this]( float scale, AppState& appState ) {
 		ApplyUiScale( scale );
 		ImGui_ImplVulkan_CreateFontsTexture();
@@ -195,35 +202,57 @@ void UIRenderer::SetupUi( AppState& appState )
 
 void UIRenderer::SetupPopupWindows( AppState& appState )
 {
-	if( m_loadStatus == LoadStatus::FAILED )
+	if( appState.failedLoads.empty() )
 	{
-		ImGui::OpenPopup( "Error" );
-		bool open = true;
-		ImVec2 center = ImGui::GetMainViewport()->GetCenter();
-		ImGui::SetNextWindowPos( center, ImGuiCond_Appearing, ImVec2( 0.5f, 0.5f ) );
-
-		if( ImGui::BeginPopupModal( "Error", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse ) )
-		{
-			auto filePath = appState.cmfPath.GetValue();
-			ImGui::Text( "Failed to load" );
-			ImGui::Text( "%s", filePath.c_str() );
-			// At some point I can add the failure reason here...
-			ImGui::Separator();
-			ImGui::NewLine();
-			ImVec2 availableSize = ImGui::GetContentRegionAvail();
-			const ImVec2 buttonSize( UiConsts::Scaled( 100.0f ), UiConsts::Scaled( 24.0f ) );
-			ImGui::SameLine( ( availableSize.x - buttonSize.x ) / 2.0f );
-
-			if( ImGui::Button( "Ok", buttonSize ) )
-			{
-				m_loadStatus = LoadStatus::NOTHING_LOADED;
-			}
-			ImGui::EndPopup();
-		}
+		return;
 	}
-	else
+
+	const char* const popupName = "Failed to load";
+	const ImVec2 centerPivot( 0.5f, 0.5f );
+	const float wrapWidth = UiConsts::Scaled( 500.0f );
+	if( !ImGui::IsPopupOpen( popupName ) )
 	{
-		m_loadStatus = LoadStatus::NOTHING_LOADED;
+		ImGui::OpenPopup( popupName );
+	}
+
+	const ImGuiViewport* viewport = ImGui::GetMainViewport();
+	ImGui::SetNextWindowPos( viewport->GetCenter(), ImGuiCond_Appearing, centerPivot );
+	ImGui::SetNextWindowSizeConstraints( ImVec2( 0.0f, 0.0f ), viewport->WorkSize );
+
+	// set to false by ImGui when the close button is pressed
+	bool open = true;
+	if( ImGui::BeginPopupModal( popupName, &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse ) )
+	{
+		ImGui::PushTextWrapPos( wrapWidth );
+		for( const auto& failedLoad : appState.failedLoads )
+		{
+			ImGui::TextUnformatted( failedLoad.filePath.c_str() );
+			const char* errorText = GetLoadResultText( failedLoad.code );
+			if( failedLoad.detail.empty() )
+			{
+				ImGui::TextDisabled( "%s", errorText );
+			}
+			else
+			{
+				ImGui::TextDisabled( "%s: %s", errorText, failedLoad.detail.c_str() );
+			}
+			ImGui::Separator();
+		}
+		ImGui::PopTextWrapPos();
+
+		const ImVec2 buttonSize( UiConsts::Scaled( 100.0f ), UiConsts::Scaled( 24.0f ) );
+		ImGui::SetCursorPosX( ( ImGui::GetWindowWidth() - buttonSize.x ) * centerPivot.x );
+		if( ImGui::Button( "Ok", buttonSize ) )
+		{
+			open = false;
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+	}
+
+	if( !open )
+	{
+		appState.failedLoads.clear();
 	}
 }
 

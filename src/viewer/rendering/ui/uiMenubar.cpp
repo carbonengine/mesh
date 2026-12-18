@@ -29,8 +29,8 @@ void UiMenubar::Render( AppState& appState )
 				const auto* filePath = ImGui::OpenCmfFileDialog();
 				if( filePath != nullptr )
 				{
-					auto data = CmfContentLoader::LoadContentFromFile( filePath );
-					if( data )
+					std::shared_ptr<CmfContent> data;
+					if( appState.LoadContent( filePath, data ).Succeeded() )
 					{
 						appState.modelState.animationOverrides.AddState( data );
 					}
