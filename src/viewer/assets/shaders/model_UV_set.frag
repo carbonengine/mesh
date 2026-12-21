@@ -12,5 +12,5 @@ layout( location = 0 ) out vec4 outFragColor;
 // UV chart shows as a jump in colour.
 void main() 
 {
-    outFragColor = vec4( fract( uv ), 0.0, 1.0 );
+    outFragColor = vec4( uv, 0.0, 1.0 );
 }
