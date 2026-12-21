@@ -3,9 +3,56 @@
 #include "uiAnimationPlayback.h"
 #include <imgui.h>
 
+#include "cmf/bufferstreams.h"
+#include "cmf/declutils.h"
 #include "uiCustomWidgets.h"
 
 const float BASE_ANIMATION_SELECTION_WIDTH = 120.0f;
+/// Stepping from a keyframe must not find the same keyframe again
+const float KEYFRAME_TOLERANCE = 1e-4f;
+
+namespace
+{
+/***
+* @brief Finds the keyframe next to a time: the closest knot of any curve of the animation after the time, or before it when stepping backwards.
+* @return The time of that keyframe, or the end of the animation (the start when stepping backwards) when there is no keyframe in that direction.
+*/
+float FindAdjacentKeyframeTime( const cmf::Animation& animation, float time, bool forward )
+{
+	float result = forward ? animation.duration : 0.0f;
+	for( const auto& curve : animation.curves )
+	{
+		cmf::VertexElement element = {};
+		element.type = curve.knotType;
+		element.elementCount = 1;
+		const auto stride = cmf::GetVertexElementSize( element );
+		if( stride == 0 )
+		{
+			continue;
+		}
+		const cmf::ConstBufferElementStream<float> knots{ element, curve.knots.data(), static_cast<uint32_t>( curve.knots.size() / stride ), stride };
+		for( const float knot : knots )
+		{
+			const bool closer = forward ? knot > time + KEYFRAME_TOLERANCE && knot < result : knot < time - KEYFRAME_TOLERANCE && knot > result;
+			if( closer )
+			{
+				result = knot;
+			}
+		}
+	}
+	return result;
+}
+
+/// Shows a plain text tooltip for the last item, without the printf style formatting of ImGui::SetItemTooltip
+void ItemTooltip( const char* text )
+{
+	if( ImGui::BeginItemTooltip() )
+	{
+		ImGui::TextUnformatted( text );
+		ImGui::EndTooltip();
+	}
+}
+}
 
 void UIAnimationPlayback::Render( AppState& appState )
 {
@@ -84,11 +131,22 @@ void UIAnimationPlayback::Render( AppState& appState )
 
 		ImGui::SameLine();
 
-		// step left
-		if( ImGui::FontAwesomeButton( ICON_FA_CHEVRON_LEFT, 0 ) )
+		// the selected animation, nullptr for the rest pose
+		const cmf::Animation* selectedAnimation = nullptr;
+		if( activeAnimationOwner != nullptr && selectedAnimationIndex > 0 )
 		{
-			m_currentTime -= 0.1f;
+			selectedAnimation = &activeAnimationOwner->m_cmfData->animations[selectedAnimationIndex - 1];
 		}
+
+		// step to the previous keyframe, stepping pauses playback and holding the button keeps stepping
+		ImGui::PushItemFlag( ImGuiItemFlags_ButtonRepeat, true );
+		if( ImGui::FontAwesomeButton( ICON_FA_CHEVRON_LEFT, 0 ) && selectedAnimation != nullptr )
+		{
+			m_playing = false;
+			m_currentTime = FindAdjacentKeyframeTime( *selectedAnimation, m_currentTime, false );
+		}
+		ImGui::PopItemFlag();
+		ItemTooltip( "Step to the previous keyframe, hold to keep stepping" );
 		ImGui::SameLine();
 
 		// play/pause button
@@ -104,11 +162,15 @@ void UIAnimationPlayback::Render( AppState& appState )
 
 		ImGui::SameLine();
 
-		// step right
-		if( ImGui::FontAwesomeButton( ICON_FA_CHEVRON_RIGHT, 2 ) )
+		// step to the next keyframe, stepping pauses playback and holding the button keeps stepping
+		ImGui::PushItemFlag( ImGuiItemFlags_ButtonRepeat, true );
+		if( ImGui::FontAwesomeButton( ICON_FA_CHEVRON_RIGHT, 2 ) && selectedAnimation != nullptr )
 		{
-			m_currentTime += 0.1f;
+			m_playing = false;
+			m_currentTime = FindAdjacentKeyframeTime( *selectedAnimation, m_currentTime, true );
 		}
+		ImGui::PopItemFlag();
+		ItemTooltip( "Step to the next keyframe, hold to keep stepping" );
 
 		ImGui::SameLine();
 		bool repeatPressed = m_repeat ? ImGui::FontAwesomeButton( ICON_FA_REPEAT, 3 ) : ImGui::FontAwesomeSlashedButton( ICON_FA_REPEAT, 3 );
