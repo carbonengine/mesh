@@ -62,7 +62,7 @@ embedded in the file for NetworkReference nodes (see `Embedded Networks`_).
   selects the first skeleton. ``skeletonAsset`` is ``NO_INDEX`` (``0xffffffff``) if the skeleton is embedded.
 * ``skeleton``: the embedded skeleton, a ``cmf::Skeleton``, or empty if the skeleton is external. For an embedded
   skeleton, ``skeletonName`` keeps the name it was referenced by. A network without a skeleton, which only animates
-  blend shapes, has ``skeletonAsset`` set to ``NO_INDEX`` and an empty ``skeleton``.
+  scalar curves, has ``skeletonAsset`` set to ``NO_INDEX`` and an empty ``skeleton``.
 * ``animations``: the embedded animations, ``cmf::Animation`` structures referenced by AnimationSample nodes and
   blend space nodes (Blend1D, Blend2D, AdditiveBlend1D and AdditiveBlend2D).
 * ``parameters``: the control parameters, with name, default value and range.
@@ -151,11 +151,11 @@ A ``Graph`` contains:
       - Number of pose inputs, flags, input weights
     * - NamedBoneWeights
       - ``namedBoneWeightsNodes``
-      - Bone mask name, weight of all blend shapes
+      - Bone mask name, weight of all scalar curves (``curveWeight``)
     * - BoneWeights
       - ``boneWeightsNodes``
-      - Default weight of bones, default weight of blend shapes, weights of bones by name, weights of blend shapes
-        by name
+      - Default weight of bones, default weight of scalar curves (``curveDefaultWeight``), weights of bones by name,
+        weights of scalar curves by name (``curveWeights``)
     * - Subgraph
       - ``subgraphNodes``
       - Index of the graph in ``NetworkData::graphs``

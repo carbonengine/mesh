@@ -207,10 +207,10 @@ struct RuntimeSlot
 	std::vector<uint8_t> held;
 	std::vector<CurveEvaluationCache<Vector3>> vectorCaches;
 	std::vector<CurveEvaluationCache<Vector4>> quaternionCaches;
-	std::vector<CurveEvaluationCache<float>> blendShapeCaches;
-	/** Instance blend shape index of each blend shape the animation adds (RuntimeAnimationData::extraBlendShapeNames). */
-	std::vector<uint32_t> extraShapeIndices;
-	std::vector<CurveEvaluationCache<float>> extraBlendShapeCaches;
+	std::vector<CurveEvaluationCache<float>> floatCurveCaches;
+	/** Instance scalar curve index of each scalar curve the animation adds (RuntimeAnimationData::extraCurveKeys). */
+	std::vector<uint32_t> extraCurveIndices;
+	std::vector<CurveEvaluationCache<float>> extraFloatCurveCaches;
 };
 
 /** Maximum number of animations a RuntimeAnimation node plays at the same time: the current one and the one it fades
@@ -407,7 +407,7 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 	m_playheads = detail::ConstructArray<detail::Playhead>( block, layout.playheads, compiled.sampleCount );
 	m_vectorCaches = detail::ConstructArray<CurveEvaluationCache<Vector3>>( block, layout.vectorCaches, compiled.vectorCurveCount );
 	m_quaternionCaches = detail::ConstructArray<CurveEvaluationCache<Vector4>>( block, layout.quaternionCaches, compiled.quaternionCurveCount );
-	m_blendShapeCaches = detail::ConstructArray<CurveEvaluationCache<float>>( block, layout.blendShapeCaches, compiled.blendShapeCurveCount );
+	m_floatCurveCaches = detail::ConstructArray<CurveEvaluationCache<float>>( block, layout.floatCurveCaches, compiled.floatCurveCount );
 	m_randomStates = detail::ConstructArray<detail::RandomSwitchState>( block, layout.randomStates, compiled.randomSwitchCount );
 	m_stateMachineStates = detail::ConstructArray<detail::StateMachineState>( block, layout.stateMachineStates, compiled.stateMachineCount );
 	m_stateMachineLayers = detail::ConstructArray<detail::StateMachineLayer>( block, layout.stateMachineLayers, static_cast<size_t>( compiled.stateMachineCount ) * detail::MAX_STATE_MACHINE_LAYERS );
@@ -418,9 +418,9 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 	m_opWeights = detail::ConstructArray<float>( block, layout.opWeights, compiled.poseOpCount );
 	m_syncGroups = detail::ConstructArray<detail::SyncGroupState>( block, layout.syncGroups, compiled.syncGroupCount );
 	m_poseSlots = detail::ConstructArray<Transform>( block, layout.poseSlots, static_cast<size_t>( compiled.poseSlotCount ) * compiled.boneCount );
-	m_blendShapeCount = compiled.blendShapeCount;
-	m_blendShapeSlots.assign( static_cast<size_t>( compiled.poseSlotCount ) * m_blendShapeCount, 0.f );
-	m_restBlendShapes.assign( m_blendShapeCount, 0.f );
+	m_scalarCurveCount = compiled.scalarCurveCount;
+	m_curveSlots.assign( static_cast<size_t>( compiled.poseSlotCount ) * m_scalarCurveCount, 0.f );
+	m_restCurves.assign( m_scalarCurveCount, 0.f );
 	m_overrides = detail::ConstructArray<uint8_t>( block, layout.overrides, compiled.overrideCount );
 	m_arena = compiled.arenaSize > 0 ? block + layout.arena : nullptr;
 	if( compiled.markerSetCount > 0 )
@@ -879,28 +879,38 @@ void AnimationNetworkInstance::GetPose( SkeletonPose& pose ) const
 	pose.boneTransforms.assign( transforms, transforms + m_compiled->boneCount );
 }
 
-uint32_t AnimationNetworkInstance::GetBlendShapeCount() const
+uint32_t AnimationNetworkInstance::GetScalarCurveCount() const
 {
-	return IsValid() ? m_blendShapeCount : 0;
+	return IsValid() ? m_scalarCurveCount : 0;
 }
 
-std::string_view AnimationNetworkInstance::GetBlendShapeName( uint32_t index ) const
+std::string_view AnimationNetworkInstance::GetScalarCurveName( uint32_t index ) const
 {
-	if( !IsValid() || index >= m_blendShapeCount )
+	if( !IsValid() || index >= m_scalarCurveCount )
 	{
 		return {};
 	}
-	const auto networkCount = m_compiled->blendShapeCount;
-	return index < networkCount ? std::string_view( m_compiled->blendShapeNames[index] ) : std::string_view( m_extraBlendShapeNames[index - networkCount] );
+	const auto networkCount = m_compiled->scalarCurveCount;
+	return index < networkCount ? std::string_view( m_compiled->scalarCurveKeys[index].name ) : std::string_view( m_extraCurveNames[index - networkCount] );
 }
 
-const float* AnimationNetworkInstance::GetBlendShapeWeights() const
+AnimationChannelTargetType AnimationNetworkInstance::GetScalarCurveType( uint32_t index ) const
 {
-	if( m_output == can::NO_INDEX || m_blendShapeCount == 0 )
+	if( !IsValid() || index >= m_scalarCurveCount )
+	{
+		return AnimationChannelTargetType::Other;
+	}
+	const auto networkCount = m_compiled->scalarCurveCount;
+	return index < networkCount ? m_compiled->scalarCurveKeys[index].type : m_extraCurveTypes[index - networkCount];
+}
+
+const float* AnimationNetworkInstance::GetScalarCurveValues() const
+{
+	if( m_output == can::NO_INDEX || m_scalarCurveCount == 0 )
 	{
 		return nullptr;
 	}
-	return GetSlotBlendShapes( m_output );
+	return GetSlotCurves( m_output );
 }
 
 void AnimationNetworkInstance::EvaluateFloats()
@@ -1438,17 +1448,17 @@ void AnimationNetworkInstance::ExecuteBlendSpace( uint32_t opIndex )
 		return;
 	}
 	auto* output = GetPoseSlot( op.outputSlot );
-	auto* outputShapes = GetBlendShapeSlot( op.outputSlot );
+	auto* outputCurves = GetCurveSlot( op.outputSlot );
 	const auto first = inputs[items[0].entry];
 	const auto second = inputs[items[1].entry];
 	const float secondAlpha = items[1].weight / ( items[0].weight + items[1].weight );
 	detail::BlendTransforms( output, GetOutputTransforms( first ), GetOutputTransforms( second ), compiled.boneCount, secondAlpha );
-	detail::BlendShapeWeights( outputShapes, GetOutputBlendShapes( first ), GetOutputBlendShapes( second ), m_blendShapeCount, secondAlpha );
+	detail::BlendCurveValues( outputCurves, GetOutputCurves( first ), GetOutputCurves( second ), m_scalarCurveCount, secondAlpha );
 	if( contributors.count == 3 )
 	{
 		const auto third = inputs[items[2].entry];
 		detail::BlendTransforms( output, output, GetOutputTransforms( third ), compiled.boneCount, items[2].weight );
-		detail::BlendShapeWeights( outputShapes, outputShapes, GetOutputBlendShapes( third ), m_blendShapeCount, items[2].weight );
+		detail::BlendCurveValues( outputCurves, outputCurves, GetOutputCurves( third ), m_scalarCurveCount, items[2].weight );
 	}
 	m_opOutputs[opIndex] = op.outputSlot;
 }
@@ -1502,13 +1512,13 @@ void AnimationNetworkInstance::ExecuteAdditiveBlendSpace( uint32_t opIndex )
 		const float boneAlpha = weights == nullptr ? alpha : weights[b] * alpha;
 		output[b] = Multiply( pose[b], Lerp( Transform{}, blended, boneAlpha ) );
 	}
-	ExecuteAdditiveBlendSpaceShapes( opIndex, alpha, secondAlpha, thirdAlpha );
+	ExecuteAdditiveBlendSpaceCurves( opIndex, alpha, secondAlpha, thirdAlpha );
 	m_opOutputs[opIndex] = op.outputSlot;
 }
 
-// The blend shape part of ExecuteAdditiveBlendSpace: the differences of the weights of the contributing animations to
-// the weights of their base poses are blended and added to the weights of the pose input
-void AnimationNetworkInstance::ExecuteAdditiveBlendSpaceShapes( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha )
+// The scalar curve part of ExecuteAdditiveBlendSpace: the differences of the values of the contributing animations to
+// the values of their base poses are blended and added to the values of the pose input
+void AnimationNetworkInstance::ExecuteAdditiveBlendSpaceCurves( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
@@ -1521,25 +1531,25 @@ void AnimationNetworkInstance::ExecuteAdditiveBlendSpaceShapes( uint32_t opIndex
 	{
 		const auto& contributor = *( contributors.begin() + i );
 		const auto base = compiled.blendSpaceEntries[info.firstEntry + contributor.entry].inverseBase;
-		*( poses.data() + i ) = GetOutputBlendShapes( inputs[contributor.entry] );
-		*( bases.data() + i ) = base == can::NO_INDEX ? nullptr : compiled.additiveBaseWeights + static_cast<size_t>( base ) * compiled.blendShapeCount;
+		*( poses.data() + i ) = GetOutputCurves( inputs[contributor.entry] );
+		*( bases.data() + i ) = base == can::NO_INDEX ? nullptr : compiled.additiveBaseCurves + static_cast<size_t>( base ) * compiled.scalarCurveCount;
 	}
-	// The base poses don't animate the blend shapes added by runtime animations, so their weight there is 0
-	const auto networkCount = compiled.blendShapeCount;
-	const auto difference = [&poses, &bases, networkCount]( uint32_t contributor, uint32_t shape ) {
+	// The base poses don't animate the scalar curves added by runtime animations, so their value there is 0
+	const auto networkCount = compiled.scalarCurveCount;
+	const auto difference = [&poses, &bases, networkCount]( uint32_t contributor, uint32_t index ) {
 		const auto* base = *( bases.data() + contributor );
 		if( base == nullptr )
 		{
 			return 0.f;
 		}
-		return ( *( poses.data() + contributor ) )[shape] - ( shape < networkCount ? base[shape] : 0.f );
+		return ( *( poses.data() + contributor ) )[index] - ( index < networkCount ? base[index] : 0.f );
 	};
-	const auto* pose = GetOutputBlendShapes( op.inputs[0] );
+	const auto* pose = GetOutputCurves( op.inputs[0] );
 	const auto* weights = GetBoneWeights( opIndex );
-	const auto* shapeWeights = weights == nullptr ? nullptr : weights + compiled.boneCount;
-	const float extraWeight = GetExtraBlendShapeWeight( opIndex );
-	auto* output = GetBlendShapeSlot( op.outputSlot );
-	for( uint32_t s = 0; s < m_blendShapeCount; ++s )
+	const auto* curveMasks = weights == nullptr ? nullptr : weights + compiled.boneCount;
+	const float extraWeight = GetExtraCurveWeight( opIndex );
+	auto* output = GetCurveSlot( op.outputSlot );
+	for( uint32_t s = 0; s < m_scalarCurveCount; ++s )
 	{
 		float blended = difference( 0, s );
 		if( contributors.count > 1 )
@@ -1551,9 +1561,9 @@ void AnimationNetworkInstance::ExecuteAdditiveBlendSpaceShapes( uint32_t opIndex
 			blended += ( difference( 2, s ) - blended ) * thirdAlpha;
 		}
 		// Without bone weights, extraWeight is 1
-		const float shapeWeight = shapeWeights != nullptr && s < networkCount ? shapeWeights[s] : extraWeight;
-		const float shapeAlpha = shapeWeight * alpha;
-		output[s] = pose[s] + blended * shapeAlpha;
+		const float curveMask = curveMasks != nullptr && s < networkCount ? curveMasks[s] : extraWeight;
+		const float curveAlpha = curveMask * alpha;
+		output[s] = pose[s] + blended * curveAlpha;
 	}
 }
 
@@ -1587,18 +1597,18 @@ void AnimationNetworkInstance::ExecuteStateMachine( uint32_t opIndex )
 	}
 	// Blend the layers bottom to top: each layer covers the result of the layers below it by its fade-in progress
 	auto* output = GetPoseSlot( op.outputSlot );
-	auto* outputShapes = GetBlendShapeSlot( op.outputSlot );
+	auto* outputCurves = GetCurveSlot( op.outputSlot );
 	const auto bottom = compiled.switchInputs[op.firstInput + layers[0].state];
 	const Transform* blended = GetOutputTransforms( bottom );
-	const float* blendedShapes = GetOutputBlendShapes( bottom );
+	const float* blendedCurves = GetOutputCurves( bottom );
 	for( uint32_t i = 1; i < state.layerCount; ++i )
 	{
 		const auto input = compiled.switchInputs[op.firstInput + layers[i].state];
 		const float progress = Clamp01( layers[i].progress );
 		detail::BlendTransforms( output, blended, GetOutputTransforms( input ), compiled.boneCount, progress );
-		detail::BlendShapeWeights( outputShapes, blendedShapes, GetOutputBlendShapes( input ), m_blendShapeCount, progress );
+		detail::BlendCurveValues( outputCurves, blendedCurves, GetOutputCurves( input ), m_scalarCurveCount, progress );
 		blended = output;
-		blendedShapes = outputShapes;
+		blendedCurves = outputCurves;
 	}
 	m_opOutputs[opIndex] = op.outputSlot;
 }
@@ -1619,9 +1629,9 @@ Transform* AnimationNetworkInstance::GetPoseSlot( uint32_t slot ) const
 	return m_poseSlots + static_cast<size_t>( slot ) * m_compiled->boneCount;
 }
 
-float* AnimationNetworkInstance::GetBlendShapeSlot( uint32_t slot )
+float* AnimationNetworkInstance::GetCurveSlot( uint32_t slot )
 {
-	return m_blendShapeSlots.data() + static_cast<size_t>( slot ) * m_blendShapeCount;
+	return m_curveSlots.data() + static_cast<size_t>( slot ) * m_scalarCurveCount;
 }
 
 const Transform* AnimationNetworkInstance::GetSlotTransforms( uint32_t slot ) const
@@ -1633,9 +1643,9 @@ const Transform* AnimationNetworkInstance::GetSlotTransforms( uint32_t slot ) co
 	return GetPoseSlot( slot );
 }
 
-const float* AnimationNetworkInstance::GetSlotBlendShapes( uint32_t slot ) const
+const float* AnimationNetworkInstance::GetSlotCurves( uint32_t slot ) const
 {
-	return slot == detail::REST_POSE_SLOT ? m_restBlendShapes.data() : m_blendShapeSlots.data() + static_cast<size_t>( slot ) * m_blendShapeCount;
+	return slot == detail::REST_POSE_SLOT ? m_restCurves.data() : m_curveSlots.data() + static_cast<size_t>( slot ) * m_scalarCurveCount;
 }
 
 const Transform* AnimationNetworkInstance::GetOutputTransforms( uint32_t opIndex ) const
@@ -1643,9 +1653,9 @@ const Transform* AnimationNetworkInstance::GetOutputTransforms( uint32_t opIndex
 	return GetSlotTransforms( m_opOutputs[opIndex] );
 }
 
-const float* AnimationNetworkInstance::GetOutputBlendShapes( uint32_t opIndex ) const
+const float* AnimationNetworkInstance::GetOutputCurves( uint32_t opIndex ) const
 {
-	return GetSlotBlendShapes( m_opOutputs[opIndex] );
+	return GetSlotCurves( m_opOutputs[opIndex] );
 }
 
 const float* AnimationNetworkInstance::GetBoneWeights( uint32_t opIndex ) const
@@ -1654,10 +1664,10 @@ const float* AnimationNetworkInstance::GetBoneWeights( uint32_t opIndex ) const
 	return op.boneWeights == can::NO_INDEX ? nullptr : m_compiled->boneWeights + op.boneWeights * m_compiled->GetWeightStride();
 }
 
-float AnimationNetworkInstance::GetExtraBlendShapeWeight( uint32_t opIndex ) const
+float AnimationNetworkInstance::GetExtraCurveWeight( uint32_t opIndex ) const
 {
 	const auto& op = m_compiled->poseOps[opIndex];
-	return op.boneWeights == can::NO_INDEX ? 1.f : m_compiled->blendShapeDefaultWeights[op.boneWeights];
+	return op.boneWeights == can::NO_INDEX ? 1.f : m_compiled->curveDefaultWeights[op.boneWeights];
 }
 
 // Uses the output of an input operation as the output of an operation
@@ -1669,7 +1679,7 @@ void AnimationNetworkInstance::PassThrough( uint32_t opIndex, uint32_t inputOpIn
 void AnimationNetworkInstance::ExecuteSample( uint32_t opIndex )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
-	SampleAnimation( op.data, GetPoseSlot( op.outputSlot ), GetBlendShapeSlot( op.outputSlot ) );
+	SampleAnimation( op.data, GetPoseSlot( op.outputSlot ), GetCurveSlot( op.outputSlot ) );
 	m_opOutputs[opIndex] = op.outputSlot;
 }
 
@@ -1690,22 +1700,22 @@ void AnimationNetworkInstance::ExecuteBlend( uint32_t opIndex )
 		return;
 	}
 	auto* output = GetPoseSlot( op.outputSlot );
-	auto* outputShapes = GetBlendShapeSlot( op.outputSlot );
+	auto* outputCurves = GetCurveSlot( op.outputSlot );
 	const auto* poseA = GetOutputTransforms( op.inputs[0] );
 	const auto* poseB = GetOutputTransforms( op.inputs[1] );
-	const auto* shapesA = GetOutputBlendShapes( op.inputs[0] );
-	const auto* shapesB = GetOutputBlendShapes( op.inputs[1] );
+	const auto* curvesA = GetOutputCurves( op.inputs[0] );
+	const auto* curvesB = GetOutputCurves( op.inputs[1] );
 	if( weights )
 	{
-		const auto count = compiled.blendShapeCount;
+		const auto count = compiled.scalarCurveCount;
 		detail::BlendTransformsWeighted( output, poseA, poseB, weights, compiled.boneCount, alpha );
-		detail::BlendShapeWeightsWeighted( outputShapes, shapesA, shapesB, weights + compiled.boneCount, count, alpha );
-		detail::BlendShapeWeights( outputShapes + count, shapesA + count, shapesB + count, m_blendShapeCount - count, GetExtraBlendShapeWeight( opIndex ) * alpha );
+		detail::BlendCurveValuesWeighted( outputCurves, curvesA, curvesB, weights + compiled.boneCount, count, alpha );
+		detail::BlendCurveValues( outputCurves + count, curvesA + count, curvesB + count, m_scalarCurveCount - count, GetExtraCurveWeight( opIndex ) * alpha );
 	}
 	else
 	{
 		detail::BlendTransforms( output, poseA, poseB, compiled.boneCount, alpha );
-		detail::BlendShapeWeights( outputShapes, shapesA, shapesB, m_blendShapeCount, alpha );
+		detail::BlendCurveValues( outputCurves, curvesA, curvesB, m_scalarCurveCount, alpha );
 	}
 	m_opOutputs[opIndex] = op.outputSlot;
 }
@@ -1721,29 +1731,29 @@ void AnimationNetworkInstance::ExecuteAdditiveBlend( uint32_t opIndex )
 		return;
 	}
 	auto* output = GetPoseSlot( op.outputSlot );
-	auto* outputShapes = GetBlendShapeSlot( op.outputSlot );
+	auto* outputCurves = GetCurveSlot( op.outputSlot );
 	const auto* pose = GetOutputTransforms( op.inputs[0] );
 	const auto* base = GetOutputTransforms( op.inputs[1] );
 	const auto* additive = GetOutputTransforms( op.inputs[2] );
-	const auto* shapePose = GetOutputBlendShapes( op.inputs[0] );
-	const auto* shapeBase = GetOutputBlendShapes( op.inputs[1] );
-	const auto* shapeAdditive = GetOutputBlendShapes( op.inputs[2] );
+	const auto* curvePose = GetOutputCurves( op.inputs[0] );
+	const auto* curveBase = GetOutputCurves( op.inputs[1] );
+	const auto* curveAdditive = GetOutputCurves( op.inputs[2] );
 	if( const auto* weights = GetBoneWeights( opIndex ) )
 	{
-		const auto count = compiled.blendShapeCount;
+		const auto count = compiled.scalarCurveCount;
 		detail::BlendAdditiveTransformsWeighted( output, pose, base, additive, weights, compiled.boneCount, alpha );
-		detail::BlendAdditiveShapeWeightsWeighted( outputShapes, shapePose, shapeBase, shapeAdditive, weights + compiled.boneCount, count, alpha );
-		detail::BlendAdditiveShapeWeights( outputShapes + count, shapePose + count, shapeBase + count, shapeAdditive + count, m_blendShapeCount - count, GetExtraBlendShapeWeight( opIndex ) * alpha );
+		detail::BlendAdditiveCurveValuesWeighted( outputCurves, curvePose, curveBase, curveAdditive, weights + compiled.boneCount, count, alpha );
+		detail::BlendAdditiveCurveValues( outputCurves + count, curvePose + count, curveBase + count, curveAdditive + count, m_scalarCurveCount - count, GetExtraCurveWeight( opIndex ) * alpha );
 	}
 	else
 	{
 		detail::BlendAdditiveTransforms( output, pose, base, additive, compiled.boneCount, alpha );
-		detail::BlendAdditiveShapeWeights( outputShapes, shapePose, shapeBase, shapeAdditive, m_blendShapeCount, alpha );
+		detail::BlendAdditiveCurveValues( outputCurves, curvePose, curveBase, curveAdditive, m_scalarCurveCount, alpha );
 	}
 	m_opOutputs[opIndex] = op.outputSlot;
 }
 
-void AnimationNetworkInstance::SampleAnimation( uint32_t sampleIndex, Transform* output, float* blendShapes )
+void AnimationNetworkInstance::SampleAnimation( uint32_t sampleIndex, Transform* output, float* curves )
 {
 	const auto& compiled = *m_compiled;
 	const auto& sample = compiled.samples[sampleIndex];
@@ -1751,14 +1761,14 @@ void AnimationNetworkInstance::SampleAnimation( uint32_t sampleIndex, Transform*
 	{
 		std::copy( compiled.skeleton->restTransforms.begin(), compiled.skeleton->restTransforms.end(), output );
 	}
-	// Blend shapes the animation doesn't animate have weight 0
-	std::fill( blendShapes, blendShapes + m_blendShapeCount, 0.f );
+	// Scalar curves the animation doesn't animate are 0
+	std::fill( curves, curves + m_scalarCurveCount, 0.f );
 	const float time = GetSampleTime( sampleIndex );
-	for( uint32_t i = 0; i < sample.blendShapeCurveCount; ++i )
+	for( uint32_t i = 0; i < sample.floatCurveCount; ++i )
 	{
-		const auto index = sample.firstBlendShapeCurve + i;
-		const auto& curve = compiled.blendShapeCurves[index];
-		blendShapes[curve.bone] = detail::SampleCurve( curve.knots, curve.values, curve.interpolation, time, m_blendShapeCaches[index] );
+		const auto index = sample.firstFloatCurve + i;
+		const auto& curve = compiled.floatCurves[index];
+		curves[curve.bone] = detail::SampleCurve( curve.knots, curve.values, curve.interpolation, time, m_floatCurveCaches[index] );
 	}
 	for( uint32_t i = 0; i < sample.vectorCurveCount; ++i )
 	{
@@ -2058,51 +2068,56 @@ void AnimationNetworkInstance::StartRuntimeAnimation( uint32_t nodeIndex )
 	slot.held.assign( rangeCount, 0 );
 	slot.vectorCaches.assign( data.vectorCurves.size(), {} );
 	slot.quaternionCaches.assign( data.quaternionCurves.size(), {} );
-	slot.blendShapeCaches.assign( data.blendShapeCurves.size(), {} );
-	slot.extraBlendShapeCaches.assign( data.extraBlendShapeCurves.size(), {} );
-	AddBlendShapes( slot );
+	slot.floatCurveCaches.assign( data.floatCurves.size(), {} );
+	slot.extraFloatCurveCaches.assign( data.extraFloatCurves.size(), {} );
+	AddScalarCurves( slot );
 }
 
-// Adds the blend shapes of a runtime animation that the instance doesn't have yet, and finds the instance indices of
-// all blend shapes the animation adds
-void AnimationNetworkInstance::AddBlendShapes( detail::RuntimeSlot& slot )
+// Adds the scalar curves of a runtime animation that the instance doesn't have yet, and finds the instance indices of
+// all scalar curves the animation adds
+void AnimationNetworkInstance::AddScalarCurves( detail::RuntimeSlot& slot )
 {
 	const auto& data = GetRuntimeData( *slot.animation );
-	const auto networkCount = m_compiled->blendShapeCount;
-	const auto oldCount = m_blendShapeCount;
-	slot.extraShapeIndices.clear();
-	for( const auto& name : data.extraBlendShapeNames )
+	const auto networkCount = m_compiled->scalarCurveCount;
+	const auto oldCount = m_scalarCurveCount;
+	slot.extraCurveIndices.clear();
+	for( const auto& id : data.extraCurveKeys )
 	{
-		const auto it = std::find( m_extraBlendShapeNames.begin(), m_extraBlendShapeNames.end(), name );
-		slot.extraShapeIndices.push_back( networkCount + static_cast<uint32_t>( it - m_extraBlendShapeNames.begin() ) );
-		if( it == m_extraBlendShapeNames.end() )
+		uint32_t index = 0;
+		while( index < m_extraCurveNames.size() && ( m_extraCurveTypes[index] != id.type || m_extraCurveNames[index] != id.name ) )
 		{
-			m_extraBlendShapeNames.emplace_back( name );
+			++index;
+		}
+		slot.extraCurveIndices.push_back( networkCount + index );
+		if( index == m_extraCurveNames.size() )
+		{
+			m_extraCurveNames.emplace_back( id.name );
+			m_extraCurveTypes.push_back( id.type );
 		}
 	}
-	m_blendShapeCount = networkCount + static_cast<uint32_t>( m_extraBlendShapeNames.size() );
-	if( m_blendShapeCount == oldCount )
+	m_scalarCurveCount = networkCount + static_cast<uint32_t>( m_extraCurveNames.size() );
+	if( m_scalarCurveCount == oldCount )
 	{
 		return;
 	}
-	// Each pose slot keeps its weights; the added blend shapes have weight 0 until the next Evaluate
-	std::vector<float> slots( static_cast<size_t>( m_compiled->poseSlotCount ) * m_blendShapeCount, 0.f );
+	// Each pose slot keeps its values; the added scalar curves are 0 until the next Evaluate
+	std::vector<float> slots( static_cast<size_t>( m_compiled->poseSlotCount ) * m_scalarCurveCount, 0.f );
 	for( size_t i = 0; i < m_compiled->poseSlotCount; ++i )
 	{
-		const auto source = m_blendShapeSlots.begin() + static_cast<std::ptrdiff_t>( i * oldCount );
-		std::copy( source, source + oldCount, slots.begin() + static_cast<std::ptrdiff_t>( i * m_blendShapeCount ) );
+		const auto source = m_curveSlots.begin() + static_cast<std::ptrdiff_t>( i * oldCount );
+		std::copy( source, source + oldCount, slots.begin() + static_cast<std::ptrdiff_t>( i * m_scalarCurveCount ) );
 	}
-	m_blendShapeSlots = std::move( slots );
-	m_restBlendShapes.assign( m_blendShapeCount, 0.f );
+	m_curveSlots = std::move( slots );
+	m_restCurves.assign( m_scalarCurveCount, 0.f );
 }
 
-// An animation that animates every bone and blend shape of the instance hides the pose input of its node at full
+// An animation that animates every bone and scalar curve of the instance hides the pose input of its node at full
 // weight
 bool AnimationNetworkInstance::CoversPose( const detail::RuntimeSlot& slot ) const
 {
 	const auto& data = GetRuntimeData( *slot.animation );
-	// The blend shapes an animation adds are different from each other, and the instance has all of them
-	return data.coversPose && data.extraBlendShapeNames.size() == m_extraBlendShapeNames.size();
+	// The scalar curves an animation adds are different from each other, and the instance has all of them
+	return data.coversPose && data.extraCurveKeys.size() == m_extraCurveNames.size();
 }
 
 // Fades an animation out over a time, from its current weight; an animation fading out faster keeps doing so
@@ -2283,44 +2298,44 @@ void AnimationNetworkInstance::ExecuteRuntimeAnimation( uint32_t opIndex )
 	// A hidden input isn't evaluated; the animations replace all of the rest pose instead
 	const auto baseSlot = hidden ? detail::REST_POSE_SLOT : m_opOutputs[op.inputs[0]];
 	auto* output = GetPoseSlot( op.outputSlot );
-	auto* blendShapes = GetBlendShapeSlot( op.outputSlot );
+	auto* curves = GetCurveSlot( op.outputSlot );
 	const auto* baseTransforms = GetSlotTransforms( baseSlot );
 	if( baseTransforms != nullptr )
 	{
 		std::copy( baseTransforms, baseTransforms + compiled.boneCount, output );
 	}
-	const auto* baseShapes = GetSlotBlendShapes( baseSlot );
-	std::copy( baseShapes, baseShapes + m_blendShapeCount, blendShapes );
+	const auto* baseCurves = GetSlotCurves( baseSlot );
+	std::copy( baseCurves, baseCurves + m_scalarCurveCount, curves );
 	// The newer animations cover the older ones
 	for( uint32_t i = 0; i < node.slotCount; ++i )
 	{
 		auto& slot = *( node.slots.data() + i );
 		if( slot.weight > 0.f )
 		{
-			ApplyRuntimeSlot( slot, slot.weight, output, blendShapes );
+			ApplyRuntimeSlot( slot, slot.weight, output, curves );
 		}
 	}
 	m_opOutputs[opIndex] = op.outputSlot;
 }
 
-// Blends the bones and blend shapes a runtime animation animates towards their values in the animation
-void AnimationNetworkInstance::ApplyRuntimeSlot( detail::RuntimeSlot& slot, float weight, Transform* output, float* blendShapes )
+// Blends the bones and scalar curves a runtime animation animates towards their values in the animation
+void AnimationNetworkInstance::ApplyRuntimeSlot( detail::RuntimeSlot& slot, float weight, Transform* output, float* curves )
 {
 	const auto& data = GetRuntimeData( *slot.animation );
 	const float time = slot.time;
-	for( size_t i = 0; i < data.blendShapeCurves.size(); ++i )
+	for( size_t i = 0; i < data.floatCurves.size(); ++i )
 	{
-		const auto& curve = data.blendShapeCurves[i];
-		const float value = detail::SampleCurve( curve.knots, curve.values, curve.interpolation, time, slot.blendShapeCaches[i] );
-		auto& shape = blendShapes[curve.bone];
-		shape += ( value - shape ) * weight;
+		const auto& curve = data.floatCurves[i];
+		const float value = detail::SampleCurve( curve.knots, curve.values, curve.interpolation, time, slot.floatCurveCaches[i] );
+		auto& target = curves[curve.bone];
+		target += ( value - target ) * weight;
 	}
-	for( size_t i = 0; i < data.extraBlendShapeCurves.size(); ++i )
+	for( size_t i = 0; i < data.extraFloatCurves.size(); ++i )
 	{
-		const auto& curve = data.extraBlendShapeCurves[i];
-		const float value = detail::SampleCurve( curve.knots, curve.values, curve.interpolation, time, slot.extraBlendShapeCaches[i] );
-		auto& shape = blendShapes[slot.extraShapeIndices[curve.bone]];
-		shape += ( value - shape ) * weight;
+		const auto& curve = data.extraFloatCurves[i];
+		const float value = detail::SampleCurve( curve.knots, curve.values, curve.interpolation, time, slot.extraFloatCurveCaches[i] );
+		auto& target = curves[slot.extraCurveIndices[curve.bone]];
+		target += ( value - target ) * weight;
 	}
 	for( size_t i = 0; i < data.vectorCurves.size(); ++i )
 	{

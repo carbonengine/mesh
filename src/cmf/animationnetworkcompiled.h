@@ -223,7 +223,39 @@ struct SignalActionInfo
 	float maxValue = 0.f;
 };
 
-/** Curve of an animation bound to a bone or, for float curves, to a blend shape. */
+/** Identity of a scalar curve, which refers to its name without owning it: the target type of its animation channels
+* (AnimationChannelTargetType::MorphTarget or Other) and their target name. Scalar curves of different types are
+* different curves even if they have the same name. */
+struct ScalarCurveId
+{
+	AnimationChannelTargetType type = AnimationChannelTargetType::MorphTarget;
+	std::string_view name;
+};
+
+/** Scalar curves are ordered by type, then by name. */
+inline bool operator<( const ScalarCurveId& a, const ScalarCurveId& b )
+{
+	return a.type != b.type ? a.type < b.type : a.name < b.name;
+}
+
+inline bool operator==( const ScalarCurveId& a, const ScalarCurveId& b )
+{
+	return a.type == b.type && a.name == b.name;
+}
+
+/** Identity of a scalar curve that owns its name, see ScalarCurveId. */
+struct ScalarCurveKey
+{
+	AnimationChannelTargetType type = AnimationChannelTargetType::MorphTarget;
+	std::string name;
+
+	[[nodiscard]] ScalarCurveId Id() const
+	{
+		return { type, name };
+	}
+};
+
+/** Curve of an animation bound to a bone or, for float curves, to a scalar curve. */
 template <typename T>
 struct CurveBinding
 {
@@ -232,7 +264,7 @@ struct CurveBinding
 	Interpolation interpolation = Interpolation::Linear;
 	/** Vector3 curves: true for scale, false for position. */
 	bool scale = false;
-	/** Index of the bone, or of the blend shape for float curves. */
+	/** Index of the bone, or of the scalar curve for float curves. */
 	uint32_t bone = 0;
 };
 
@@ -263,9 +295,9 @@ struct SampleInfo
 	uint32_t vectorCurveCount = 0;
 	uint32_t firstQuaternionCurve = 0;
 	uint32_t quaternionCurveCount = 0;
-	/** Range in CompiledNetwork::blendShapeCurves. */
-	uint32_t firstBlendShapeCurve = 0;
-	uint32_t blendShapeCurveCount = 0;
+	/** Range in CompiledNetwork::floatCurves. */
+	uint32_t firstFloatCurve = 0;
+	uint32_t floatCurveCount = 0;
 	/** Index in CompiledNetwork::markerSets of the markers of the animation, or NO_INDEX if it isn't played with a CAM
 	* file. */
 	uint32_t markerSet = can::NO_INDEX;
@@ -419,7 +451,7 @@ struct BlendSpaceEntryInfo
 	/** Duration of the animation, 0 if it is missing. */
 	float duration = 0.f;
 	/** Additive blend spaces: index in CompiledNetwork::additiveBases of the inverse of the base pose of the
-	* animation (and in CompiledNetwork::additiveBaseWeights of its blend shape weights), or NO_INDEX if the animation
+	* animation (and in CompiledNetwork::additiveBaseCurves of its scalar curve values), or NO_INDEX if the animation
 	* is missing and the entry adds nothing. */
 	uint32_t inverseBase = can::NO_INDEX;
 };
@@ -556,7 +588,7 @@ struct InstanceLayout
 	size_t playheads = 0;
 	size_t vectorCaches = 0;
 	size_t quaternionCaches = 0;
-	size_t blendShapeCaches = 0;
+	size_t floatCurveCaches = 0;
 	size_t randomStates = 0;
 	size_t stateMachineStates = 0;
 	size_t stateMachineLayers = 0;
@@ -579,13 +611,13 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 {
 	std::unique_ptr<std::byte[]> block; // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays): owner of the raw memory block
 
-	/** The network skeleton, or nullptr for networks without one; they have no bones and only animate blend shapes. */
+	/** The network skeleton, or nullptr for networks without one; they have no bones and only animate scalar curves. */
 	const Skeleton* skeleton = nullptr;
 	uint32_t boneCount = 0;
-	/** Names of the blend shapes animated by the network, sorted. Every pose holds one weight per blend shape after
-	* its bone transforms (see AnimationNetwork::GetBlendShapeName). */
-	std::vector<std::string> blendShapeNames;
-	uint32_t blendShapeCount = 0;
+	/** Scalar curves animated by the network, sorted (see ScalarCurveId). Every pose holds one value per scalar curve
+	* after its bone transforms (see AnimationNetwork::GetScalarCurveName). */
+	std::vector<ScalarCurveKey> scalarCurveKeys;
+	uint32_t scalarCurveCount = 0;
 	const can::Parameter* parameters = nullptr;
 
 	/** Float slots: parameters, then constants, then expression results and copies, then the state time of each state
@@ -626,8 +658,8 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	uint32_t vectorCurveCount = 0;
 	const CurveBinding<Vector4>* quaternionCurves = nullptr;
 	uint32_t quaternionCurveCount = 0;
-	const CurveBinding<float>* blendShapeCurves = nullptr;
-	uint32_t blendShapeCurveCount = 0;
+	const CurveBinding<float>* floatCurves = nullptr;
+	uint32_t floatCurveCount = 0;
 
 	const MarkerSetInfo* markerSets = nullptr;
 	uint32_t markerSetCount = 0;
@@ -659,15 +691,15 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	std::vector<Blend2DLayout> blend2DLayouts;
 	/** Inverses of the base poses of the animations of additive blend spaces, boneCount transforms each. */
 	const Transform* additiveBases = nullptr;
-	/** Blend shape weights of the base poses in additiveBases, blendShapeCount values each. */
-	const float* additiveBaseWeights = nullptr;
+	/** Scalar curve values of the base poses in additiveBases, scalarCurveCount values each. */
+	const float* additiveBaseCurves = nullptr;
 
 	/** Bone weight arrays, GetWeightStride() values each: the weights of the bones followed by the weights of the
-	* blend shapes. */
+	* scalar curves. */
 	const float* boneWeights = nullptr;
-	/** Weight of each bone weight array for blend shapes the network doesn't animate, which runtime animations add to
-	* instances: the weight the array gives to blend shapes it doesn't list. */
-	std::vector<float> blendShapeDefaultWeights;
+	/** Weight of each bone weight array for scalar curves the network doesn't animate, which runtime animations add to
+	* instances: the weight the array gives to scalar curves it doesn't list. */
+	std::vector<float> curveDefaultWeights;
 
 	InstanceLayout instanceLayout;
 
@@ -687,12 +719,12 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	/** Number of values in each bone weight array. */
 	[[nodiscard]] size_t GetWeightStride() const
 	{
-		return static_cast<size_t>( boneCount ) + blendShapeCount;
+		return static_cast<size_t>( boneCount ) + scalarCurveCount;
 	}
 };
 
 /** An animation prepared for the RuntimeAnimation nodes of a network (see AnimationNetwork::PrepareRuntimeAnimation):
-* its curves bound to the bones and blend shapes of the network and its markers. */
+* its curves bound to the bones and scalar curves of the network and its markers. */
 struct RuntimeAnimationData
 {
 	/** The network the animation was prepared for, and its load; the bindings are only valid for it. */
@@ -702,14 +734,14 @@ struct RuntimeAnimationData
 	float duration = 0.f;
 	std::vector<CurveBinding<Vector3>> vectorCurves;
 	std::vector<CurveBinding<Vector4>> quaternionCurves;
-	std::vector<CurveBinding<float>> blendShapeCurves;
-	/** Names of the blend shapes the animation animates that the network doesn't; instances that play the animation
-	* add them. The names point into the animation. */
-	std::vector<std::string_view> extraBlendShapeNames;
-	/** Curves of the blend shapes in extraBlendShapeNames; their bone is an index in extraBlendShapeNames. */
-	std::vector<CurveBinding<float>> extraBlendShapeCurves;
-	/** The animation animates every bone and every blend shape of the network. It hides its pose input completely at
-	* full weight if it also animates every blend shape that runtime animations added to the instance. */
+	std::vector<CurveBinding<float>> floatCurves;
+	/** Scalar curves the animation animates that the network doesn't; instances that play the animation add them. The
+	* names point into the animation. */
+	std::vector<ScalarCurveId> extraCurveKeys;
+	/** Curves of the scalar curves in extraCurveKeys; their bone is an index in extraCurveKeys. */
+	std::vector<CurveBinding<float>> extraFloatCurves;
+	/** The animation animates every bone and every scalar curve of the network. It hides its pose input completely at
+	* full weight if it also animates every scalar curve that runtime animations added to the instance. */
 	bool coversPose = false;
 	/** Markers of the animation, or nullptr if it is played without markers. */
 	const cam::AnimationMarkers* markers = nullptr;
@@ -723,24 +755,28 @@ struct RuntimeAnimationData
 	std::vector<RangeInfo> rangeInfos;
 };
 
-/** Returns the index of a blend shape in sorted blend shape names, or can::NO_INDEX. */
-uint32_t FindBlendShape( const std::vector<std::string>& blendShapeNames, std::string_view name );
+/** Returns the index of a scalar curve in sorted scalar curves, or can::NO_INDEX. */
+uint32_t FindScalarCurve( const std::vector<ScalarCurveKey>& scalarCurveKeys, const ScalarCurveId& id );
 
-/** A blend shape curve of an animation that isn't bound to a blend shape, with the name of its blend shape. */
-struct UnboundBlendShapeCurve
+/** Returns the scalar curve an animation channel animates; the channel must be a scalar curve channel (see
+* IsScalarCurveChannel). The name points into the animation. */
+ScalarCurveId GetScalarCurveId( const AnimationChannel& channel );
+
+/** A float curve of an animation that isn't bound to a scalar curve, with its scalar curve. */
+struct UnboundFloatCurve
 {
-	std::string_view name;
+	ScalarCurveId id;
 	CurveBinding<float> curve;
 };
 
-/** Binds the curves of an animation to the bones of a skeleton (which may be nullptr) and to the blend shapes of the
-* sorted blend shape names, appending them to the curve arrays. Channels of bones that are not found are ignored, and
-* so are channels of blend shapes that are not found unless unboundBlendShapeCurves is given: they are appended to it,
-* with bone set to 0. */
-void BindAnimationCurves( const Animation& animation, const Skeleton* skeleton, const std::vector<std::string>& blendShapeNames, std::vector<CurveBinding<Vector3>>& vectorCurves, std::vector<CurveBinding<Vector4>>& quaternionCurves, std::vector<CurveBinding<float>>& blendShapeCurves, std::vector<UnboundBlendShapeCurve>* unboundBlendShapeCurves = nullptr );
+/** Binds the curves of an animation to the bones of a skeleton (which may be nullptr) and to the sorted scalar
+* curves, appending them to the curve arrays. Channels of bones that are not found are ignored, and so are channels of
+* scalar curves that are not found unless unboundFloatCurves is given: they are appended to it, with bone set to 0. */
+void BindAnimationCurves( const Animation& animation, const Skeleton* skeleton, const std::vector<ScalarCurveKey>& scalarCurveKeys, std::vector<CurveBinding<Vector3>>& vectorCurves, std::vector<CurveBinding<Vector4>>& quaternionCurves, std::vector<CurveBinding<float>>& floatCurves, std::vector<UnboundFloatCurve>* unboundFloatCurves = nullptr );
 
-/** Returns true for channels animating a blend shape weight with a scalar curve. */
-bool IsBlendShapeChannel( const Animation& animation, const AnimationChannel& channel );
+/** Returns true for channels animating a scalar curve: MorphTarget and Other channels with a target name and a curve
+* with one value per key. */
+bool IsScalarCurveChannel( const Animation& animation, const AnimationChannel& channel );
 
 /** Appends the markers and ranges of an animation of a CAM file, with times clamped to the duration of the animation:
 * the markers sorted by time (markers at the same time in track order and then in file order), the ranges in track

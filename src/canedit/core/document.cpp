@@ -768,7 +768,7 @@ uint64_t Document::GetRevision() const
 
 bool Document::IsLocked() const
 {
-	// Networks without a skeleton are valid; they only animate blend shapes
+	// Networks without a skeleton are valid; they only animate scalar curves
 	return !m_network.GetSkeletonPath().empty() && m_network.GetSkeleton() == nullptr && !m_network.HasPendingAssets();
 }
 

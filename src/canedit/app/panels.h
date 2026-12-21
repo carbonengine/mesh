@@ -56,9 +56,9 @@ private:
 		const char* emptyName = "";
 		const char* add = "";
 	};
-	/** Draws a default weight and a list of weights by name, of bones or blend shapes, offering names to pick from.
-	* set applies edited weights and the default weight to the node. */
-	static void DrawNamedWeights( AppContext& context, std::vector<cmf::AnimationNamedBoneWeight> weights, float defaultWeight, const std::vector<std::string>& names, const NamedWeightLabels& labels, const std::function<cmf::ValidationResult( std::vector<cmf::AnimationNamedBoneWeight>, float )>& set );
+	/** Draws a default weight and a list of weights by name, of bones or scalar curves, offering names to pick from,
+	* with the tags of the names in tags. set applies edited weights and the default weight to the node. */
+	static void DrawNamedWeights( AppContext& context, std::vector<cmf::AnimationNamedBoneWeight> weights, float defaultWeight, const std::vector<std::string>& names, const NamedWeightLabels& labels, const std::function<cmf::ValidationResult( std::vector<cmf::AnimationNamedBoneWeight>, float )>& set, const std::map<std::string, std::string>& tags = {} );
 	static void DrawRandomSwitch( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationRandomSwitchSettings& settings );
 	static void DrawInputConstants( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node );
 	static void DrawStateMachine( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationStateMachineSettings& settings );

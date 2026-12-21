@@ -254,7 +254,7 @@ void WriteBlendSpace( const Settings& blend, Json& json )
 	}
 }
 
-// Bone and blend shape weights are stored as [name, weight] pairs
+// Bone and scalar curve weights are stored as [name, weight] pairs
 Json WriteNamedWeights( const std::vector<cmf::AnimationNamedBoneWeight>& weights )
 {
 	auto list = Json::array();
@@ -319,14 +319,14 @@ Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::Anim
 	else if( const auto* mask = std::get_if<cmf::AnimationNamedBoneWeightsSettings>( &settings ) )
 	{
 		json["mask"] = mask->maskName;
-		json["blendShapeWeight"] = mask->blendShapeWeight;
+		json["curveWeight"] = mask->curveWeight;
 	}
 	else if( const auto* weights = std::get_if<cmf::AnimationBoneWeightsSettings>( &settings ) )
 	{
 		json["default"] = weights->defaultWeight;
 		json["weights"] = WriteNamedWeights( weights->weights );
-		json["blendShapeDefault"] = weights->blendShapeDefaultWeight;
-		json["blendShapeWeights"] = WriteNamedWeights( weights->blendShapeWeights );
+		json["curveDefault"] = weights->curveDefaultWeight;
+		json["curveWeights"] = WriteNamedWeights( weights->curveWeights );
 	}
 	else if( const auto* expression = std::get_if<cmf::AnimationExpressionSettings>( &settings ) )
 	{
@@ -905,11 +905,11 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 		break;
 	case cmf::AnimationNodeType::NamedBoneWeights:
 		Check( graph.SetBoneMask( id, json.value( "mask", "" ) ) );
-		Check( graph.SetMaskBlendShapeWeight( id, json.value( "blendShapeWeight", 0.f ) ) );
+		Check( graph.SetMaskCurveWeight( id, json.value( "curveWeight", 0.f ) ) );
 		break;
 	case cmf::AnimationNodeType::BoneWeights:
 		Check( graph.SetBoneWeights( id, ReadNamedWeights( json.value( "weights", Json::array() ) ), json.value( "default", 0.f ) ) );
-		Check( graph.SetBlendShapeWeights( id, ReadNamedWeights( json.value( "blendShapeWeights", Json::array() ) ), json.value( "blendShapeDefault", 0.f ) ) );
+		Check( graph.SetCurveWeights( id, ReadNamedWeights( json.value( "curveWeights", Json::array() ) ), json.value( "curveDefault", 0.f ) ) );
 		break;
 	case cmf::AnimationNodeType::Expression: {
 		const auto expression = json.value( "expression", "" );

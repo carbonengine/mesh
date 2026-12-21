@@ -70,13 +70,15 @@ Properties
    uses an input that isn't listed yet, the panel shows the error and keeps the typed text without applying it. Edit
    either field to fix it, and both are applied once they are valid; **Revert** discards the text instead.
    With no node selected, it edits the skeleton of the network and the preview meshes. A network doesn't need a
-   skeleton: leave it empty for a network that only animates blend shapes, for example a facial network.
+   skeleton: leave it empty for a network that only animates scalar curves, for example a facial network.
 
-Bone and blend shape weights
-   A BoneWeights node lists weights of bones and, under **Blend Shapes**, weights of blend shapes, each with a
-   default weight for the ones not listed. A NamedBoneWeights node picks a bone mask of the skeleton and has one
-   **Blend shape weight** for all blend shapes, because bone masks only weight bones. The blend shape names to pick
-   from are the ones the animations of the network animate; they are known once the preview has built the network.
+Bone and curve weights
+   A BoneWeights node lists weights of bones and, under **Curves**, weights of scalar curves (blend shapes and other
+   curves, see :doc:`../cmf/animationNetwork`), each with a default weight for the ones not listed. A curve weight
+   applies to the blend shape and the other curve with its name. A NamedBoneWeights node picks a bone mask of the
+   skeleton and has one **Curve weight** for all scalar curves, because bone masks only weight bones. The curve names
+   to pick from are the ones the animations of the network animate, tagged with their types; they are known once the
+   preview has built the network.
 
 Subgraphs
    Double-click a Subgraph node, or select it and press Enter, to open its graph. The bar above the graph shows the
@@ -396,7 +398,8 @@ The preview applies the blend shape weights of the network to the morph targets 
 target takes the weight of the blend shape with the same name. Morph targets that the network doesn't animate, and all
 morph targets while the network can't be evaluated, have weight 0. When the network animates blend shapes, the
 **Blend Shapes** list under the parameters shows their current weights. Weights aren't clamped: the bars show the range
-0 to 1 and the numbers the exact weights.
+0 to 1 and the numbers the exact weights. When the network animates other curves (``Other`` animation channels), the
+**Other Curves** list shows their current values as numbers; they drive nothing in the preview.
 
 The network is rebuilt shortly after each change. Playback continues at the same time and with the same parameter
 values. The sliders in the **Parameters** panel change the parameter values of the preview only; they are not saved.

@@ -52,9 +52,9 @@ inline void BlendAdditiveTransformsWeighted( Transform* out, const Transform* po
 	}
 }
 
-// Blend shape weight kernels: the scalar counterparts of the transform kernels above. Weights are not clamped.
+// Scalar curve kernels: the scalar counterparts of the transform kernels above. Values are not clamped.
 
-inline void BlendShapeWeights( float* out, const float* poseA, const float* poseB, size_t count, float alpha )
+inline void BlendCurveValues( float* out, const float* poseA, const float* poseB, size_t count, float alpha )
 {
 	for( size_t i = 0; i < count; ++i )
 	{
@@ -62,7 +62,7 @@ inline void BlendShapeWeights( float* out, const float* poseA, const float* pose
 	}
 }
 
-inline void BlendShapeWeightsWeighted( float* out, const float* poseA, const float* poseB, const float* masks, size_t count, float alpha )
+inline void BlendCurveValuesWeighted( float* out, const float* poseA, const float* poseB, const float* masks, size_t count, float alpha )
 {
 	for( size_t i = 0; i < count; ++i )
 	{
@@ -70,7 +70,7 @@ inline void BlendShapeWeightsWeighted( float* out, const float* poseA, const flo
 	}
 }
 
-inline void BlendAdditiveShapeWeights( float* out, const float* pose, const float* base, const float* additive, size_t count, float alpha )
+inline void BlendAdditiveCurveValues( float* out, const float* pose, const float* base, const float* additive, size_t count, float alpha )
 {
 	for( size_t i = 0; i < count; ++i )
 	{
@@ -78,7 +78,7 @@ inline void BlendAdditiveShapeWeights( float* out, const float* pose, const floa
 	}
 }
 
-inline void BlendAdditiveShapeWeightsWeighted( float* out, const float* pose, const float* base, const float* additive, const float* masks, size_t count, float alpha )
+inline void BlendAdditiveCurveValuesWeighted( float* out, const float* pose, const float* base, const float* additive, const float* masks, size_t count, float alpha )
 {
 	for( size_t i = 0; i < count; ++i )
 	{

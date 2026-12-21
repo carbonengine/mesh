@@ -409,8 +409,8 @@ struct NamedBoneWeightsNode
 {
 	/** Name of the skeleton bone mask. */
 	String maskName;
-	/** Weight of all blend shapes; skeleton bone masks only weight bones. */
-	float blendShapeWeight = 0.f;
+	/** Weight of all scalar curves (MorphTarget and Other channels); skeleton bone masks only weight bones. */
+	float curveWeight = 0.f;
 	/** Reserved, always 0. Keeps the structure free of implicit padding. */
 	uint32_t reserved = 0;
 
@@ -419,7 +419,7 @@ struct NamedBoneWeightsNode
 	constexpr void EnumerateMembers( T&& visitor )
 	{
 		visitor( *this, maskName, "maskName" );
-		visitor( *this, blendShapeWeight, "blendShapeWeight" );
+		visitor( *this, curveWeight, "curveWeight" );
 	}
 };
 
@@ -428,21 +428,22 @@ struct BoneWeightsNode
 {
 	/** Weight of bones not listed in weights. */
 	float defaultWeight = 0.f;
-	/** Weight of blend shapes not listed in blendShapeWeights. */
-	float blendShapeDefaultWeight = 0.f;
+	/** Weight of scalar curves not listed in curveWeights. */
+	float curveDefaultWeight = 0.f;
 	/** Weights of individual bones. */
 	Span<NamedBoneWeight> weights;
-	/** Weights of individual blend shapes; NamedBoneWeight::bone holds the blend shape name. */
-	Span<NamedBoneWeight> blendShapeWeights;
+	/** Weights of individual scalar curves; NamedBoneWeight::bone holds the name of the curve. A weight applies to the
+	* MorphTarget and the Other curve with the name. */
+	Span<NamedBoneWeight> curveWeights;
 
 	static constexpr std::string_view TypeName = "BoneWeightsNode";
 	template <typename T>
 	constexpr void EnumerateMembers( T&& visitor )
 	{
 		visitor( *this, defaultWeight, "defaultWeight" );
-		visitor( *this, blendShapeDefaultWeight, "blendShapeDefaultWeight" );
+		visitor( *this, curveDefaultWeight, "curveDefaultWeight" );
 		visitor( *this, weights, "weights" );
-		visitor( *this, blendShapeWeights, "blendShapeWeights" );
+		visitor( *this, curveWeights, "curveWeights" );
 	}
 };
 
@@ -1277,7 +1278,7 @@ struct Networks
 static_assert( sizeof( Node ) == offsetof( Node, inputConstants ) + sizeof( Span<float> ), "Node must not have implicit padding" );
 static_assert( sizeof( NamedBoneWeight ) == offsetof( NamedBoneWeight, reserved ) + sizeof( uint32_t ), "NamedBoneWeight must not have implicit padding" );
 static_assert( sizeof( NamedBoneWeightsNode ) == offsetof( NamedBoneWeightsNode, reserved ) + sizeof( uint32_t ), "NamedBoneWeightsNode must not have implicit padding" );
-static_assert( sizeof( BoneWeightsNode ) == offsetof( BoneWeightsNode, blendShapeWeights ) + sizeof( Span<NamedBoneWeight> ), "BoneWeightsNode must not have implicit padding" );
+static_assert( sizeof( BoneWeightsNode ) == offsetof( BoneWeightsNode, curveWeights ) + sizeof( Span<NamedBoneWeight> ), "BoneWeightsNode must not have implicit padding" );
 static_assert( sizeof( AnimationSampleNode ) == offsetof( AnimationSampleNode, reserved3 ) + sizeof( uint32_t ), "AnimationSampleNode must not have implicit padding" );
 static_assert( sizeof( StateMachineState ) == offsetof( StateMachineState, name ) + sizeof( String ), "StateMachineState must not have implicit padding" );
 static_assert( sizeof( StateMachineTransition ) == offsetof( StateMachineTransition, expression ) + sizeof( String ), "StateMachineTransition must not have implicit padding" );

@@ -80,10 +80,10 @@ struct AnimationEdge
 	AnimationSocketRef to;
 };
 
-/** @brief Weight of a single bone or blend shape, referenced by name. */
+/** @brief Weight of a single bone or scalar curve, referenced by name. */
 struct AnimationNamedBoneWeight
 {
-	/** Bone name in the network skeleton, or blend shape name (see AnimationBoneWeightsSettings::blendShapeWeights). */
+	/** Bone name in the network skeleton, or scalar curve name (see AnimationBoneWeightsSettings::curveWeights). */
 	std::string bone;
 	/** Bone weight. */
 	float weight = 1.f;
@@ -154,8 +154,9 @@ struct AnimationNamedBoneWeightsSettings
 {
 	/** Name of the skeleton bone mask. */
 	std::string maskName;
-	/** Weight of all blend shapes; skeleton bone masks only weight bones. */
-	float blendShapeWeight = 0.f;
+	/** Weight of all scalar curves (see AnimationNetwork::GetScalarCurveCount); skeleton bone masks only weight
+	* bones. */
+	float curveWeight = 0.f;
 };
 
 /** @brief Settings of BoneWeights nodes. */
@@ -165,11 +166,11 @@ struct AnimationBoneWeightsSettings
 	std::vector<AnimationNamedBoneWeight> weights;
 	/** Weight of bones not listed in weights. */
 	float defaultWeight = 0.f;
-	/** Weights of individual blend shapes, by blend shape name. Blend shapes the network doesn't animate are
-	* ignored. */
-	std::vector<AnimationNamedBoneWeight> blendShapeWeights;
-	/** Weight of blend shapes not listed in blendShapeWeights. */
-	float blendShapeDefaultWeight = 0.f;
+	/** Weights of individual scalar curves (see AnimationNetwork::GetScalarCurveCount), by name. A weight applies to
+	* the scalar curves of all types with its name. Scalar curves the network doesn't animate are ignored. */
+	std::vector<AnimationNamedBoneWeight> curveWeights;
+	/** Weight of scalar curves not listed in curveWeights. */
+	float curveDefaultWeight = 0.f;
 };
 
 /** @brief Settings of Expression nodes. */
@@ -630,14 +631,14 @@ public:
 	/** @brief Sets the skeleton bone mask name used by a NamedBoneWeights node. */
 	CARBON_MESH_EXPORT ValidationResult SetBoneMask( AnimationNodeId node, std::string_view maskName );
 
-	/** @brief Sets the weight a NamedBoneWeights node gives all blend shapes. */
-	CARBON_MESH_EXPORT ValidationResult SetMaskBlendShapeWeight( AnimationNodeId node, float weight );
+	/** @brief Sets the weight a NamedBoneWeights node gives all scalar curves. */
+	CARBON_MESH_EXPORT ValidationResult SetMaskCurveWeight( AnimationNodeId node, float weight );
 
 	/** @brief Sets the per-bone weights of a BoneWeights node. */
 	CARBON_MESH_EXPORT ValidationResult SetBoneWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight );
 
-	/** @brief Sets the per-blend shape weights of a BoneWeights node and the weight of the blend shapes not listed. */
-	CARBON_MESH_EXPORT ValidationResult SetBlendShapeWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight );
+	/** @brief Sets the per-scalar curve weights of a BoneWeights node and the weight of the scalar curves not listed. */
+	CARBON_MESH_EXPORT ValidationResult SetCurveWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight );
 
 	/** @brief Sets the expression of an Expression node.
 	* The expression is parsed immediately; parse errors are returned and leave the node unchanged.

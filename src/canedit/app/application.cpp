@@ -1063,10 +1063,15 @@ void Application::DrawLayout()
 		ImGui::BeginChild( "Parameters", { 0.f, settings.parametersHeight * scale }, panelFlags );
 		ImGui::SeparatorText( "Parameters" );
 		m_parameters.Draw( m_context );
-		if( !m_preview->GetBlendShapeNames().empty() )
+		if( m_preview->HasScalarCurves( cmf::AnimationChannelTargetType::MorphTarget ) )
 		{
 			ImGui::SeparatorText( "Blend Shapes" );
-			m_preview->DrawBlendShapes();
+			m_preview->DrawScalarCurves( cmf::AnimationChannelTargetType::MorphTarget );
+		}
+		if( m_preview->HasScalarCurves( cmf::AnimationChannelTargetType::Other ) )
+		{
+			ImGui::SeparatorText( "Other Curves" );
+			m_preview->DrawScalarCurves( cmf::AnimationChannelTargetType::Other );
 		}
 		ImGui::EndChild();
 		Splitter( "##parametersSplitter", false, rightWidth, settings.parametersHeight, MIN_PANEL_SIZE, maxParameters );

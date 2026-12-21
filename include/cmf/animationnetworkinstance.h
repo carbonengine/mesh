@@ -75,8 +75,8 @@ struct AnimationMarkerRangeEvent
 /** @brief Evaluates an AnimationNetwork for one animated object.
 *
 * Create one instance per animated object. Each frame, set the control parameters, call Update with the elapsed
-* time and Evaluate to compute the pose: the local bone transforms of the skeleton and the weights of the blend shapes
-* of the instance (see GetBlendShapeName). The instance keeps the playback state of the
+* time and Evaluate to compute the pose: the local bone transforms of the skeleton and the values of the scalar curves
+* of the instance (see GetScalarCurveName). The instance keeps the playback state of the
 * network: the playhead of every AnimationSample node and of every animation of the blend space nodes, the smoothed
 * inputs of these nodes, the selection of every RandomSwitch node and the states of every StateMachine node.
 *
@@ -92,7 +92,7 @@ struct AnimationMarkerRangeEvent
 *
 * All instance data is stored in memory allocated by the constructor; Update and Evaluate don't allocate memory. The
 * exceptions are the event buffer of networks with markers, the playback state of animations played on
-* RuntimeAnimation nodes and the blend shapes these animations add: Update grows them while they are too small and
+* RuntimeAnimation nodes and the scalar curves these animations add: Update grows them while they are too small and
 * reuses them afterwards. Update releases the
 * animations played on RuntimeAnimation nodes once they have blended out, which frees them if nothing else references
 * them. Instances of the same network can be used on different threads
@@ -197,29 +197,34 @@ public:
 	* has no skeleton and no bones. */
 	CARBON_MESH_EXPORT void GetPose( SkeletonPose& pose ) const;
 
-	/** @brief Returns the number of blend shapes of the instance, 0 for invalid instances: the blend shapes the
-	* network animates (AnimationNetwork::GetBlendShapeCount), followed by the blend shapes that the runtime animations
-	* played on the instance added (see PlayRuntimeAnimation). The count grows in the Update that starts an animation
-	* with blend shapes the instance doesn't have yet, and never shrinks. */
-	[[nodiscard]] CARBON_MESH_EXPORT uint32_t GetBlendShapeCount() const;
+	/** @brief Returns the number of scalar curves of the instance, 0 for invalid instances: the scalar curves the
+	* network animates (AnimationNetwork::GetScalarCurveCount), followed by the scalar curves that the runtime
+	* animations played on the instance added (see PlayRuntimeAnimation). The count grows in the Update that starts an
+	* animation with scalar curves the instance doesn't have yet, and never shrinks. */
+	[[nodiscard]] CARBON_MESH_EXPORT uint32_t GetScalarCurveCount() const;
 
-	/** @brief Returns the name of a blend shape of the instance, or an empty string if the index is out of range.
+	/** @brief Returns the name of a scalar curve of the instance, or an empty string if the index is out of range.
 	*
-	* The blend shapes of the network come first, in the order of AnimationNetwork::GetBlendShapeName. The blend shapes
-	* added by runtime animations follow in the order they were added; their indices don't change once they are
-	* added. Match the names to the morph targets of meshes when GetBlendShapeCount changes, not every frame. The
-	* string is valid until the instance is destroyed or the network is loaded again.
+	* The scalar curves of the network come first, in the order of AnimationNetwork::GetScalarCurveName. The scalar
+	* curves added by runtime animations follow in the order they were added; their indices don't change once they are
+	* added. Match the names of the MorphTarget curves (see GetScalarCurveType) to the morph targets of meshes when
+	* GetScalarCurveCount changes, not every frame. The string is valid until the instance is destroyed or the network
+	* is loaded again.
 	*/
-	[[nodiscard]] CARBON_MESH_EXPORT std::string_view GetBlendShapeName( uint32_t index ) const;
+	[[nodiscard]] CARBON_MESH_EXPORT std::string_view GetScalarCurveName( uint32_t index ) const;
 
-	/** @brief Returns the blend shape weights computed by the last Evaluate call, one per blend shape in the order of
-	* GetBlendShapeName, or nullptr if Evaluate hasn't succeeded yet or the instance has no blend shapes. The data is
+	/** @brief Returns the type of a scalar curve of the instance: AnimationChannelTargetType::MorphTarget for blend
+	* shape weights, AnimationChannelTargetType::Other for other values. Returns Other if the index is out of range. */
+	[[nodiscard]] CARBON_MESH_EXPORT AnimationChannelTargetType GetScalarCurveType( uint32_t index ) const;
+
+	/** @brief Returns the scalar curve values computed by the last Evaluate call, one per scalar curve in the order of
+	* GetScalarCurveName, or nullptr if Evaluate hasn't succeeded yet or the instance has no scalar curves. The data is
 	* valid until the next Update or Evaluate call.
 	*
-	* Blend shapes an animation doesn't animate have weight 0 in its pose. Weights are not clamped: blending and
-	* additive blending can produce weights outside of the range of the animations.
+	* Scalar curves an animation doesn't animate are 0 in its pose. Values are not clamped: they keep the range of the
+	* animations, and blending and additive blending can produce values outside of it.
 	*/
-	[[nodiscard]] CARBON_MESH_EXPORT const float* GetBlendShapeWeights() const;
+	[[nodiscard]] CARBON_MESH_EXPORT const float* GetScalarCurveValues() const;
 
 	/** @brief Returns a view for inspecting the playback state of the instance, for example to show it in an editor.
 	*
@@ -288,10 +293,10 @@ public:
 
 	/** @brief Plays an animation on a RuntimeAnimation node, starting at the next Update.
 	*
-	* The animation replaces the pose input of the node for the bones and blend shapes it animates, faded in over
-	* RuntimeAnimationSettings::blendInTime; the other bones and blend shapes keep the pose input. Blend shapes of the
-	* animation that the instance doesn't have yet are added to it in the next Update, with weight 0 everywhere
-	* else in the network (see GetBlendShapeName). An animation the node
+	* The animation replaces the pose input of the node for the bones and scalar curves it animates, faded in over
+	* RuntimeAnimationSettings::blendInTime; the other bones and scalar curves keep the pose input. Scalar curves of the
+	* animation that the instance doesn't have yet are added to it in the next Update, with value 0 everywhere
+	* else in the network (see GetScalarCurveName). An animation the node
 	* was playing fades out over the same time while the new animation fades in. The node plays at most two animations:
 	* playing a third one while a previous one is still fading out drops the one that is fading out at once.
 	*
@@ -405,12 +410,12 @@ private:
 	void PropagateCycles();
 	void ExecuteOperations();
 	[[nodiscard]] Transform* GetPoseSlot( uint32_t slot ) const;
-	[[nodiscard]] float* GetBlendShapeSlot( uint32_t slot );
-	/** Bone transforms and blend shape weights of the output of an operation. */
+	[[nodiscard]] float* GetCurveSlot( uint32_t slot );
+	/** Bone transforms and scalar curve values of the output of an operation. */
 	[[nodiscard]] const Transform* GetOutputTransforms( uint32_t opIndex ) const;
-	[[nodiscard]] const float* GetOutputBlendShapes( uint32_t opIndex ) const;
+	[[nodiscard]] const float* GetOutputCurves( uint32_t opIndex ) const;
 	[[nodiscard]] const Transform* GetSlotTransforms( uint32_t slot ) const;
-	[[nodiscard]] const float* GetSlotBlendShapes( uint32_t slot ) const;
+	[[nodiscard]] const float* GetSlotCurves( uint32_t slot ) const;
 	/** Weight array of an operation with bone weights, or nullptr. */
 	[[nodiscard]] const float* GetBoneWeights( uint32_t opIndex ) const;
 	void MarkInput( uint32_t inputOpIndex, float weight );
@@ -453,20 +458,20 @@ private:
 	void ExecuteStateMachine( uint32_t opIndex );
 	void ExecuteBlendSpace( uint32_t opIndex );
 	void ExecuteRuntimeAnimation( uint32_t opIndex );
-	static void ApplyRuntimeSlot( detail::RuntimeSlot& slot, float weight, Transform* output, float* blendShapes );
+	static void ApplyRuntimeSlot( detail::RuntimeSlot& slot, float weight, Transform* output, float* curves );
 	[[nodiscard]] bool CoversPose( const detail::RuntimeSlot& slot ) const;
-	void AddBlendShapes( detail::RuntimeSlot& slot );
-	/** Weight of an operation with bone weights for the blend shapes added by runtime animations, 1 without. */
-	[[nodiscard]] float GetExtraBlendShapeWeight( uint32_t opIndex ) const;
+	void AddScalarCurves( detail::RuntimeSlot& slot );
+	/** Weight of an operation with bone weights for the scalar curves added by runtime animations, 1 without. */
+	[[nodiscard]] float GetExtraCurveWeight( uint32_t opIndex ) const;
 	void ExecuteAdditiveBlendSpace( uint32_t opIndex );
-	void ExecuteAdditiveBlendSpaceShapes( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha );
+	void ExecuteAdditiveBlendSpaceCurves( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha );
 	void UpdateStateMachines( float deltaTime );
 	void HandleSignals();
 	void SetSignalArguments( const detail::TriggeredSignal& signal );
 	[[nodiscard]] bool IsSignalConditionSatisfied( const detail::TransitionInfo& transition );
 	[[nodiscard]] bool IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex );
 	void EnterState( uint32_t machineIndex, uint32_t state, float duration, uint32_t transition );
-	void SampleAnimation( uint32_t sampleIndex, Transform* output, float* blendShapes );
+	void SampleAnimation( uint32_t sampleIndex, Transform* output, float* curves );
 	[[nodiscard]] detail::SampleEventState* GetEventState( uint32_t sampleIndex ) const;
 	void BeginEventTracking();
 	void CollectEvents();
@@ -524,15 +529,16 @@ private:
 	float* m_opWeights = nullptr;
 	detail::SyncGroupState* m_syncGroups = nullptr;
 	Transform* m_poseSlots = nullptr;
-	/** Number of blend shapes of the instance: the ones of the network, then m_extraBlendShapeNames. */
-	uint32_t m_blendShapeCount = 0;
-	/** Names of the blend shapes that runtime animations added, in the order they were added. */
-	std::vector<std::string> m_extraBlendShapeNames;
-	/** Blend shape weights of each pose slot, m_blendShapeCount each. */
-	std::vector<float> m_blendShapeSlots;
-	/** Blend shape weights of the rest pose: m_blendShapeCount zeros. */
-	std::vector<float> m_restBlendShapes;
-	CurveEvaluationCache<float>* m_blendShapeCaches = nullptr;
+	/** Number of scalar curves of the instance: the ones of the network, then m_extraCurveNames. */
+	uint32_t m_scalarCurveCount = 0;
+	/** Names and types of the scalar curves that runtime animations added, in the order they were added. */
+	std::vector<std::string> m_extraCurveNames;
+	std::vector<AnimationChannelTargetType> m_extraCurveTypes;
+	/** Scalar curve values of each pose slot, m_scalarCurveCount each. */
+	std::vector<float> m_curveSlots;
+	/** Scalar curve values of the rest pose: m_scalarCurveCount zeros. */
+	std::vector<float> m_restCurves;
+	CurveEvaluationCache<float>* m_floatCurveCaches = nullptr;
 	/** Event tracking state of each sample, or nullptr if the network has no markers. */
 	detail::SampleEventState* m_sampleEvents = nullptr;
 	/** For each range of the marker set of each sample (see detail::SampleInfo::firstRangeState), 1 if the sample is

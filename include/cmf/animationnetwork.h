@@ -34,7 +34,7 @@ class AnimationNetworkInstance;
 /** @brief An animation prepared for the RuntimeAnimation nodes of an AnimationNetwork, see
 * AnimationNetwork::PrepareRuntimeAnimation and AnimationNetworkInstance::PlayRuntimeAnimation.
 *
-* The animation is bound to the bones and blend shapes of the network that prepared it and can only be played on
+* The animation is bound to the bones and scalar curves of the network that prepared it and can only be played on
 * instances of that network while it isn't loaded again. It doesn't change after it is prepared, so it can be played on
 * any number of instances at the same time, also from several threads. Instances keep a reference to the animations they
 * play until these have blended out.
@@ -363,24 +363,32 @@ public:
 	[[nodiscard]] CARBON_MESH_EXPORT const cam::MarkerFile* GetAssetMarkers( uint32_t assetIndex ) const;
 
 	/** @brief Returns the skeleton:the embedded one, or the external one if it is loaded and found. Returns nullptr
-	* otherwise. Networks without a skeleton are valid; they only animate blend shapes. */
+	* otherwise. Networks without a skeleton are valid; they only animate scalar curves. */
 	[[nodiscard]] CARBON_MESH_EXPORT const Skeleton* GetSkeleton() const;
 
-	/** @brief Returns the number of blend shapes the network animates, or 0 if the network isn't ready.
+	/** @brief Returns the number of scalar curves the network animates, or 0 if the network isn't ready.
 	*
-	* The blend shapes are the targets of the MorphTarget channels (see cmf::AnimationChannelTargetType) of all
-	* animations of the network and of the networks it references, whether their nodes contribute to the output or not.
-	* Poses hold one weight per blend shape in addition to the bone transforms (see
-	* AnimationNetworkInstance::GetBlendShapeWeights). Instances can have more blend shapes, added by the runtime
-	* animations they play (see PrepareRuntimeAnimation).
+	* The scalar curves are the targets of the MorphTarget and Other channels with one value per key (see
+	* cmf::AnimationChannelTargetType) of all animations of the network and of the networks it references, whether their
+	* nodes contribute to the output or not. A scalar curve is identified by its type and name: a MorphTarget and an
+	* Other channel with the same target are different scalar curves. MorphTarget curves are blend shape weights; Other
+	* curves are any other values the animations carry. Poses hold one value per scalar curve in addition to the bone
+	* transforms (see AnimationNetworkInstance::GetScalarCurveValues). Instances can have more scalar curves, added by
+	* the runtime animations they play (see PrepareRuntimeAnimation).
 	*/
-	[[nodiscard]] CARBON_MESH_EXPORT uint32_t GetBlendShapeCount() const;
+	[[nodiscard]] CARBON_MESH_EXPORT uint32_t GetScalarCurveCount() const;
 
-	/** @brief Returns the name of a blend shape the network animates, or an empty string if the index is out of range.
-	* Names are sorted, so the index of a name doesn't depend on the order of nodes or animation channels. Match them
-	* to the morph targets of meshes (cmf::MorphTarget::name) once, not every frame. The string is valid until the
-	* network is loaded again or destroyed. */
-	[[nodiscard]] CARBON_MESH_EXPORT std::string_view GetBlendShapeName( uint32_t index ) const;
+	/** @brief Returns the name of a scalar curve the network animates, or an empty string if the index is out of range.
+	* Scalar curves are sorted by type (the MorphTarget curves first) and then by name, so the index of a scalar curve
+	* doesn't depend on the order of nodes or animation channels. Match the names of the MorphTarget curves to the
+	* morph targets of meshes (cmf::MorphTarget::name) once, not every frame. The string is valid until the network is
+	* loaded again or destroyed. */
+	[[nodiscard]] CARBON_MESH_EXPORT std::string_view GetScalarCurveName( uint32_t index ) const;
+
+	/** @brief Returns the type of a scalar curve the network animates: AnimationChannelTargetType::MorphTarget for
+	* blend shape weights, AnimationChannelTargetType::Other for other values. Returns Other if the index is out of
+	* range. */
+	[[nodiscard]] CARBON_MESH_EXPORT AnimationChannelTargetType GetScalarCurveType( uint32_t index ) const;
 
 	/** @brief Returns the number of signals the network reacts to, or 0 if the network isn't ready.
 	*
@@ -412,11 +420,11 @@ public:
 	/** @brief Prepares an animation to be played on the RuntimeAnimation nodes of instances of the network (see
 	* AnimationNetworkInstance::PlayRuntimeAnimation).
 	*
-	* Matches the channels of the animation to the bones of the network skeleton and to the blend shapes the network
-	* animates by name; channels of other bones are ignored. Blend shapes the network doesn't animate are added to the
-	* instances that play the animation, after the blend shapes of the network (see
-	* AnimationNetworkInstance::GetBlendShapeName). Prepare an animation once and play it as often as needed: preparing
-	* allocates memory and compares names, playing compares only the names of the blend shapes the network doesn't
+	* Matches the channels of the animation to the bones of the network skeleton and to the scalar curves the network
+	* animates by name and type; channels of other bones are ignored. Scalar curves the network doesn't animate are added
+	* to the instances that play the animation, after the scalar curves of the network (see
+	* AnimationNetworkInstance::GetScalarCurveName). Prepare an animation once and play it as often as needed: preparing
+	* allocates memory and compares names, playing compares only the names of the scalar curves the network doesn't
 	* animate. The result is valid until the network is loaded again.
 	* @param animation Animation to prepare. It must stay valid as long as the result exists.
 	* @param markers Optional CAM file with the markers of the animation, found by the name of the animation. It must
@@ -424,7 +432,7 @@ public:
 	* @param warnings Optional; receives descriptions of the problems found, such as a CAM file without markers for the
 	* animation, and why preparing failed.
 	* @return The prepared animation, or nullptr if the network isn't ready or the animation animates no bone of the
-	* network and no blend shape.
+	* network and no scalar curve.
 	*/
 	[[nodiscard]] CARBON_MESH_EXPORT std::shared_ptr<const RuntimeAnimation> PrepareRuntimeAnimation( const Animation& animation, const cam::MarkerFile* markers = nullptr, std::vector<std::string>* warnings = nullptr ) const;
 

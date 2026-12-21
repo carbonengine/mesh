@@ -14,6 +14,26 @@ namespace canedit
 namespace
 {
 
+/** Copies the names and types of the scalar curves of a network or an instance, and finds the MorphTarget curves. */
+template <typename Source>
+void CopyScalarCurves( const Source& source, std::vector<std::string>& names, std::vector<cmf::AnimationChannelTargetType>& types, std::vector<std::string>& morphTargetNames, std::vector<uint32_t>& morphTargetIndices )
+{
+	names.clear();
+	types.clear();
+	morphTargetNames.clear();
+	morphTargetIndices.clear();
+	for( uint32_t i = 0; i < source.GetScalarCurveCount(); ++i )
+	{
+		names.emplace_back( source.GetScalarCurveName( i ) );
+		types.push_back( source.GetScalarCurveType( i ) );
+		if( types.back() == cmf::AnimationChannelTargetType::MorphTarget )
+		{
+			morphTargetNames.push_back( names.back() );
+			morphTargetIndices.push_back( i );
+		}
+	}
+}
+
 /** Seconds without changes before the preview network is rebuilt. */
 constexpr double REBUILD_DELAY = 0.1;
 /** Step of the frame buttons in seconds. */
@@ -26,7 +46,7 @@ constexpr float SPEED_FIELD_WIDTH = 6.f;
 constexpr float LENGTH_FIELD_WIDTH = 5.f;
 /** Largest time step used when the playhead is moved, so that sampling stays accurate. */
 constexpr float SEEK_STEP = 1.f / 60.f;
-/** Size of the text buffer of a blend shape weight. */
+/** Size of the text buffer of a scalar curve value. */
 constexpr size_t WEIGHT_TEXT_SIZE = 32;
 /** Number of events kept in the event log. */
 constexpr size_t MAX_LOGGED_EVENTS = 500;
@@ -195,11 +215,7 @@ void PreviewController::StartInstance()
 			m_hasMarkers = m_network.GetAssetMarkers( i ) != nullptr;
 		}
 	}
-	m_blendShapeNames.clear();
-	for( uint32_t i = 0; i < m_network.GetBlendShapeCount(); ++i )
-	{
-		m_blendShapeNames.emplace_back( m_network.GetBlendShapeName( i ) );
-	}
+	CopyScalarCurves( m_network, m_curveNames, m_curveTypes, m_morphTargetNames, m_morphTargetIndices );
 	for( uint32_t i = 0; i < m_network.GetSignalCount(); ++i )
 	{
 		SignalDescription signal{ std::string( m_network.GetSignalName( i ) ), {} };
@@ -319,19 +335,23 @@ void PreviewController::ApplyPose( const cmf::AnimationNetworkBuilder& builder )
 	{
 		return;
 	}
-	const float* blendShapeWeights = nullptr;
+	const float* morphTargetWeights = nullptr;
 	if( m_instance && m_instance->IsValid() && m_instance->Evaluate() )
 	{
 		m_instance->GetPose( m_pose );
-		blendShapeWeights = m_instance->GetBlendShapeWeights();
-		// Runtime animations can add blend shapes to the instance
-		if( m_instance->GetBlendShapeCount() != m_blendShapeNames.size() )
+		// Runtime animations can add scalar curves to the instance
+		if( m_instance->GetScalarCurveCount() != m_curveNames.size() )
 		{
-			m_blendShapeNames.clear();
-			for( uint32_t i = 0; i < m_instance->GetBlendShapeCount(); ++i )
+			CopyScalarCurves( *m_instance, m_curveNames, m_curveTypes, m_morphTargetNames, m_morphTargetIndices );
+		}
+		if( const auto* values = m_instance->GetScalarCurveValues() )
+		{
+			m_morphTargetWeights.resize( m_morphTargetIndices.size() );
+			for( size_t i = 0; i < m_morphTargetIndices.size(); ++i )
 			{
-				m_blendShapeNames.emplace_back( m_instance->GetBlendShapeName( i ) );
+				m_morphTargetWeights[i] = values[m_morphTargetIndices[i]];
 			}
+			morphTargetWeights = m_morphTargetWeights.data();
 		}
 	}
 	else if( const auto* skeleton = builder.GetSkeleton() )
@@ -344,8 +364,8 @@ void PreviewController::ApplyPose( const cmf::AnimationNetworkBuilder& builder )
 		m_pose = {};
 	}
 	// Every model is bound to the network skeleton by bone names, so all of them take the same pose. Morph targets are
-	// bound to the blend shapes by name; the others, and all of them without an evaluated pose, have weight 0.
-	m_scene.ApplyPose( m_pose, m_blendShapeNames, blendShapeWeights );
+	// bound to the MorphTarget curves by name; the others, and all of them without an evaluated pose, have weight 0.
+	m_scene.ApplyPose( m_pose, m_morphTargetNames, morphTargetWeights );
 }
 
 void PreviewController::Update( float deltaTime, Document& document, const std::optional<ShownPose>& shownPose )
@@ -665,35 +685,58 @@ const std::vector<std::string>& PreviewController::GetModelErrors() const
 	return m_scene.GetErrors();
 }
 
-const std::vector<std::string>& PreviewController::GetBlendShapeNames() const
+const std::vector<std::string>& PreviewController::GetScalarCurveNames() const
 {
-	return m_blendShapeNames;
+	return m_curveNames;
 }
 
-void PreviewController::DrawBlendShapes() const
+const std::vector<cmf::AnimationChannelTargetType>& PreviewController::GetScalarCurveTypes() const
 {
-	if( m_blendShapeNames.empty() )
+	return m_curveTypes;
+}
+
+bool PreviewController::HasScalarCurves( cmf::AnimationChannelTargetType type ) const
+{
+	return std::find( m_curveTypes.begin(), m_curveTypes.end(), type ) != m_curveTypes.end();
+}
+
+void PreviewController::DrawScalarCurves( cmf::AnimationChannelTargetType type ) const
+{
+	if( !HasScalarCurves( type ) )
 	{
 		return;
 	}
-	const float* weights = m_instance && m_instance->IsValid() ? m_instance->GetBlendShapeWeights() : nullptr;
-	if( !ImGui::BeginTable( "##blendShapes", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg ) )
+	const bool morphTargets = type == cmf::AnimationChannelTargetType::MorphTarget;
+	const float* values = m_instance && m_instance->IsValid() ? m_instance->GetScalarCurveValues() : nullptr;
+	if( !ImGui::BeginTable( morphTargets ? "##blendShapes" : "##otherCurves", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg ) )
 	{
 		return;
 	}
-	ImGui::TableSetupColumn( "Blend shape", ImGuiTableColumnFlags_WidthStretch, 1.f );
-	ImGui::TableSetupColumn( "Weight", ImGuiTableColumnFlags_WidthStretch, 1.f );
-	for( size_t i = 0; i < m_blendShapeNames.size(); ++i )
+	ImGui::TableSetupColumn( morphTargets ? "Blend shape" : "Curve", ImGuiTableColumnFlags_WidthStretch, 1.f );
+	ImGui::TableSetupColumn( morphTargets ? "Weight" : "Value", ImGuiTableColumnFlags_WidthStretch, 1.f );
+	for( size_t i = 0; i < m_curveNames.size(); ++i )
 	{
+		if( m_curveTypes[i] != type )
+		{
+			continue;
+		}
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextUnformatted( m_blendShapeNames[i].c_str() );
+		ImGui::TextUnformatted( m_curveNames[i].c_str() );
 		ImGui::TableNextColumn();
-		// Weights are not clamped; the bar shows [0, 1] and the text the exact value
-		const float weight = weights == nullptr ? 0.f : weights[i];
+		const float value = values == nullptr ? 0.f : values[i];
 		std::array<char, WEIGHT_TEXT_SIZE> text = {};
-		std::snprintf( text.data(), text.size(), "%.3f", static_cast<double>( weight ) ); // NOLINT(cppcoreguidelines-pro-type-vararg): formatting a number
-		ImGui::ProgressBar( std::clamp( weight, 0.f, 1.f ), { -1.f, 0.f }, text.data() );
+		std::snprintf( text.data(), text.size(), "%.3f", static_cast<double>( value ) ); // NOLINT(cppcoreguidelines-pro-type-vararg): formatting a number
+		if( morphTargets )
+		{
+			// Values are not clamped; the bar shows [0, 1] and the text the exact value
+			ImGui::ProgressBar( std::clamp( value, 0.f, 1.f ), { -1.f, 0.f }, text.data() );
+		}
+		else
+		{
+			// Other curves have no fixed range
+			ImGui::TextUnformatted( text.data() );
+		}
 	}
 	ImGui::EndTable();
 }

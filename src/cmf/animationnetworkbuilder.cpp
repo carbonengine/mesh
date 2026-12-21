@@ -1273,7 +1273,7 @@ ValidationResult AnimationGraphBuilder::SetRuntimeAnimationName( AnimationNodeId
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetMaskBlendShapeWeight( AnimationNodeId node, float weight )
+ValidationResult AnimationGraphBuilder::SetMaskCurveWeight( AnimationNodeId node, float weight )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::NamedBoneWeights, result );
@@ -1281,7 +1281,7 @@ ValidationResult AnimationGraphBuilder::SetMaskBlendShapeWeight( AnimationNodeId
 	{
 		return result;
 	}
-	std::get<AnimationNamedBoneWeightsSettings>( slot->node.settings ).blendShapeWeight = weight;
+	std::get<AnimationNamedBoneWeightsSettings>( slot->node.settings ).curveWeight = weight;
 	MarkModified();
 	return Ok();
 }
@@ -1301,7 +1301,7 @@ ValidationResult AnimationGraphBuilder::SetBoneWeights( AnimationNodeId node, st
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetBlendShapeWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight )
+ValidationResult AnimationGraphBuilder::SetCurveWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::BoneWeights, result );
@@ -1310,8 +1310,8 @@ ValidationResult AnimationGraphBuilder::SetBlendShapeWeights( AnimationNodeId no
 		return result;
 	}
 	auto& settings = std::get<AnimationBoneWeightsSettings>( slot->node.settings );
-	settings.blendShapeWeights = std::move( weights );
-	settings.blendShapeDefaultWeight = defaultWeight;
+	settings.curveWeights = std::move( weights );
+	settings.curveDefaultWeight = defaultWeight;
 	MarkModified();
 	return Ok();
 }
@@ -2211,7 +2211,7 @@ void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsO
 {
 	std::vector<std::string> errors;
 	std::vector<std::string> warnings;
-	// Networks without a skeleton only animate blend shapes
+	// Networks without a skeleton only animate scalar curves
 	if( detail::IsCamPath( m_skeletonPath ) )
 	{
 		errors.push_back( "Skeleton asset '" + m_skeletonPath + "' is a CAM file; the skeleton must come from a CMF file" );
@@ -2759,7 +2759,7 @@ void AnimationNetworkBuilder::ValidateNetworkReference( const AnimationGraphBuil
 	const auto& network = entry.networks->networks[0];
 	// An embedded skeleton is only known by name
 	const auto targetPath = network.skeletonAsset == can::NO_INDEX ? std::string_view() : ToStdStringView( network.assets[network.skeletonAsset].path );
-	// A network without a skeleton only animates blend shapes, so it can be evaluated with any skeleton
+	// A network without a skeleton only animates scalar curves, so it can be evaluated with any skeleton
 	const bool hasSkeleton = network.skeletonAsset != can::NO_INDEX || !network.skeleton.empty();
 	const bool sameSkeleton = !hasSkeleton || ( ToStdStringView( network.skeletonName ) == m_skeletonName && ( targetPath.empty() || m_skeletonPath.empty() || targetPath == m_skeletonPath ) );
 	if( !sameSkeleton )
@@ -3442,7 +3442,7 @@ private:
 	{
 		can::NamedBoneWeightsNode data;
 		data.maskName = m_allocator.AllocateString( settings.maskName );
-		data.blendShapeWeight = settings.blendShapeWeight;
+		data.curveWeight = settings.curveWeight;
 		return AddNodeData( graph.namedBoneWeightsNodes, data );
 	}
 
@@ -3457,9 +3457,9 @@ private:
 	{
 		can::BoneWeightsNode data;
 		data.defaultWeight = settings.defaultWeight;
-		data.blendShapeDefaultWeight = settings.blendShapeDefaultWeight;
+		data.curveDefaultWeight = settings.curveDefaultWeight;
 		data.weights = WriteNamedWeights( settings.weights );
-		data.blendShapeWeights = WriteNamedWeights( settings.blendShapeWeights );
+		data.curveWeights = WriteNamedWeights( settings.curveWeights );
 		return AddNodeData( graph.boneWeightsNodes, data );
 	}
 

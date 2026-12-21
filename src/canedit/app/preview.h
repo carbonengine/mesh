@@ -53,9 +53,12 @@ public:
 	void DrawViewport();
 	/** Draws play controls and the time line. */
 	void DrawTimeline();
-	/** Draws the blend shape weights of the evaluated pose, read-only. Draws nothing if the network animates no blend
-	* shapes. */
-	void DrawBlendShapes() const;
+	/** Draws the values of the scalar curves of one type of the evaluated pose, read-only: blend shape weights
+	* (cmf::AnimationChannelTargetType::MorphTarget) as bars, other values (Other) as numbers. Draws nothing if the
+	* preview has no scalar curves of the type. */
+	void DrawScalarCurves( cmf::AnimationChannelTargetType type ) const;
+	/** Returns true if the preview instance has scalar curves of a type. */
+	[[nodiscard]] bool HasScalarCurves( cmf::AnimationChannelTargetType type ) const;
 
 	/** Forgets the network and the model, so that they are loaded again (for example after the asset paths changed). */
 	void Reload();
@@ -110,10 +113,12 @@ public:
 	void DrawEventLog();
 	/** Problems of the preview itself, such as preview meshes that failed to load. */
 	[[nodiscard]] const std::vector<std::string>& GetModelErrors() const;
-	/** Names of the blend shapes of the preview instance: the ones animated by the network, sorted, followed by the
-	* ones runtime animations added. They are kept from the last network that could be evaluated while the network
-	* can't be. */
-	[[nodiscard]] const std::vector<std::string>& GetBlendShapeNames() const;
+	/** Names of the scalar curves of the preview instance: the ones animated by the network, sorted by type and name,
+	* followed by the ones runtime animations added. They are kept from the last network that could be evaluated while
+	* the network can't be. GetScalarCurveTypes has the type of each. */
+	[[nodiscard]] const std::vector<std::string>& GetScalarCurveNames() const;
+	/** Types of the scalar curves in GetScalarCurveNames. */
+	[[nodiscard]] const std::vector<cmf::AnimationChannelTargetType>& GetScalarCurveTypes() const;
 
 	/** Preview values of the control parameters, by name. */
 	[[nodiscard]] float GetParameterValue( const cmf::AnimationParameter& parameter ) const;
@@ -189,8 +194,14 @@ private:
 	/** The shown pose the runtime network was built for. */
 	std::optional<ShownPose> m_networkPose;
 	cmf::SkeletonPose m_pose;
-	/** Blend shapes of the last network that could be evaluated. */
-	std::vector<std::string> m_blendShapeNames;
+	/** Scalar curves of the last network that could be evaluated, see GetScalarCurveNames. */
+	std::vector<std::string> m_curveNames;
+	std::vector<cmf::AnimationChannelTargetType> m_curveTypes;
+	/** The MorphTarget curves, which drive the morph targets of the preview models: their names, their indices in
+	* m_curveNames and their weights in the evaluated pose. */
+	std::vector<std::string> m_morphTargetNames;
+	std::vector<uint32_t> m_morphTargetIndices;
+	std::vector<float> m_morphTargetWeights;
 	std::vector<SignalDescription> m_signals;
 
 	// Playback

@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -204,18 +205,47 @@ std::optional<float> GetAnimationDuration( const AppContext& context, const std:
 	return std::nullopt;
 }
 
-/** Returns the names of the animations a loaded CAM file has markers for; empty for other files. */
-std::set<std::string> GetMarkedAnimationNames( const AppContext& context, const std::string& assetPath )
+/** Returns the names of the animations a loaded CAM file has markers for, tagged as having markers; empty for other
+* files. */
+std::map<std::string, std::string> GetMarkedAnimationNames( const AppContext& context, const std::string& assetPath )
 {
-	std::set<std::string> names;
+	std::map<std::string, std::string> names;
 	if( const auto* markers = context.document->GetNetwork().GetAssetMarkers( assetPath ) )
 	{
 		for( const auto& animation : markers->animations )
 		{
-			names.insert( cmf::ToStdString( animation.animationName ) );
+			names.emplace( cmf::ToStdString( animation.animationName ), "(markers)" );
 		}
 	}
 	return names;
+}
+
+/** Returns the tag of a scalar curve name in the curve name combos: the types of the scalar curves with the name. */
+const char* GetCurveTag( bool morphTarget, bool other )
+{
+	if( morphTarget && other )
+	{
+		return "(blend shape, other)";
+	}
+	return morphTarget ? "(blend shape)" : "(other)";
+}
+
+/** Gets the names of the scalar curves of the preview, each once and sorted, and their tags (see GetCurveTag). */
+void GetCurveNames( const PreviewController& preview, std::vector<std::string>& names, std::map<std::string, std::string>& tags )
+{
+	const auto& curveNames = preview.GetScalarCurveNames();
+	const auto& curveTypes = preview.GetScalarCurveTypes();
+	std::map<std::string, std::pair<bool, bool>> found;
+	for( size_t i = 0; i < curveNames.size(); ++i )
+	{
+		auto& [morphTarget, other] = found[curveNames[i]];
+		( curveTypes[i] == cmf::AnimationChannelTargetType::MorphTarget ? morphTarget : other ) = true;
+	}
+	for( const auto& [name, kinds] : found )
+	{
+		names.push_back( name );
+		tags[name] = GetCurveTag( kinds.first, kinds.second );
+	}
 }
 
 /** Shows a hint in the hint color, wrapped at the edge of the window. */
@@ -312,9 +342,9 @@ std::vector<std::string> SplitNames( const std::string& text )
 	return names;
 }
 
-/** Combo listing names, with an entry for an empty name; the marked names are tagged as having markers. Returns true
-* when the selection changed. */
-bool NameCombo( const char* label, const std::string& current, const std::vector<std::string>& names, const char* emptyName, std::string& result, const std::set<std::string>& marked = {} )
+/** Combo listing names, with an entry for an empty name; names in tags are shown with their tag. Returns true when
+* the selection changed. */
+bool NameCombo( const char* label, const std::string& current, const std::vector<std::string>& names, const char* emptyName, std::string& result, const std::map<std::string, std::string>& tags = {} )
 {
 	bool changed = false;
 	const auto preview = current.empty() ? std::string( emptyName ) : current;
@@ -332,10 +362,10 @@ bool NameCombo( const char* label, const std::string& current, const std::vector
 				result = name;
 				changed = true;
 			}
-			if( marked.count( name ) != 0 )
+			if( const auto tag = tags.find( name ); tag != tags.end() )
 			{
 				ImGui::SameLine();
-				ImGui::TextDisabled( "(markers)" );
+				ImGui::TextDisabled( "%s", tag->second.c_str() );
 			}
 		}
 		ImGui::EndCombo();
@@ -1615,15 +1645,15 @@ void PropertiesPanel::DrawBoneMask( AppContext& context, cmf::AnimationGraphBuil
 		const ScopedEdit edit( session );
 		ReportResult( context, graph.SetBoneMask( node, maskName ) );
 	}
-	float blendShapeWeight = settings.blendShapeWeight;
-	if( ImGui::DragFloat( "Blend shape weight", &blendShapeWeight, DRAG_SPEED, 0.f, 1.f ) )
+	float curveWeight = settings.curveWeight;
+	if( ImGui::DragFloat( "Curve weight", &curveWeight, DRAG_SPEED, 0.f, 1.f ) )
 	{
-		ReportResult( context, graph.SetMaskBlendShapeWeight( node, blendShapeWeight ) );
+		ReportResult( context, graph.SetMaskCurveWeight( node, curveWeight ) );
 	}
 	TrackEdit( session );
 	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
 	{
-		ImGui::SetTooltip( "Weight of all blend shapes. Bone masks only weight bones." );
+		ImGui::SetTooltip( "Weight of all scalar curves: blend shapes and other curves. Bone masks only weight bones." );
 	}
 }
 
@@ -1825,16 +1855,18 @@ void PropertiesPanel::DrawBoneWeights( AppContext& context, cmf::AnimationGraphB
 	} );
 	ImGui::PopID();
 
-	// The blend shapes are known once the preview network has been built; names can be picked from them
-	SectionHeader( "Blend Shapes" );
-	ImGui::PushID( "blendShapes" );
-	DrawNamedWeights( context, settings.blendShapeWeights, settings.blendShapeDefaultWeight, context.preview->GetBlendShapeNames(), { "Default weight", "<blend shape>", "Add Blend Shape" }, [&graph, node]( std::vector<cmf::AnimationNamedBoneWeight> weights, float defaultWeight ) {
-		return graph.SetBlendShapeWeights( node, std::move( weights ), defaultWeight );
-	} );
+	// The scalar curves are known once the preview network has been built; names can be picked from them. A weight
+	// applies to the blend shape and the other curve with its name.
+	SectionHeader( "Curves" );
+	ImGui::PushID( "curves" );
+	std::vector<std::string> curveNames;
+	std::map<std::string, std::string> curveTags;
+	GetCurveNames( *context.preview, curveNames, curveTags );
+	DrawNamedWeights( context, settings.curveWeights, settings.curveDefaultWeight, curveNames, { "Default weight", "<curve>", "Add Curve" }, [&graph, node]( std::vector<cmf::AnimationNamedBoneWeight> weights, float defaultWeight ) { return graph.SetCurveWeights( node, std::move( weights ), defaultWeight ); }, curveTags );
 	ImGui::PopID();
 }
 
-void PropertiesPanel::DrawNamedWeights( AppContext& context, std::vector<cmf::AnimationNamedBoneWeight> weights, float defaultWeight, const std::vector<std::string>& names, const NamedWeightLabels& labels, const std::function<cmf::ValidationResult( std::vector<cmf::AnimationNamedBoneWeight>, float )>& set )
+void PropertiesPanel::DrawNamedWeights( AppContext& context, std::vector<cmf::AnimationNamedBoneWeight> weights, float defaultWeight, const std::vector<std::string>& names, const NamedWeightLabels& labels, const std::function<cmf::ValidationResult( std::vector<cmf::AnimationNamedBoneWeight>, float )>& set, const std::map<std::string, std::string>& tags )
 {
 	auto& session = *context.session;
 	if( ImGui::DragFloat( labels.defaultWeight, &defaultWeight, DRAG_SPEED, 0.f, 1.f ) )
@@ -1849,7 +1881,7 @@ void PropertiesPanel::DrawNamedWeights( AppContext& context, std::vector<cmf::An
 		ImGui::PushID( static_cast<int>( i ) );
 		ImGui::SetNextItemWidth( ImGui::GetContentRegionAvail().x * HALF );
 		std::string name;
-		if( NameCombo( "##name", weights[i].bone, names, labels.emptyName, name ) )
+		if( NameCombo( "##name", weights[i].bone, names, labels.emptyName, name, tags ) )
 		{
 			const ScopedEdit edit( session );
 			weights[i].bone = name;

@@ -4,7 +4,7 @@ set(CMF_TEST_SOURCES
     animation.cpp
     animationadditiveblend.cpp
     animationblend1d.cpp
-    animationblendshapes.cpp
+    animationscalarcurves.cpp
     animationblend2d.cpp
     animationdebugview.cpp
     animationmarkerevents.cpp

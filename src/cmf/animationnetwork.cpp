@@ -180,7 +180,7 @@ std::pair<std::string_view, std::string_view> GetSkeletonReference( const can::N
 }
 
 // Returns true if a referenced network can be evaluated with the skeleton of the root network. A network without a
-// skeleton only animates blend shapes, so it can be evaluated with any skeleton.
+// skeleton only animates scalar curves, so it can be evaluated with any skeleton.
 bool IsSameSkeleton( const can::NetworkData& a, const can::NetworkData& b )
 {
 	if( b.skeletonAsset == can::NO_INDEX && b.skeleton.empty() )
@@ -517,18 +517,27 @@ const Skeleton* AnimationNetwork::GetSkeleton() const
 	return data ? detail::FindSkeleton( *data, ToStdStringView( m_data->skeletonName ) ) : nullptr;
 }
 
-uint32_t AnimationNetwork::GetBlendShapeCount() const
+uint32_t AnimationNetwork::GetScalarCurveCount() const
 {
-	return m_compiled ? m_compiled->blendShapeCount : 0;
+	return m_compiled ? m_compiled->scalarCurveCount : 0;
 }
 
-std::string_view AnimationNetwork::GetBlendShapeName( uint32_t index ) const
+std::string_view AnimationNetwork::GetScalarCurveName( uint32_t index ) const
 {
-	if( !m_compiled || index >= m_compiled->blendShapeCount )
+	if( !m_compiled || index >= m_compiled->scalarCurveCount )
 	{
 		return {};
 	}
-	return m_compiled->blendShapeNames[index];
+	return m_compiled->scalarCurveKeys[index].name;
+}
+
+AnimationChannelTargetType AnimationNetwork::GetScalarCurveType( uint32_t index ) const
+{
+	if( !m_compiled || index >= m_compiled->scalarCurveCount )
+	{
+		return AnimationChannelTargetType::Other;
+	}
+	return m_compiled->scalarCurveKeys[index].type;
 }
 
 uint32_t AnimationNetwork::GetSignalCount() const
@@ -648,7 +657,7 @@ void AnimationNetwork::CollectProblems( std::vector<std::string>* errorsOut, std
 	Problems problems;
 	const auto& data = *m_data;
 	auto& errors = problems.errors;
-	// Networks without a skeleton only animate blend shapes; an embedded skeleton is always available
+	// Networks without a skeleton only animate scalar curves; an embedded skeleton is always available
 	const auto skeletonState = data.skeletonAsset == can::NO_INDEX ? detail::LoadState::Unused : m_networks[0].assetStates[data.skeletonAsset];
 	if( data.skeletonAsset != can::NO_INDEX && IsCamAsset( data, data.skeletonAsset ) )
 	{
@@ -980,28 +989,28 @@ std::shared_ptr<const RuntimeAnimation> AnimationNetwork::PrepareRuntimeAnimatio
 	data->loadId = m_loadId;
 	data->name = name;
 	data->duration = std::max( animation.duration, 0.f );
-	std::vector<detail::UnboundBlendShapeCurve> unbound;
-	detail::BindAnimationCurves( animation, compiled.skeleton, compiled.blendShapeNames, data->vectorCurves, data->quaternionCurves, data->blendShapeCurves, &unbound );
-	// Blend shapes the network doesn't animate are added to the instances that play the animation
-	for( const auto& [shapeName, curve] : unbound )
+	std::vector<detail::UnboundFloatCurve> unbound;
+	detail::BindAnimationCurves( animation, compiled.skeleton, compiled.scalarCurveKeys, data->vectorCurves, data->quaternionCurves, data->floatCurves, &unbound );
+	// Scalar curves the network doesn't animate are added to the instances that play the animation
+	for( const auto& [id, curve] : unbound )
 	{
-		const auto it = std::find( data->extraBlendShapeNames.begin(), data->extraBlendShapeNames.end(), shapeName );
-		const auto index = static_cast<uint32_t>( it - data->extraBlendShapeNames.begin() );
-		if( it == data->extraBlendShapeNames.end() )
+		const auto it = std::find( data->extraCurveKeys.begin(), data->extraCurveKeys.end(), id );
+		const auto index = static_cast<uint32_t>( it - data->extraCurveKeys.begin() );
+		if( it == data->extraCurveKeys.end() )
 		{
-			data->extraBlendShapeNames.push_back( shapeName );
+			data->extraCurveKeys.push_back( id );
 		}
-		data->extraBlendShapeCurves.push_back( curve );
-		data->extraBlendShapeCurves.back().bone = index;
+		data->extraFloatCurves.push_back( curve );
+		data->extraFloatCurves.back().bone = index;
 	}
-	if( data->vectorCurves.empty() && data->quaternionCurves.empty() && data->blendShapeCurves.empty() && data->extraBlendShapeCurves.empty() )
+	if( data->vectorCurves.empty() && data->quaternionCurves.empty() && data->floatCurves.empty() && data->extraFloatCurves.empty() )
 	{
-		warn( "Animation '" + std::string( name ) + "' animates no bone of the network and no blend shape" );
+		warn( "Animation '" + std::string( name ) + "' animates no bone of the network and no scalar curve" );
 		return nullptr;
 	}
 
-	// The animation hides its pose input if every bone and blend shape has a curve
-	std::vector<bool> animated( static_cast<size_t>( compiled.boneCount ) + compiled.blendShapeCount, false );
+	// The animation hides its pose input if every bone and scalar curve has a curve
+	std::vector<bool> animated( static_cast<size_t>( compiled.boneCount ) + compiled.scalarCurveCount, false );
 	for( const auto& curve : data->vectorCurves )
 	{
 		animated[curve.bone] = true;
@@ -1010,7 +1019,7 @@ std::shared_ptr<const RuntimeAnimation> AnimationNetwork::PrepareRuntimeAnimatio
 	{
 		animated[curve.bone] = true;
 	}
-	for( const auto& curve : data->blendShapeCurves )
+	for( const auto& curve : data->floatCurves )
 	{
 		animated[compiled.boneCount + curve.bone] = true;
 	}

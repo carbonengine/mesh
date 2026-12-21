@@ -104,7 +104,7 @@ TEST_F( EditorFixture, NewDocumentHasAnOutputNode )
 	const auto& root = fresh.GetNetwork().GetRootGraph();
 	ASSERT_TRUE( root.GetOutputNode().IsSet() );
 	EXPECT_TRUE( fresh.GetNodePosition( root, root.GetOutputNode() ).has_value() );
-	EXPECT_FALSE( fresh.IsLocked() ) << "networks without a skeleton animate blend shapes";
+	EXPECT_FALSE( fresh.IsLocked() ) << "networks without a skeleton animate scalar curves";
 	EXPECT_FALSE( document.IsLocked() );
 }
 
@@ -263,30 +263,30 @@ TEST_F( EditorFixture, NodesWithoutPositionsAreLaidOut )
 	EXPECT_EQ( canedit::ComputeAutoLayout( loadedRoot ), canedit::ComputeAutoLayout( loadedRoot ) );
 }
 
-TEST_F( EditorFixture, BlendShapeWeightsSurviveSavingAndLoading )
+TEST_F( EditorFixture, CurveWeightsSurviveSavingAndLoading )
 {
 	auto& root = Root();
 	const auto weights = root.AddNode( cmf::AnimationNodeType::BoneWeights );
 	ASSERT_TRUE( root.SetBoneWeights( weights, { { "Child", BLEND_WEIGHT } }, 1.f ) );
-	ASSERT_TRUE( root.SetBlendShapeWeights( weights, { { "smile", BLEND_WEIGHT } }, 0.f ) );
+	ASSERT_TRUE( root.SetCurveWeights( weights, { { "smile", BLEND_WEIGHT } }, 0.f ) );
 	const auto mask = root.AddNode( cmf::AnimationNodeType::NamedBoneWeights );
 	ASSERT_TRUE( root.SetBoneMask( mask, networktest::MASK_NAME ) );
-	ASSERT_TRUE( root.SetMaskBlendShapeWeight( mask, BLEND_WEIGHT ) );
+	ASSERT_TRUE( root.SetMaskCurveWeight( mask, BLEND_WEIGHT ) );
 
 	const auto path = directory.GetPath() / "network.cane";
 	std::string error;
 	ASSERT_TRUE( document.SaveFile( path, error ) ) << error;
 	canedit::Document loaded( loader, resolver );
 	ASSERT_TRUE( loaded.LoadFile( path, error ) ) << error;
-	// The loaded document stores the network completely, including the blend shape weights
+	// The loaded document stores the network completely, including the scalar curve weights
 	EXPECT_EQ( networktest::SaveNetwork( loaded.GetNetwork() ), networktest::SaveNetwork( document.GetNetwork() ) );
 	const auto& loadedRoot = loaded.GetNetwork().GetRootGraph();
 	const auto* loadedWeights = FindSettings<cmf::AnimationBoneWeightsSettings>( loadedRoot );
 	ASSERT_NE( loadedWeights, nullptr );
-	EXPECT_EQ( ToPairs( loadedWeights->blendShapeWeights ), ( WeightPairs{ { "smile", BLEND_WEIGHT } } ) );
+	EXPECT_EQ( ToPairs( loadedWeights->curveWeights ), ( WeightPairs{ { "smile", BLEND_WEIGHT } } ) );
 	const auto* loadedMask = FindSettings<cmf::AnimationNamedBoneWeightsSettings>( loadedRoot );
 	ASSERT_NE( loadedMask, nullptr );
-	EXPECT_EQ( loadedMask->blendShapeWeight, BLEND_WEIGHT );
+	EXPECT_EQ( loadedMask->curveWeight, BLEND_WEIGHT );
 }
 
 TEST_F( EditorFixture, RuntimeAnimationNamesSurviveSavingAndLoading )

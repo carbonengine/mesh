@@ -40,9 +40,9 @@ A network has a root graph. A graph contains nodes and edges. Each node has inpu
 connects an output socket of one node to an input socket of another node. Sockets have one of three types, and
 edges can only connect sockets of the same type:
 
-* **Pose**: one local transform per skeleton bone and one weight per blend shape (see `Blend Shapes`_).
-* **BoneWeights**: one weight per skeleton bone and per blend shape, used to restrict blends to parts of the
-  skeleton and to some blend shapes.
+* **Pose**: one local transform per skeleton bone and one value per scalar curve (see `Scalar Curves`_).
+* **BoneWeights**: one weight per skeleton bone and per scalar curve, used to restrict blends to parts of the
+  skeleton and to some scalar curves.
 * **Float**: a single number, used for blend factors, speeds, selectors and so on.
 
 Graphs must be acyclic. The root graph has an Output node whose input is the result of the network.
@@ -184,63 +184,82 @@ own, because they are inlined when the network is prepared for evaluation. Their
 parameters of the root network: ``AnimationNetworkInstance::FindParameter`` only finds the parameters of the root
 network, and ``AnimationNetworkDebugView::GetCurrentState`` only the state machines of the root network.
 
-Blend Shapes
-^^^^^^^^^^^^
+Scalar Curves
+^^^^^^^^^^^^^
 
-Besides the bone transforms, a pose holds the weights of blend shapes (also called morph targets). Animation
-channels whose target type is ``cmf::AnimationChannelTargetType::MorphTarget`` animate the weight of the blend shape
-named by their ``target``; their curves must have one value per key. The set of blend shapes isn't declared anywhere:
-when a network is prepared for evaluation, it collects the blend shapes of all animations of its nodes, including the
-nodes of referenced networks and nodes that don't contribute to the pose at the moment. The names are sorted, so the
-index of a blend shape only depends on the set of names. Runtime animations can add more blend shapes to an instance
-(see `Blend Shapes of Runtime Animations`_).
+Besides the bone transforms, a pose holds the values of **scalar curves**: animation channels whose target type is
+``cmf::AnimationChannelTargetType::MorphTarget`` or ``cmf::AnimationChannelTargetType::Other``, with a ``target`` name
+and a curve with one value per key. Other channels, for example ``Other`` channels with three values per key, are
+ignored. There are two kinds of scalar curves:
 
-Every node that produces a pose treats the blend shape weights like the bone transforms:
+* **MorphTarget** curves are the weights of blend shapes (also called morph targets).
+* **Other** curves are any other values the animations carry, for example a footstep volume or the weight of a
+  gameplay effect. The network blends them and the game reads them.
 
-* An animation sets the weights of the blend shapes it animates. Blend shapes it doesn't animate have weight 0, and
-  the rest pose has weight 0 for all blend shapes.
-* Blend, Blend1D, Blend2D and state machine transitions interpolate weights linearly with the same factors as the
+A scalar curve is identified by its type and its name: a ``MorphTarget`` and an ``Other`` channel with the same
+``target`` are different scalar curves. The set of scalar curves isn't declared anywhere: when a network is prepared
+for evaluation, it collects the scalar curves of all animations of its nodes, including the nodes of referenced
+networks and nodes that don't contribute to the pose at the moment. They are sorted by type, the ``MorphTarget``
+curves first, and then by name, so the index of a scalar curve only depends on the set of scalar curves. Runtime
+animations can add more scalar curves to an instance (see `Scalar Curves of Runtime Animations`_).
+
+Every node that produces a pose treats the scalar curves like the bone transforms:
+
+* An animation sets the values of the scalar curves it animates. Scalar curves it doesn't animate are 0, and all of
+  them are 0 in the rest pose.
+* Blend, Blend1D, Blend2D and state machine transitions interpolate the values linearly with the same factors as the
   bones.
-* AdditiveBlend nodes add the difference of the weights in ``additive`` and ``base`` to the weights in ``pose``,
+* AdditiveBlend nodes add the difference of the values in ``additive`` and ``base`` to the values in ``pose``,
   scaled by alpha: ``pose + alpha * ( additive - base )``. AdditiveBlend1D and AdditiveBlend2D nodes do the same with
-  the base pose of each animation; the base frame of an animation has its weights, the rest pose has weight 0.
-* Weights are never clamped, so additive blends can produce weights above 1 or below 0. Clamp them when applying
-  them if the renderer needs it.
+  the base pose of each animation; the base frame of an animation has its values, the rest pose has 0.
+* Values are never clamped: ``Other`` curves keep the range of their animations, and additive blends can produce
+  blend shape weights above 1 or below 0. Clamp the weights when applying them if the renderer needs it.
 
-BoneWeights inputs weight blend shapes too. A BoneWeights node has a list of blend shape weights by name and a
-default weight for the blend shapes it doesn't list, besides its bone weights. Skeleton bone masks only weight bones,
-so a NamedBoneWeights node has one weight for all blend shapes; it is 0 by default, which keeps the blend shapes of
-the first pose of a blend. Weights of blend shapes that no animation of the network animates are ignored.
+BoneWeights inputs weight scalar curves too. A BoneWeights node has a list of scalar curve weights by name and a
+default weight for the scalar curves it doesn't list, besides its bone weights; a weight applies to the scalar curves
+of both types with its name. Skeleton bone masks only weight bones, so a NamedBoneWeights node has one weight for all
+scalar curves; it is 0 by default, which keeps the scalar curves of the first pose of a blend. Weights of scalar
+curves that no animation of the network animates are ignored.
 
 A network doesn't need a skeleton: a network without one, for example a facial network, has no bones and only
-animates blend shapes. Its BoneWeights nodes only weight blend shapes, and its NamedBoneWeights nodes weight all
+animates scalar curves. Its BoneWeights nodes only weight scalar curves, and its NamedBoneWeights nodes weight all
 bones fully, like with a missing mask.
 
-The blend shapes are matched to the morph targets of meshes (``cmf::MorphTarget::name``) by name. Map them when the
-number of blend shapes of the instance changes, which only happens when runtime animations add blend shapes, and
-apply the weights every frame:
+``AnimationNetworkInstance::GetScalarCurveCount``, ``GetScalarCurveName``, ``GetScalarCurveType`` and
+``GetScalarCurveValues`` describe the scalar curves of an instance and their values. The ``MorphTarget`` curves are
+matched to the morph targets of meshes (``cmf::MorphTarget::name``) by name. Map them when the number of scalar
+curves of the instance changes, which only happens when runtime animations add scalar curves, and apply the values
+every frame:
 
 .. code-block:: cpp
 
-    // Kept with the instance: the morph target of the mesh for each blend shape of the instance
+    // Kept with the instance: the morph target of the mesh for each scalar curve of the instance, NO_MORPH for
+    // Other curves and blend shapes the mesh doesn't have
     std::vector<uint32_t> morphIndices;
 
     // Every frame, after Update and Evaluate
-    if( morphIndices.size() != instance.GetBlendShapeCount() )
+    if( morphIndices.size() != instance.GetScalarCurveCount() )
     {
-        // The blend shapes keep their indices, so only the new ones need to be mapped
-        for( uint32_t i = static_cast<uint32_t>( morphIndices.size() ); i < instance.GetBlendShapeCount(); ++i )
+        // The scalar curves keep their indices, so only the new ones need to be mapped
+        for( uint32_t i = static_cast<uint32_t>( morphIndices.size() ); i < instance.GetScalarCurveCount(); ++i )
         {
-            morphIndices.push_back( FindMorphTarget( mesh, instance.GetBlendShapeName( i ) ) );
+            const bool blendShape = instance.GetScalarCurveType( i ) == cmf::AnimationChannelTargetType::MorphTarget;
+            morphIndices.push_back( blendShape ? FindMorphTarget( mesh, instance.GetScalarCurveName( i ) ) : NO_MORPH );
         }
     }
-    if( const float* weights = instance.GetBlendShapeWeights() )
+    if( const float* values = instance.GetScalarCurveValues() )
     {
-        for( uint32_t i = 0; i < instance.GetBlendShapeCount(); ++i )
+        for( uint32_t i = 0; i < instance.GetScalarCurveCount(); ++i )
         {
-            SetMorphWeight( mesh, morphIndices[i], weights[i] );
+            if( morphIndices[i] != NO_MORPH )
+            {
+                SetMorphWeight( mesh, morphIndices[i], values[i] );
+            }
         }
     }
+
+Find the ``Other`` curves the game uses in the same way, by type and name, and read their values after each
+``Evaluate``.
 
 Sync Groups
 ^^^^^^^^^^^
@@ -439,7 +458,7 @@ Times past the end of the animation are clamped to its end.
 Assets
 ^^^^^^
 
-The network references a CMF file with the skeleton it animates (optional, see `Blend Shapes`_), and AnimationSample nodes and blend space nodes
+The network references a CMF file with the skeleton it animates (optional, see `Scalar Curves`_), and AnimationSample nodes and blend space nodes
 reference CMF files with animations, or CAM files that name a CMF file and hold markers of its animations (see
 `Animation Markers`_). The
 skeleton can't come from a CAM file. NetworkReference nodes reference CAN files. Files are referenced by asset path. Paths are resolved by an
@@ -499,12 +518,12 @@ Node Reference
     * - NamedBoneWeights
       - \-
       - BoneWeights
-      - Name of a bone mask of the skeleton, weight of all blend shapes
+      - Name of a bone mask of the skeleton, weight of all scalar curves
     * - BoneWeights
       - \-
       - BoneWeights
-      - Weights of individual bones by name, weight of other bones, weights of individual blend shapes by name,
-        weight of other blend shapes
+      - Weights of individual bones by name, weight of other bones, weights of individual scalar curves by name,
+        weight of other scalar curves
     * - Subgraph
       - One per SubgraphInput node of its graph
       - One per Output node of its graph
@@ -549,7 +568,7 @@ The nodes behave as follows:
   stops at its end. When the ``time`` input is connected, the node samples the animation at that time instead of
   using its playhead. With a CAM file, the animation plays with its markers (see `Animation Markers`_).
 * **Blend** interpolates between ``poseA`` (alpha 0) and ``poseB`` (alpha 1), see ``cmf::BlendPoses``. Alpha is
-  clamped to [0, 1]. With bone weights, the alpha of each bone and blend shape is multiplied by its weight.
+  clamped to [0, 1]. With bone weights, the alpha of each bone and scalar curve is multiplied by its weight.
 * **AdditiveBlend** adds the difference between ``additive`` and ``base`` to ``pose``, scaled by alpha, see
   ``cmf::BlendAdditivePose``.
 * **Switch** outputs one of its pose inputs. The selector is truncated: values in [0, 1) select the first input,
@@ -557,7 +576,7 @@ The nodes behave as follows:
 * **RandomSwitch** outputs one of its pose inputs chosen at random, with probabilities proportional to the input
   weights (uniform if no weights are set). It picks a new input when the selected input finishes an animation cycle
   (loops or reaches its end) and, if enabled, when the node becomes active again after not contributing to the pose.
-* **NamedBoneWeights** and **BoneWeights** provide bone and blend shape weights for blends.
+* **NamedBoneWeights** and **BoneWeights** provide bone and scalar curve weights for blends.
 * **StateMachine** outputs the pose of its current state, blended with fading states, see `State Machines`_.
 * **NetworkReference** outputs the pose of the referenced network, see `Network References`_. A node whose network is
   not set, failed to load or has errors plays the rest pose.
@@ -1156,10 +1175,10 @@ any number of instances by the name of the node:
     // Later, for example when the player moves
     instance.StopRuntimeAnimation( upperBody, 0.3f );
 
-Preparing binds the curves of the animation to the bones and blend shapes of the network by name; curves of unknown
-bones are ignored, and blend shapes the network doesn't animate are added to the instances that play the animation
-(see `Blend Shapes of Runtime Animations`_). It returns nullptr, with a warning, if the network isn't ready or the
-animation animates none of its bones and no blend shape. With a CAM file, the markers of the entry named like the animation are
+Preparing binds the curves of the animation to the bones and scalar curves of the network by name; curves of unknown
+bones are ignored, and scalar curves the network doesn't animate are added to the instances that play the animation
+(see `Scalar Curves of Runtime Animations`_). It returns nullptr, with a warning, if the network isn't ready or the
+animation animates none of its bones and no scalar curve. With a CAM file, the markers of the entry named like the animation are
 used; without such an entry the animation plays without markers, with a warning. A prepared animation doesn't change,
 so instances on several threads can play it at the same time. It only fits the network that prepared it, until the
 network loads another file: ``PlayRuntimeAnimation`` rejects other animations and returns false.
@@ -1169,7 +1188,7 @@ Playback follows these rules:
 * ``PlayRuntimeAnimation`` and ``StopRuntimeAnimation`` take effect at the next ``Update``; when they are called
   several times on a node before it, only the last call counts. The update that starts an animation shows it at its
   start time without advancing it.
-* The animation replaces the bones and blend shapes it animates; the others keep ``pose``. It fades in linearly over
+* The animation replaces the bones and scalar curves it animates; the others keep ``pose``. It fades in linearly over
   ``blendInTime``. A non-looping animation fades out over ``blendOutTime`` so that it reaches weight 0 at its end; if
   the blend times add up to more than its playback time, both are scaled down to fit. A looping animation plays until
   it is stopped or replaced. ``StopRuntimeAnimation`` fades it out from its current weight over the given time.
@@ -1187,26 +1206,27 @@ Playback follows these rules:
 starts at the next update, and ``AnimationNetworkDebugView::GetRuntimeAnimationState`` returns the animation a node started last with its local
 time and weight. The instance keeps a reference to the animations it plays until they have faded out.
 
-Blend Shapes of Runtime Animations
-""""""""""""""""""""""""""""""""""
+Scalar Curves of Runtime Animations
+"""""""""""""""""""""""""""""""""""
 
-A runtime animation can animate blend shapes that no animation of the network animates, for example a facial
-animation chosen by the game. Each instance that plays such an animation adds these blend shapes to its pose, after
-the blend shapes of the network; the network itself doesn't change, so preparing an animation stays free of side
-effects and instances on other threads aren't affected.
+A runtime animation can animate scalar curves that no animation of the network animates, for example the blend shapes
+of a facial animation chosen by the game, or ``Other`` curves that only some animations carry. Each instance that
+plays such an animation adds these scalar curves to its pose, after the scalar curves of the network; the network
+itself doesn't change, so preparing an animation stays free of side effects and instances on other threads aren't
+affected.
 
-* The blend shapes are added in the ``Update`` that starts the animation, in the order they are first played. They
-  keep their index from then on and are never removed: after the animation fades out, their weight is 0 again.
-  ``AnimationNetworkInstance::GetBlendShapeCount`` and ``GetBlendShapeName`` describe the blend shapes of the
-  instance; ``AnimationNetwork::GetBlendShapeCount`` and ``GetBlendShapeName`` only the ones of the network.
-* Everywhere else in the network the added blend shapes have weight 0: in the animations of other nodes, in the rest
-  pose and in the base poses of additive blend spaces. Blends and additive blends treat them like the other blend
-  shapes.
-* BoneWeights and NamedBoneWeights inputs give them the weight they give to the blend shapes they don't list: the
-  default blend shape weight of a BoneWeights node, the blend shape weight of a NamedBoneWeights node. Weights listed
-  by name for blend shapes the network doesn't animate are still ignored.
-* An animation that animates every bone and blend shape of the network hides the pose input of its node only if it
-  also animates every blend shape that was added to the instance.
+* The scalar curves are added in the ``Update`` that starts the animation, in the order they are first played,
+  whatever their type. They keep their index from then on and are never removed: after the animation fades out, they
+  are 0 again. ``AnimationNetworkInstance::GetScalarCurveCount``, ``GetScalarCurveName`` and ``GetScalarCurveType``
+  describe the scalar curves of the instance; the same functions of ``AnimationNetwork`` only the ones of the
+  network.
+* Everywhere else in the network the added scalar curves are 0: in the animations of other nodes, in the rest pose
+  and in the base poses of additive blend spaces. Blends and additive blends treat them like the other scalar curves.
+* BoneWeights and NamedBoneWeights inputs give them the weight they give to the scalar curves they don't list: the
+  default curve weight of a BoneWeights node, the curve weight of a NamedBoneWeights node. Weights listed by name for
+  scalar curves the network doesn't animate are still ignored.
+* An animation that animates every bone and scalar curve of the network hides the pose input of its node only if it
+  also animates every scalar curve that was added to the instance.
 
 Marker Events
 ^^^^^^^^^^^^^
@@ -1367,8 +1387,8 @@ Memory and Threads
   too small for the events of an update and reuses it afterwards, so it stops allocating once it has seen the busiest
   update. Listeners are stored in the instance; adding them allocates.
 * The first ``Update`` that plays a runtime animation on a node allocates the curve caches and range states of the
-  animation, and reuses them for animations that need no more. An ``Update`` that adds blend shapes to the instance
-  (see `Blend Shapes of Runtime Animations`_) reallocates the blend shape weights of its poses.
+  animation, and reuses them for animations that need no more. An ``Update`` that adds scalar curves to the instance
+  (see `Scalar Curves of Runtime Animations`_) reallocates the scalar curve values of its poses.
   ``PlayRuntimeAnimation`` and ``StopRuntimeAnimation`` don't allocate. ``PrepareRuntimeAnimation`` allocates the
   bindings of the animation.
 * Instances of the same network can be used on different threads at the same time. A single instance must not be
