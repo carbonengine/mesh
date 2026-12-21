@@ -36,10 +36,6 @@ ModelRenderable::~ModelRenderable()
 
 VkResult ModelRenderable::Initialize( AppState& appState )
 {
-	appState.modelState.modelBoundingBox.RegisterCallback( [&]( bool value, AppState& ) {
-		m_showBoundingBox = value;
-	} );
-
 	// when the active animation owner changes, we need to update the animation state and meshes
 	appState.modelState.activeAnimationOwner.RegisterCallback( [&]( std::shared_ptr<CmfContent> activeAnimationOwner, AppState& appState ) {
 		for( auto& mesh : m_meshes )
@@ -121,6 +117,22 @@ VkResult ModelRenderable::Initialize( AppState& appState )
 	return VK_SUCCESS;
 }
 
+void ModelRenderable::SetRenderingMode( const std::string& shaderName, const GraphicsEffectTypes::ShaderInputDeclaration& shaderInputDeclaration )
+{
+	for( auto& mesh : m_meshes )
+	{
+		mesh.SetRenderingMode( shaderName, shaderInputDeclaration );
+	}
+}
+
+void ModelRenderable::ApplySelectedLod( int32_t lodIndex, AppState& appState )
+{
+	for( auto& mesh : m_meshes )
+	{
+		mesh.ApplySelectedLod( lodIndex, appState );
+	}
+}
+
 void ModelRenderable::Update( AppState& appState, const Camera& camera )
 {
 	for( auto& mesh : m_meshes )
@@ -135,13 +147,6 @@ void ModelRenderable::Render( GraphicsCommandBuffer& commandBuffer, const AppSta
 	{
 		mesh.Render( commandBuffer, state, camera );
 	}
-
-	if( m_showBoundingBox )
-	{
-		auto vertexData = PrimitiveEffects::VertexUBO{ camera.GetProjection(), camera.GetView(), m_boundingBoxTransform, Vector4() };
-		m_boundingBox.SetUniformData( 0, vertexData );
-		m_boundingBox.Render( commandBuffer );
-	}
 }
 
 
@@ -152,7 +157,7 @@ void ModelRenderable::RenderDebug( GraphicsCommandBuffer& commandBuffer, const A
 		mesh.RenderDebug( commandBuffer, appState, camera );
 	}
 
-	if( m_showBoundingBox )
+	if( appState.viewState.modelBoundingBox.GetValue() )
 	{
 		auto vertexData = PrimitiveEffects::VertexUBO{ camera.GetProjection(), camera.GetView(), m_boundingBoxTransform, Vector4() };
 		m_boundingBox.SetUniformData( 0, vertexData );

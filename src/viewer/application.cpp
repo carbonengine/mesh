@@ -290,9 +290,7 @@ void Application::ApplyCmfContent( const std::shared_ptr<CmfContent>& data )
 	else
 	{
 		Log::Info( "Applying model file %s", path.c_str() );
-		m_appState.cmfPath.SetValue( path );
 		m_appState.modelState.activeAnimationOwner.SetValue( data );
-		m_appState.cmfContent.ForceSetValue( data );
 		m_sceneRenderer->SetData( data, m_appState );
 	}
 }

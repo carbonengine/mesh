@@ -17,6 +17,9 @@ public:
 	VkResult Initialize( AppState& appState );
 	VkResult PrepareModel( ComputeCommandBuffer& computeCommandBuffer );
 
+	void SetRenderingMode( const std::string& shaderName, const GraphicsEffectTypes::ShaderInputDeclaration& shaderInputDeclaration );
+	/// Applies the lod selected for the whole model to every mesh (-1 for auto does nothing).
+	void ApplySelectedLod( int32_t lodIndex, AppState& appState );
 	void Update( AppState& appState, const Camera& camera );
 	void Render( GraphicsCommandBuffer& commandBuffer, const AppState& appState, const Camera& camera );
 	void RenderDebug( GraphicsCommandBuffer& commandBuffer, const AppState& appState, const Camera& camera );
@@ -41,7 +44,6 @@ private:
 	std::vector<AnimationState> m_animationStates{};
 
 	// bounding box debug
-	bool m_showBoundingBox{ false };
 	PrimitiveRenderable m_boundingBox;
 	Matrix m_boundingBoxTransform{};
 };

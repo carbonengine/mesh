@@ -111,9 +111,9 @@ void AnimationState::Update( float animationTime )
 
 void AnimationState::RenderNoDepthDebug( GraphicsCommandBuffer& commandBuffer, const AppState& appState, const Camera& camera )
 {
-	bool showBones = appState.modelState.boneDebug.GetValue();
-	bool showJoints = appState.modelState.jointDebug.GetValue();
-	bool showJointAxis = appState.modelState.jointAxisDebug.GetValue();
+	const bool showBones = appState.viewState.boneDebug.GetValue();
+	const bool showJoints = appState.viewState.jointDebug.GetValue();
+	const bool showJointAxis = appState.viewState.jointAxisDebug.GetValue();
 
 	if( !showBones && !showJoints && !showJointAxis )
 	{

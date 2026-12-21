@@ -37,6 +37,20 @@ VkResult SceneRenderer::Initialize( AppState& state )
 		this->m_depthLessDebugCommandBuffer.SetRenderSize( width, height );
 	} );
 
+	// the view state outlives every model, so the scene renderer owns its callbacks and passes changes on to the current model
+	state.viewState.activeShader.RegisterCallback( [this]( const std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>& shader, AppState& ) {
+		if( m_model != nullptr )
+		{
+			m_model->SetRenderingMode( shader.first, shader.second );
+		}
+	} );
+	state.viewState.selectedLod.RegisterCallback( [this]( int32_t lodIndex, AppState& appState ) {
+		if( m_model != nullptr )
+		{
+			m_model->ApplySelectedLod( lodIndex, appState );
+		}
+	} );
+
 	auto [width, height] = state.windowSize.GetValue();
 	m_graphicsCommandBuffer.SetRenderSize( width, height );
 	m_graphicsCommandBuffer.SetRenderOffset( 0, 0 );
@@ -104,7 +118,7 @@ void SceneRenderer::Render( const AppState& state, const Camera& camera )
 void SceneRenderer::SetData( std::shared_ptr<CmfContent> data, AppState& appState )
 {
 	ReleaseModel();
-	appState.ResetModelState();
+	appState.InitializeState( data );
 
 	if( data == nullptr )
 	{
@@ -112,38 +126,50 @@ void SceneRenderer::SetData( std::shared_ptr<CmfContent> data, AppState& appStat
 		return;
 	}
 
-	// reset the visualization shader if it is not set or not applicable for the current model
-	auto [currentShaderName, currentShaderDeclaration] = appState.modelState.activeShader.GetValue();
 	std::vector<cmf::VertexElement> availableVertexElements;
+	uint32_t maxLodCount = 0;
 
 	for( const auto& mesh : data->m_cmfData->meshes )
 	{
 		// add all of the declarations, there may be situations where one mesh has more declarations than another inside the same model
 		availableVertexElements.insert( availableVertexElements.end(), mesh.decl.begin(), mesh.decl.end() );
+		maxLodCount = std::max( maxLodCount, static_cast<uint32_t>( mesh.lods.size() ) );
 	}
 
+	// keep the visualization shader if the model has it, otherwise pick the shader that best matches our default shader order
+	auto& viewState = appState.viewState;
 	std::vector<std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>> shaders = ShaderCache::GetAvailableShaders( availableVertexElements );
-	auto foundItem = std::find_if( shaders.begin(), shaders.end(), [name = currentShaderName]( const auto& shaderNameAndDeclarations ) {
-		return shaderNameAndDeclarations.first == name;
-	} );
-	if( foundItem == shaders.end() && shaders.size() > 0 )
+	if( !shaders.empty() )
 	{
-		// pick the shader that best matches our default shader order
-		auto defaultShaderIt = std::find_if( shaders.begin(), shaders.end(), [&]( auto shaderNameAndDeclarations ) {
-			return std::find_if( DEFAULT_SHADER_ORDER.begin(), DEFAULT_SHADER_ORDER.end(), [&]( auto defaultShaderName ) {
-					   return shaderNameAndDeclarations.first == defaultShaderName;
-				   } ) != DEFAULT_SHADER_ORDER.end();
+		// match on the shader name and the usages and usage indices it reads. Don't compare the whole declaration: the vertex layout
+		// (types, offsets, stride) differs between models, and the label differs too ("Color" when a model has one color set,
+		// "Color 0" when it has several). The new model must use its own declaration.
+		const auto& previousShader = viewState.activeShader.GetValue();
+		const auto& previousElements = previousShader.second.vertexDeclarations;
+		auto matchingShaderIt = std::find_if( shaders.begin(), shaders.end(), [&previousShader, &previousElements]( const auto& shaderNameAndDeclarations ) {
+			const auto& elements = shaderNameAndDeclarations.second.vertexDeclarations;
+			return shaderNameAndDeclarations.first == previousShader.first &&
+				std::equal( elements.begin(), elements.end(), previousElements.begin(), previousElements.end(), []( const cmf::VertexElement& a, const cmf::VertexElement& b ) {
+					   return a.usage == b.usage && a.usageIndex == b.usageIndex;
+				   } );
 		} );
-
-		if( defaultShaderIt != shaders.end() )
+		if( matchingShaderIt == shaders.end() )
 		{
-			appState.modelState.activeShader.SetValue( *defaultShaderIt );
+			matchingShaderIt = std::find_if( shaders.begin(), shaders.end(), [&]( const auto& shaderNameAndDeclarations ) {
+				return std::find_if( DEFAULT_SHADER_ORDER.begin(), DEFAULT_SHADER_ORDER.end(), [&]( const auto& defaultShaderName ) {
+						   return shaderNameAndDeclarations.first == defaultShaderName;
+					   } ) != DEFAULT_SHADER_ORDER.end();
+			} );
 		}
-		else
-		{
-			appState.modelState.activeShader.SetValue( shaders[0] );
-		}
+		const auto activeShader = matchingShaderIt != shaders.end() ? *matchingShaderIt : shaders[0];
+		// always fire the callback, the new model needs the shader even when it didn't change
+		viewState.activeShader.ForceSetValue( activeShader );
 	}
+
+	// keep the selected lod if any mesh has it, otherwise go back to auto
+	const int32_t selectedLod = viewState.selectedLod.GetValue();
+	viewState.selectedLod.ForceSetValue( selectedLod >= 0 && static_cast<uint32_t>( selectedLod ) < maxLodCount ? selectedLod : -1 );
+
 	appState.modelState.availableShaders.SetValue( shaders );
 
 	m_model.reset( new ModelRenderable( data, m_renderer ) );

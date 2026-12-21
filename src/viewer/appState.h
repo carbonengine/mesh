@@ -3,6 +3,7 @@
 #pragma once
 
 #include <functional>
+#include <set>
 
 #include "data/cmfcontent.h"
 #include "rendering/vulkan/graphicseffecttypes.h"
@@ -141,39 +142,61 @@ struct MeshState
 	}
 };
 
-struct ModelState
+/**
+ * @brief View settings that are kept when a new model is loaded.
+ *
+ * ViewState is never reset. When a model is loaded, SceneRenderer::SetData overwrites the values that don't apply to the new model.
+ * Only objects that live as long as the AppState (such as SceneRenderer) may register callbacks here,
+ * renderables of a model read the values instead.
+ */
+struct ViewState
 {
 	/// The lod selected by the user (-1 for auto)
 	State<int32_t> selectedLod{ -1 };
-
-	StateCollection<MeshState> meshes{ {} };
-
 	State<std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>> activeShader{ {} };
-	State<std::vector<std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>>> availableShaders{ {} };
-
-	State<std::string> currentAnimation{ "" };
-	State<float> currentAnimationTime{ 0.0f };
 
 	State<bool> boneDebug{ false };
 	State<bool> jointDebug{ false };
 	State<bool> jointAxisDebug{ false };
 	State<bool> modelBoundingBox{ false };
+	bool wireframeOverlay{ false };
+	bool audioOcclusionMesh{ false };
+
+	/// usage indices of the normals, tangents and binormals that the General section turned on for all meshes
+	std::set<uint32_t> visibleNormals;
+	std::set<uint32_t> visibleTangents;
+	std::set<uint32_t> visibleBinormals;
+
+	void CallCallbacks( AppState& appState )
+	{
+		selectedLod.CallCallbacks( appState );
+		activeShader.CallCallbacks( appState );
+		boneDebug.CallCallbacks( appState );
+		jointDebug.CallCallbacks( appState );
+		jointAxisDebug.CallCallbacks( appState );
+		modelBoundingBox.CallCallbacks( appState );
+	}
+};
+
+struct ModelState
+{
+	StateCollection<MeshState> meshes{ {} };
+
+	State<std::vector<std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>>> availableShaders{ {} };
+
+	State<std::string> currentAnimation{ "" };
+	State<float> currentAnimationTime{ 0.0f };
+
 	State<std::shared_ptr<CmfContent>> activeAnimationOwner{ nullptr };
 	StateCollection<std::shared_ptr<CmfContent>> animationOverrides{ nullptr };
 	StateCollection<uint32_t> selectedBones{ 0xFF };
 
 	void CallCallbacks( AppState& appState )
 	{
-		selectedLod.CallCallbacks( appState );
 		meshes.CallCallbacks( appState );
-		activeShader.CallCallbacks( appState );
 		availableShaders.CallCallbacks( appState );
 		currentAnimation.CallCallbacks( appState );
 		currentAnimationTime.CallCallbacks( appState );
-		boneDebug.CallCallbacks( appState );
-		jointDebug.CallCallbacks( appState );
-		jointAxisDebug.CallCallbacks( appState );
-		modelBoundingBox.CallCallbacks( appState );
 		activeAnimationOwner.CallCallbacks( appState );
 		animationOverrides.CallCallbacks( appState );
 		selectedBones.CallCallbacks( appState );
@@ -206,14 +229,29 @@ struct AppState
 	State<float> uiScale{ 1.0f };
 	float defaultUiScale{ 1.0f };
 
+	// view settings, kept between models
+	ViewState viewState{};
+
 	// model
 	ModelState modelState{};
 
 	void CallStateCallbacks();
-	void ResetModelState();
+	/**
+	 * @brief Sets up the state for a newly loaded model.
+	 *
+	 * Remembers the display settings of the current model in the view state, resets the model state and sets data as the cmf content.
+	 */
+	void InitializeState( std::shared_ptr<CmfContent> data );
+
+	/// Counts the meshes of the current model that have an audio occlusion mesh, only those that show it when visibleOnly is set.
+	[[nodiscard]] uint32_t CountAudioOcclusionMeshes( bool visibleOnly ) const;
 
 	/// Loads a cmf file into content without applying it. On failure content is nullptr and the result is added to failedLoads.
 	LoadResult LoadContent( const std::string& filePath, std::shared_ptr<CmfContent>& content );
+
+private:
+	/// Remembers the per mesh display settings of the current model in the view state: a setting counts as on when every mesh it applies to has it on.
+	void StoreViewSettings();
 };
 
 

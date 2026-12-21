@@ -48,13 +48,8 @@ void MeshRenderable::Initialize( AppState& appState )
 {
 	m_prepass.Initialize( appState );
 
-	appState.modelState.activeShader.RegisterCallback( [this]( std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration> shaderInputDeclaration, AppState& appState ) {
-		auto [name, declaration] = shaderInputDeclaration;
-
-		SetRenderingMode( name, declaration );
-	} );
-
-	m_meshIndex = appState.modelState.meshes.AddState( [this]( MeshState& meshState ) {
+	const auto& viewState = appState.viewState;
+	m_meshIndex = appState.modelState.meshes.AddState( [this, &viewState]( MeshState& meshState ) {
 		meshState.display.RegisterCallback( [this]( bool visible, AppState& ) {
 			m_display = visible;
 		} );
@@ -66,9 +61,15 @@ void MeshRenderable::Initialize( AppState& appState )
 				m_areaDisplay[i] = visible;
 			} );
 		}
+		// start with the wireframe overlay the General section last chose for all meshes
+		m_wireframe = viewState.wireframeOverlay;
+		meshState.wireframeOverlay.SetValueNoCallback( m_wireframe );
 		meshState.wireframeOverlay.RegisterCallback( [this]( bool enabled, AppState& ) {
 			m_wireframe = enabled;
 		} );
+		// start with the audio occlusion mesh display the General section last chose for all meshes
+		m_audioOcclusion = viewState.audioOcclusionMesh;
+		meshState.audioOcclusionMesh.SetValueNoCallback( m_audioOcclusion );
 		meshState.audioOcclusionMesh.RegisterCallback( [this]( bool enabled, AppState& ) {
 			m_audioOcclusion = enabled;
 		} );
@@ -91,24 +92,24 @@ void MeshRenderable::Initialize( AppState& appState )
 			m_availableVertexElements.push_back( vertexElement );
 			if( vertexElement.usage == cmf::Usage::Normal )
 			{
-				meshState.showVertexNormals.AddState( { vertexElement.usageIndex, false } );
+				meshState.showVertexNormals.AddState( { vertexElement.usageIndex, viewState.visibleNormals.count( vertexElement.usageIndex ) > 0 } );
 				m_normalAxisRenderables.push_back( Axis::CreateNormal( m_renderer, m_cmfMesh, vertexElement.usageIndex ) );
 			}
 			else if( vertexElement.usage == cmf::Usage::Tangent )
 			{
-				meshState.showVertexTangents.AddState( { vertexElement.usageIndex, false } );
+				meshState.showVertexTangents.AddState( { vertexElement.usageIndex, viewState.visibleTangents.count( vertexElement.usageIndex ) > 0 } );
 				m_tangentAxisRenderables.push_back( Axis::CreateTangent( m_renderer, m_cmfMesh, vertexElement.usageIndex ) );
 			}
 			else if( vertexElement.usage == cmf::Usage::Binormal )
 			{
-				meshState.showVertexBinormals.AddState( { vertexElement.usageIndex, false } );
+				meshState.showVertexBinormals.AddState( { vertexElement.usageIndex, viewState.visibleBinormals.count( vertexElement.usageIndex ) > 0 } );
 				m_binormalAxisRenderables.push_back( Axis::CreateBinormal( m_renderer, m_cmfMesh, vertexElement.usageIndex ) );
 			}
 			else if( vertexElement.usage == cmf::Usage::PackedTangent )
 			{
-				meshState.showVertexNormals.AddState( { vertexElement.usageIndex, false } );
-				meshState.showVertexTangents.AddState( { vertexElement.usageIndex, false } );
-				meshState.showVertexBinormals.AddState( { vertexElement.usageIndex, false } );
+				meshState.showVertexNormals.AddState( { vertexElement.usageIndex, viewState.visibleNormals.count( vertexElement.usageIndex ) > 0 } );
+				meshState.showVertexTangents.AddState( { vertexElement.usageIndex, viewState.visibleTangents.count( vertexElement.usageIndex ) > 0 } );
+				meshState.showVertexBinormals.AddState( { vertexElement.usageIndex, viewState.visibleBinormals.count( vertexElement.usageIndex ) > 0 } );
 
 				m_normalAxisRenderables.push_back( Axis::CreatePackedNormal( m_renderer, m_cmfMesh, vertexElement.usageIndex ) );
 				m_tangentAxisRenderables.push_back( Axis::CreatePackedTangent( m_renderer, m_cmfMesh, vertexElement.usageIndex ) );
@@ -116,23 +117,14 @@ void MeshRenderable::Initialize( AppState& appState )
 			}
 			else if( vertexElement.usage == cmf::Usage::PackedTangentLegacy )
 			{
-				meshState.showVertexNormals.AddState( { vertexElement.usageIndex, false } );
-				meshState.showVertexTangents.AddState( { vertexElement.usageIndex, false } );
-				meshState.showVertexBinormals.AddState( { vertexElement.usageIndex, false } );
+				meshState.showVertexNormals.AddState( { vertexElement.usageIndex, viewState.visibleNormals.count( vertexElement.usageIndex ) > 0 } );
+				meshState.showVertexTangents.AddState( { vertexElement.usageIndex, viewState.visibleTangents.count( vertexElement.usageIndex ) > 0 } );
+				meshState.showVertexBinormals.AddState( { vertexElement.usageIndex, viewState.visibleBinormals.count( vertexElement.usageIndex ) > 0 } );
 
 				m_normalAxisRenderables.push_back( Axis::CreatePackedLegacyNormal( m_renderer, m_cmfMesh, vertexElement.usageIndex ) );
 				m_tangentAxisRenderables.push_back( Axis::CreatePackedLegacyTangent( m_renderer, m_cmfMesh, vertexElement.usageIndex ) );
 				m_binormalAxisRenderables.push_back( Axis::CreatePackedLegacyBinormal( m_renderer, m_cmfMesh, vertexElement.usageIndex ) );
 			}
-		}
-	} );
-
-	appState.modelState.selectedLod.RegisterCallback( [this]( int32_t lodIndex, AppState& appState ) {
-		if( lodIndex != -1 && !m_cmfMesh.lods.empty() )
-		{
-			// the selected lod applies to all meshes, clamp it to the lods this mesh actually has
-			const auto clampedLod = std::min( static_cast<uint32_t>( lodIndex ), static_cast<uint32_t>( m_cmfMesh.lods.size() - 1 ) );
-			appState.modelState.meshes[m_meshIndex].GetValue().activeLod.SetValue( clampedLod );
 		}
 	} );
 
@@ -164,6 +156,16 @@ void MeshRenderable::Initialize( AppState& appState )
 		binormalAxisRenderable.Initialize();
 	}
 	m_initialized = true;
+}
+
+void MeshRenderable::ApplySelectedLod( int32_t lodIndex, AppState& appState ) const
+{
+	if( lodIndex != -1 && !m_cmfMesh.lods.empty() )
+	{
+		// the selected lod applies to all meshes, clamp it to the lods this mesh actually has
+		const auto clampedLod = std::min( static_cast<uint32_t>( lodIndex ), static_cast<uint32_t>( m_cmfMesh.lods.size() - 1 ) );
+		appState.modelState.meshes[m_meshIndex].GetValue().activeLod.SetValue( clampedLod );
+	}
 }
 
 void MeshRenderable::SetAnimation( const cmf::Animation* animation )
@@ -259,7 +261,7 @@ void MeshRenderable::Update( AppState& appState, const Camera& camera )
 		return;
 	}
 
-	if( appState.modelState.selectedLod.GetValue() < 0 )
+	if( appState.viewState.selectedLod.GetValue() < 0 )
 	{
 		// update the lod based on the camera and bounding sphere of the mesh
 		auto sizeOnScreen = camera.GetSizeOnScreen( m_boundingSphere );

@@ -23,6 +23,8 @@ public:
 	void RenderDebug( GraphicsCommandBuffer& commandBuffer, const AppState& appState, const Camera& camera );
 	void PrepareMesh( ComputeCommandBuffer& computeCommandBuffer );
 	VkResult SetRenderingMode( std::string shaderName, GraphicsEffectTypes::ShaderInputDeclaration shaderInputDeclaration );
+	/// Sets the active lod of this mesh from the lod selected for the whole model, clamped to the lods of this mesh (-1 for auto does nothing).
+	void ApplySelectedLod( int32_t lodIndex, AppState& appState ) const;
 
 	void SetAnimation( const cmf::Animation* animation );
 	void UpdateMeshCurves( float animationTime, const cmf::Animation* animation, AppState& appState );

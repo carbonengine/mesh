@@ -291,8 +291,8 @@ void UIGeneralWindow::RenderGeneralInfo( AppState& appState )
 		SetupAttribute( "Path", tooltip.c_str(), false, [&]() { ImGui::InputText( "##label", fileName.data(), fileName.size(), ImGuiInputTextFlags_ReadOnly ); } );
 
 		SetupAttribute( "Lods", "Number of LODs in the model", data == nullptr, [&]() {
-			ImGui::ComboBox( "##lod", lodNames, appState.modelState.selectedLod.GetValue() + 1, [&appState]( int32_t selectedLod ) {
-				appState.modelState.selectedLod.SetValue( selectedLod - 1 );
+			ImGui::ComboBox( "##lod", lodNames, appState.viewState.selectedLod.GetValue() + 1, [&appState]( int32_t selectedLod ) {
+				appState.viewState.selectedLod.SetValue( selectedLod - 1 );
 			} );
 		} );
 		SetupAttribute( "Vertices", "Vertex count of all meshes", false, [&]() { ImGui::Text( "%u", vertexCount ); } );
@@ -311,7 +311,7 @@ void UIGeneralWindow::RenderGeneralInfo( AppState& appState )
 			} );
 
 			// find the index of the active shader in the available shaders list
-			const auto& activeShader = appState.modelState.activeShader.GetValue();
+			const auto& activeShader = appState.viewState.activeShader.GetValue();
 			const auto& foundActiveShader = std::find_if( availableShaders.begin(), availableShaders.end(), [&activeShader]( const auto& pair ) {
 				return pair.first == activeShader.first && pair.second == activeShader.second;
 			} );
@@ -322,7 +322,7 @@ void UIGeneralWindow::RenderGeneralInfo( AppState& appState )
 				const auto& availableShaders = appState.modelState.availableShaders.GetValue();
 				if( selectedIndex >= 0 && selectedIndex < static_cast<int32_t>( availableShaders.size() ) )
 				{
-					appState.modelState.activeShader.SetValue( availableShaders[selectedIndex] );
+					appState.viewState.activeShader.SetValue( availableShaders[selectedIndex] );
 				}
 			} );
 		} );
@@ -341,10 +341,10 @@ void UIGeneralWindow::RenderGeneralInfo( AppState& appState )
 		} );
 
 		SetupAttribute( "Bounding Box", "Whole model bounding box", data == nullptr, [&] {
-			bool checked = appState.modelState.modelBoundingBox.GetValue();
+			bool checked = appState.viewState.modelBoundingBox.GetValue();
 			if( ImGui::Checkbox( "##boundingboxcheckbox", &checked ) )
 			{
-				appState.modelState.modelBoundingBox.SetValue( checked );
+				appState.viewState.modelBoundingBox.SetValue( checked );
 			}
 		} );
 
@@ -361,19 +361,9 @@ void UIGeneralWindow::RenderGeneralInfo( AppState& appState )
 			}
 		} );
 
-		bool hasAudioOcclusionMeshes = false;
-		if( data )
-		{
-			hasAudioOcclusionMeshes = std::any_of( data->m_cmfData->meshes.begin(), data->m_cmfData->meshes.end(), []( const cmf::Mesh& mesh ) {
-				return !mesh.audioOcclusionMesh.vertices.empty();
-			} );
-		}
-
-		SetupAttribute( "Audio Occlusion Mesh", "Audio occlusion mesh for all meshes", !hasAudioOcclusionMeshes, [&]() {
-			size_t checkedCount = std::count_if( appState.modelState.meshes.begin(), appState.modelState.meshes.end(), []( const State<MeshState>& state ) {
-				return state.GetValue().audioOcclusionMesh.GetValue();
-			} );
-			ImGui::CheckBoxTriStateValue checkedState = ImGui::GetCheckedStatus( checkedCount, static_cast<uint32_t>( appState.modelState.meshes.size() ) );
+		const uint32_t audioOcclusionMeshCount = appState.CountAudioOcclusionMeshes( false );
+		SetupAttribute( "Audio Occlusion Mesh", "Audio occlusion mesh for all meshes", audioOcclusionMeshCount == 0, [&]() {
+			ImGui::CheckBoxTriStateValue checkedState = ImGui::GetCheckedStatus( appState.CountAudioOcclusionMeshes( true ), audioOcclusionMeshCount );
 			if( ImGui::CheckBoxTristate( "##audioocclusioncheckbox", &checkedState ) )
 			{
 				std::for_each( appState.modelState.meshes.begin(), appState.modelState.meshes.end(), [checkedState]( State<MeshState>& state ) {
@@ -684,26 +674,26 @@ void UIGeneralWindow::RenderSkeletonList( AppState& appState )
 		ImGui::TableSetupColumn( "", ImGuiTableColumnFlags_WidthStretch );
 
 		SetupAttribute( "Display Joints", "Shows skeleton joints", !hasSkeletons, [&]() {
-			bool checked = appState.modelState.jointDebug.GetValue();
+			bool checked = appState.viewState.jointDebug.GetValue();
 			if( ImGui::Checkbox( "##displayjoints", &checked ) )
 			{
-				appState.modelState.jointDebug.SetValue( checked );
+				appState.viewState.jointDebug.SetValue( checked );
 			}
 		} );
 
 		SetupAttribute( "Display Joint Axes", "Shows skeleton joint axes", !hasSkeletons, [&]() {
-			bool checked = appState.modelState.jointAxisDebug.GetValue();
+			bool checked = appState.viewState.jointAxisDebug.GetValue();
 			if( ImGui::Checkbox( "##displayjointaxes", &checked ) )
 			{
-				appState.modelState.jointAxisDebug.SetValue( checked );
+				appState.viewState.jointAxisDebug.SetValue( checked );
 			}
 		} );
 
 		SetupAttribute( "Display Bones", "Shows skeleton bones", !hasSkeletons, [&]() {
-			bool checked = appState.modelState.boneDebug.GetValue();
+			bool checked = appState.viewState.boneDebug.GetValue();
 			if( ImGui::Checkbox( "##displaybones", &checked ) )
 			{
-				appState.modelState.boneDebug.SetValue( checked );
+				appState.viewState.boneDebug.SetValue( checked );
 			}
 		} );
 		ImGui::EndTable();
