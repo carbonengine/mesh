@@ -17,22 +17,26 @@ namespace animmarkup
 enum class ItemKind : uint8_t
 {
 	Marker,
-	Range
+	Range,
+	Key
 };
 
-/** Identifies a marker or a range by its track and its index in the markers or ranges of the track. */
+/** Identifies a marker, a range or a curve key by its track and its index in the markers, ranges or keys of a curve of
+* the track. */
 struct ItemRef
 {
 	uint32_t track = 0;
 	ItemKind kind = ItemKind::Marker;
 	uint32_t index = 0;
+	/** Index of the curve in the track, for keys; 0 otherwise. */
+	uint32_t curve = 0;
 
 	bool operator==( const ItemRef& other ) const;
 	bool operator!=( const ItemRef& other ) const;
 	bool operator<( const ItemRef& other ) const;
 };
 
-/** The selected markers and ranges, and the selected track. */
+/** The selected markers, ranges and keys, and the selected track and curve. */
 struct Selection
 {
 	/** Selected items, sorted. */
@@ -40,17 +44,23 @@ struct Selection
 	/** The track that new markers and pasted items go to; the track of the last selected item, or a track whose
 	* header was clicked. */
 	std::optional<uint32_t> track;
+	/** The selected curve of the selected track, which pasted keys go to: the curve of the last selected key, or a
+	* curve whose header was clicked. */
+	std::optional<uint32_t> curve;
 
 	bool operator==( const Selection& other ) const;
 };
 
 /** The document being edited, the animation being edited, its selection and its undo history.
 *
-* Tracks, markers and ranges are edited in the current animation; the track and item functions do nothing without one.
+* Tracks, markers, ranges and curves are edited in the current animation; the track and item functions do nothing
+* without one.
 *
 * Every modification goes through an edit (BeginEdit / EndEdit, or ScopedEdit); the edit functions start one
 * themselves. The outermost edit records an undo step if the markers changed, so that an edit made of many changes, such
-* as dragging a marker, is undone at once.
+* as dragging a marker, is undone at once. When it ends, the keys of every curve are sorted by time, and of keys with the
+* same time only one is kept: a selected one if there is one, otherwise the last one. Within an edit, keys keep their
+* indices, so that a drag can move them past each other.
 */
 class EditorSession
 {
@@ -60,6 +70,8 @@ public:
 	static constexpr const char* NEW_TRACK_NAME = "Track";
 	static constexpr const char* NEW_MARKER_NAME = "Marker";
 	static constexpr const char* NEW_RANGE_NAME = "Range";
+	/** Name of new curves, followed by a number when it is taken. */
+	static constexpr const char* NEW_CURVE_NAME = "Curve";
 
 	// Document
 
@@ -115,9 +127,22 @@ public:
 	/** Removes the selected items. */
 	void DeleteSelection();
 
-	/** Moves the selected items by delta seconds from where they were when the outermost edit began, so that a drag
-	* can call it every frame. The delta is limited so that no item moves before 0. */
-	void MoveSelection( float delta );
+	/** Adds a curve without keys to a track, selects it and returns its index. */
+	uint32_t AddCurve( uint32_t track );
+	void RemoveCurve( uint32_t track, uint32_t curve );
+	/** Renames a curve. Returns false if the name is empty or another curve of the animation has it. */
+	bool RenameCurve( uint32_t track, uint32_t curve, const std::string& name );
+	void SetCurveInterpolation( uint32_t track, uint32_t curve, cmf::Interpolation interpolation );
+	/** Adds a key to a curve, or sets the value of its key at the time, selects it and returns it. The time and value
+	* are made valid like the ones of SetKey. */
+	ItemRef AddKey( uint32_t track, uint32_t curve, float time, float value );
+	/** Replaces a key. Negative and not finite times become 0, and values that are not finite become 0. */
+	void SetKey( const ItemRef& item, CurveKey key );
+
+	/** Moves the selected items by delta seconds, and the selected keys by valueDelta too, from where they were when
+	* the outermost edit began, so that a drag can call it every frame. The delta is limited so that no item moves
+	* before 0. */
+	void MoveSelection( float delta, float valueDelta = 0.f );
 	/** Moves the begin or the end of a range. The other end moves along if they would cross. */
 	void SetRangeTime( const ItemRef& item, bool end, float time );
 
@@ -142,11 +167,16 @@ public:
 	void SetSelection( std::vector<ItemRef> items );
 	/** Selects a track without items. */
 	void SelectTrack( uint32_t track );
+	/** Selects a curve of a track without items. */
+	void SelectCurve( uint32_t track, uint32_t curve );
 	void SelectAll();
 	void ClearSelection();
 	[[nodiscard]] const Marker* GetMarker( const ItemRef& item ) const;
 	[[nodiscard]] const Range* GetRange( const ItemRef& item ) const;
-	/** Returns the start of an item: the time of a marker or the begin of a range. */
+	[[nodiscard]] const CurveKey* GetKey( const ItemRef& item ) const;
+	/** Returns a curve of the current animation, or nullptr. */
+	[[nodiscard]] const Curve* GetCurve( uint32_t track, uint32_t curve ) const;
+	/** Returns the start of an item: the time of a marker or a key, or the begin of a range. */
 	[[nodiscard]] float GetItemTime( const ItemRef& item ) const;
 
 	// Clipboard
@@ -154,8 +184,9 @@ public:
 	/** Returns the selected items as text for the clipboard, or an empty string if nothing is selected. */
 	[[nodiscard]] std::string CopySelection() const;
 	/** Pastes items copied by CopySelection, the earliest at time, into the selected track (and the tracks after it
-	* when they were copied from several tracks), and selects them. Returns false with an error if the text holds no
-	* items. */
+	* when they were copied from several tracks), and selects them. Keys copied from one curve go to the selected
+	* curve; otherwise, and without a selected curve, keys go to the curve of their track with the name of the curve they
+	* were copied from, and are left out if there is none. Returns false with an error if no item could be pasted. */
 	bool Paste( const std::string& text, float time, std::string& error );
 
 	// Undo
@@ -180,8 +211,11 @@ private:
 	void Changed();
 	[[nodiscard]] Snapshot Capture() const;
 	void Restore( Snapshot snapshot );
-	/** Removes selected items and tracks that don't exist. */
+	/** Removes selected items, tracks and curves that don't exist. */
 	void ValidateSelection();
+	/** Sorts the keys of the curves of the current animation and removes keys at the same time (see EditorSession).
+	* The selection follows the keys. */
+	void NormalizeCurves();
 	/** Starts a new document with data. */
 	void Reset( MarkerData data );
 	/** The tracks of the current animation; an empty list that must stay empty without one. */

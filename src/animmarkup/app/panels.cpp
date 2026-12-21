@@ -8,6 +8,7 @@
 #include <imgui_stdlib.h>
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -27,6 +28,8 @@ constexpr float BROWSE_BUTTON_SPACE = 3.5f;
 constexpr float BROWSE_REMOVE_BUTTONS_SPACE = 7.5f;
 constexpr float TIME_DRAG_SPEED = 0.005f;
 constexpr float NUMBER_DRAG_SPEED = 0.01f;
+/** Names of the interpolations of curves, by cmf::Interpolation. */
+constexpr std::array<const char*, 2> INTERPOLATION_NAMES = { "Step", "Linear" };
 /** Width of the labels of the property fields, in font sizes. */
 constexpr float LABEL_WIDTH = 9.f;
 /// Frame padding is on both sides of a button label
@@ -132,6 +135,27 @@ void EndWarning( AppContext& context, float time )
 	}
 }
 
+/** Warns about a key past the end of the animation, which is never reached. */
+void KeyEndWarning( AppContext& context, float time )
+{
+	const auto duration = context.animation->GetDuration();
+	if( context.animation->GetAnimation() != nullptr && time > duration )
+	{
+		ImGui::TextColored( ERROR_TEXT, "After the end of the animation (%.3f s): only the curve before the end is played", static_cast<double>( duration ) );
+	}
+}
+
+/** Warns about a curve that replaces a curve of the CMF animation. */
+void OverrideWarning( AppContext& context, const std::string& name )
+{
+	const auto& names = context.animation->GetOtherCurveNames();
+	if( std::binary_search( names.begin(), names.end(), name ) )
+	{
+		ImGui::PushStyleColor( ImGuiCol_Text, WARNING_TEXT );
+		ImGui::TextWrapped( "The CMF animation has a curve '%s'; animation networks use this curve instead.", name.c_str() );
+		ImGui::PopStyleColor();
+	}
+}
 }
 
 // File panel
@@ -383,26 +407,36 @@ void PropertiesPanel::Draw( AppContext& context )
 	if( selection.items.size() == 1 )
 	{
 		const auto& item = selection.items.front();
-		if( item.kind == ItemKind::Marker )
+		switch( item.kind )
 		{
+		case ItemKind::Marker:
 			DrawMarker( context, item );
-		}
-		else
-		{
+			break;
+		case ItemKind::Range:
 			DrawRange( context, item );
+			break;
+		case ItemKind::Key:
+			DrawKey( context, item );
+			DrawCurve( context, item.track, item.curve );
+			break;
 		}
 		return;
 	}
 	if( selection.items.size() > 1 )
 	{
-		const auto markers = std::count_if( selection.items.begin(), selection.items.end(), []( const ItemRef& item ) { return item.kind == ItemKind::Marker; } );
+		const auto count = [&selection]( ItemKind kind ) { return static_cast<size_t>( std::count_if( selection.items.begin(), selection.items.end(), [kind]( const ItemRef& item ) { return item.kind == kind; } ) ); };
 		SectionHeader( "Selection" );
-		ImGui::Text( "%zu markers and %zu ranges selected", static_cast<size_t>( markers ), selection.items.size() - static_cast<size_t>( markers ) );
-		HintText( "Drag them in the timeline to move them together, or use the arrow keys." );
+		ImGui::Text( "%zu markers, %zu ranges and %zu keys selected", count( ItemKind::Marker ), count( ItemKind::Range ), count( ItemKind::Key ) );
+		HintText( "Drag them in the timeline to move them together, or use the arrow keys. Dragging a key also changes the values of the selected keys." );
 		if( ImGui::Button( "Delete Selected" ) )
 		{
 			session.DeleteSelection();
 		}
+		return;
+	}
+	if( selection.track && selection.curve && session.GetCurve( *selection.track, *selection.curve ) != nullptr )
+	{
+		DrawCurve( context, *selection.track, *selection.curve );
 		return;
 	}
 	if( selection.track && *selection.track < session.GetTracks().size() )
@@ -410,7 +444,7 @@ void PropertiesPanel::Draw( AppContext& context )
 		DrawTrack( context, *selection.track );
 		return;
 	}
-	HintText( "Select a marker, range or track in the timeline to edit it." );
+	HintText( "Select a marker, range, key, curve or track in the timeline to edit it." );
 }
 
 void PropertiesPanel::DrawMarker( AppContext& context, const ItemRef& item )
@@ -527,6 +561,113 @@ void PropertiesPanel::DrawRange( AppContext& context, const ItemRef& item )
 	ImGui::PopID();
 }
 
+void PropertiesPanel::DrawKey( AppContext& context, const ItemRef& item )
+{
+	auto& session = *context.session;
+	const auto* current = session.GetKey( item );
+	if( current == nullptr )
+	{
+		return;
+	}
+	auto key = *current;
+	SectionHeader( "Key" );
+	ImGui::PushID( "key" );
+	PropertyLabel( "Time" );
+	if( const auto time = TimeField( context, "##time", key.time ) )
+	{
+		key.time = *time;
+		session.SetKey( item, key );
+	}
+	KeyEndWarning( context, key.time );
+	PropertyLabel( "Value" );
+	if( ImGui::DragFloat( "##value", &key.value, NUMBER_DRAG_SPEED ) )
+	{
+		session.SetKey( item, key );
+	}
+	TrackEdit( session );
+	ImGui::Spacing();
+	if( ImGui::Button( "Go to Key" ) )
+	{
+		context.playback->time = key.time;
+	}
+	ImGui::SameLine();
+	if( ImGui::Button( "Delete" ) )
+	{
+		session.DeleteSelection();
+	}
+	ImGui::PopID();
+}
+
+void PropertiesPanel::DrawCurve( AppContext& context, uint32_t track, uint32_t curve )
+{
+	auto& session = *context.session;
+	const auto* current = session.GetCurve( track, curve );
+	if( current == nullptr )
+	{
+		return;
+	}
+	SectionHeader( "Curve" );
+	ImGui::TextDisabled( "Track: %s", session.GetTracks()[track].name.c_str() );
+	ImGui::PushID( "curve" );
+	std::string name;
+	PropertyLabel( "Name" );
+	if( SuggestedText( m_text, "curveName", "##name", current->name, CollectCurveNames( session.GetData() ), name ) && !session.RenameCurve( track, curve, name ) )
+	{
+		context.SetStatus( name.empty() ? "Curves need a name" : "The animation has a curve '" + name + "' already", true );
+	}
+	OverrideWarning( context, current->name );
+	PropertyLabel( "Interpolation" );
+	auto interpolation = static_cast<int>( current->interpolation );
+	if( ImGui::Combo( "##interpolation", &interpolation, INTERPOLATION_NAMES.data(), static_cast<int>( INTERPOLATION_NAMES.size() ) ) )
+	{
+		session.SetCurveInterpolation( track, curve, static_cast<cmf::Interpolation>( interpolation ) );
+	}
+	ImGui::Text( "%zu keys, %.3f at the playhead", current->keys.size(), static_cast<double>( EvaluateCurve( *current, context.playback->time ) ) );
+	if( current->keys.empty() )
+	{
+		HintText( "Curves without keys are not saved. Double-click the lane of the curve to add a key." );
+	}
+
+	// The values the lane shows; not saved
+	auto& ranges = context.curveValueRanges;
+	const auto set = ranges.find( current->name );
+	bool fit = set == ranges.end();
+	PropertyLabel( "Lane values" );
+	if( ImGui::Checkbox( "Fit the keys", &fit ) )
+	{
+		if( fit )
+		{
+			ranges.erase( current->name );
+		}
+		else
+		{
+			ranges[current->name] = GetCurveValueRange( context, *current );
+		}
+	}
+	if( !fit )
+	{
+		auto& range = ranges[current->name];
+		std::array<float, 2> values = { range.min, range.max };
+		PropertyLabel( "Min, max" );
+		if( ImGui::DragFloat2( "##range", values.data(), NUMBER_DRAG_SPEED ) && values[0] < values[1] )
+		{
+			range = { values[0], values[1] };
+		}
+	}
+	ImGui::Spacing();
+	if( ImGui::Button( "Add Key at Playhead" ) )
+	{
+		session.AddKey( track, curve, context.playback->time, EvaluateCurve( *current, context.playback->time ) );
+	}
+	ImGui::SameLine();
+	if( ImGui::Button( "Delete Curve" ) )
+	{
+		session.RemoveCurve( track, curve );
+	}
+	HintText( "Animation networks treat the curve as a scalar curve of type Other of the animation." );
+	ImGui::PopID();
+}
+
 void PropertiesPanel::DrawTrack( AppContext& context, uint32_t track )
 {
 	auto& session = *context.session;
@@ -540,7 +681,7 @@ void PropertiesPanel::DrawTrack( AppContext& context, uint32_t track )
 	{
 		session.RenameTrack( track, name );
 	}
-	ImGui::Text( "%zu markers, %zu ranges", current.markers.size(), current.ranges.size() );
+	ImGui::Text( "%zu markers, %zu ranges, %zu curves", current.markers.size(), current.ranges.size(), current.curves.size() );
 	HintText( "The track name is passed along with the events of its markers." );
 	ImGui::Spacing();
 	if( ImGui::Button( "Add Marker at Playhead" ) )
@@ -551,6 +692,11 @@ void PropertiesPanel::DrawTrack( AppContext& context, uint32_t track )
 	if( ImGui::Button( "Add Range" ) )
 	{
 		session.AddRange( track, context.playback->time, context.playback->time );
+	}
+	ImGui::SameLine();
+	if( ImGui::Button( "Add Curve" ) )
+	{
+		session.AddCurve( track );
 	}
 	ImGui::BeginDisabled( track == 0 );
 	if( ImGui::Button( "Move Up" ) )

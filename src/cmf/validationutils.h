@@ -16,6 +16,10 @@ namespace cmf::detail
 /** Checks the contents of a skeleton whose spans are known to be valid. Returns an empty string when valid. */
 std::string ValidateSkeleton( const cmf::Skeleton& skeleton );
 
+/** Checks the contents of an animation curve whose spans are known to be valid: interpolation, element types, buffer
+ * sizes, finite knots in ascending order and finite values. Returns an empty string when valid. */
+std::string ValidateCurve( const cmf::AnimationCurve& curve );
+
 /** Checks the contents of an animation whose spans are known to be valid. Returns an empty string when valid. */
 std::string ValidateAnimation( const cmf::Animation& animation );
 

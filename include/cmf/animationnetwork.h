@@ -427,8 +427,10 @@ public:
 	* allocates memory and compares names, playing compares only the names of the scalar curves the network doesn't
 	* animate. The result is valid until the network is loaded again.
 	* @param animation Animation to prepare. It must stay valid as long as the result exists.
-	* @param markers Optional CAM file with the markers of the animation, found by the name of the animation. It must
-	* stay valid as long as the result exists. Without markers for the animation, it is played without markers.
+	* @param markers Optional CAM file with the markers and curves of the animation, found by the name of the animation.
+	* It must stay valid as long as the result exists. Without markers for the animation, it is played without markers.
+	* Its curves are scalar curves of type AnimationChannelTargetType::Other, and they replace the Other channels of the
+	* animation with the same names.
 	* @param warnings Optional; receives descriptions of the problems found, such as a CAM file without markers for the
 	* animation, and why preparing failed.
 	* @return The prepared animation, or nullptr if the network isn't ready or the animation animates no bone of the

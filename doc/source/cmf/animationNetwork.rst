@@ -196,6 +196,13 @@ ignored. There are two kinds of scalar curves:
 * **Other** curves are any other values the animations carry, for example a footstep volume or the weight of a
   gameplay effect. The network blends them and the game reads them.
 
+.. _animation-cam-curves:
+
+An animation played with a CAM file (see `Animation Markers`_) also has the curves the CAM file holds for it, as
+``Other`` scalar curves (see :doc:`animationMarkersFormat`). A curve of the CAM file replaces an ``Other`` channel of the
+animation with the same name; ``MorphTarget`` channels are kept. Other nodes and runtime animations that play the
+same animation from the CMF file, without the CAM file, have the channels of the animation.
+
 A scalar curve is identified by its type and its name: a ``MorphTarget`` and an ``Other`` channel with the same
 ``target`` are different scalar curves. The set of scalar curves isn't declared anywhere: when a network is prepared
 for evaluation, it collects the scalar curves of all animations of its nodes, including the nodes of referenced
@@ -1178,8 +1185,9 @@ any number of instances by the name of the node:
 Preparing binds the curves of the animation to the bones and scalar curves of the network by name; curves of unknown
 bones are ignored, and scalar curves the network doesn't animate are added to the instances that play the animation
 (see `Scalar Curves of Runtime Animations`_). It returns nullptr, with a warning, if the network isn't ready or the
-animation animates none of its bones and no scalar curve. With a CAM file, the markers of the entry named like the animation are
-used; without such an entry the animation plays without markers, with a warning. A prepared animation doesn't change,
+animation animates none of its bones and no scalar curve. With a CAM file, the markers and curves of the entry named
+like the animation are used, and its curves replace the ``Other`` channels of the animation with the same names (see
+`Scalar Curves`_); without such an entry the animation plays without markers, with a warning. A prepared animation doesn't change,
 so instances on several threads can play it at the same time. It only fits the network that prepared it, until the
 network loads another file: ``PlayRuntimeAnimation`` rejects other animations and returns false.
 

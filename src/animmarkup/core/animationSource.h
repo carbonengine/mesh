@@ -31,6 +31,9 @@ public:
 	[[nodiscard]] const cmf::Animation* GetAnimation() const;
 	/** Duration of the animation in seconds, or 0 without animation. */
 	[[nodiscard]] float GetDuration() const;
+	/** Names of the scalar curves of type Other the animation animates, sorted; empty without animation. Curves of the
+	* CAM file with these names replace them in animation networks. */
+	[[nodiscard]] const std::vector<std::string>& GetOtherCurveNames() const;
 	/** The first skeleton of the CMF file, or nullptr if it has none. */
 	[[nodiscard]] const cmf::Skeleton* GetSkeleton() const;
 
@@ -46,6 +49,7 @@ private:
 	std::shared_ptr<const editorcommon::CmfFile> m_file;
 	const cmf::Animation* m_animation = nullptr;
 	std::vector<std::string> m_animationNames;
+	std::vector<std::string> m_otherCurveNames;
 	std::string m_error;
 };
 

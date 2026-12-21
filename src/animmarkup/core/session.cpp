@@ -7,12 +7,17 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
+#include <set>
 #include <tuple>
 
 namespace animmarkup
 {
 namespace
 {
+
+/** Index of a key that NormalizeCurves removed. */
+constexpr uint32_t NO_KEY = std::numeric_limits<uint32_t>::max();
 
 /** Identifies clipboard text written by CopySelection. */
 constexpr const char* CLIPBOARD_FORMAT = "animmarkup.items";
@@ -28,6 +33,75 @@ float CleanNumber( float value )
 	return std::isfinite( value ) ? value : 0.f;
 }
 
+/** Returns true if an item exists in an animation. */
+bool Exists( const AnimationEntry& animation, const ItemRef& item )
+{
+	if( item.track >= animation.tracks.size() )
+	{
+		return false;
+	}
+	const auto& track = animation.tracks[item.track];
+	switch( item.kind )
+	{
+	case ItemKind::Marker:
+		return item.index < track.markers.size();
+	case ItemKind::Range:
+		return item.index < track.ranges.size();
+	case ItemKind::Key:
+		break;
+	}
+	return item.curve < track.curves.size() && item.index < track.curves[item.curve].keys.size();
+}
+
+/** Returns the time of a marker or a key, or the begin of a range, of an item that exists in an animation. */
+float GetItemStart( const AnimationEntry& animation, const ItemRef& item )
+{
+	const auto& track = animation.tracks[item.track];
+	switch( item.kind )
+	{
+	case ItemKind::Marker:
+		return track.markers[item.index].time;
+	case ItemKind::Range:
+		return track.ranges[item.index].beginTime;
+	case ItemKind::Key:
+		break;
+	}
+	return track.curves[item.curve].keys[item.index].time;
+}
+
+/** Sorts keys by time and keeps one key of the keys with the same time: a selected one if there is one, otherwise the
+* last one. Returns the new index of every key, NO_KEY for the keys that were removed, or nothing if the keys were
+* sorted without repeated times. */
+template <typename IsSelected>
+std::vector<uint32_t> SortKeys( std::vector<CurveKey>& keys, const IsSelected& isSelected )
+{
+	const auto sorted = std::adjacent_find( keys.begin(), keys.end(), []( const CurveKey& a, const CurveKey& b ) { return !( a.time < b.time ); } ) == keys.end();
+	if( sorted )
+	{
+		return {};
+	}
+	std::vector<uint32_t> order( keys.size() );
+	std::iota( order.begin(), order.end(), 0u );
+	std::stable_sort( order.begin(), order.end(), [&keys]( uint32_t a, uint32_t b ) { return keys[a].time < keys[b].time; } );
+	const auto better = [&isSelected]( uint32_t candidate, uint32_t kept ) { return isSelected( candidate ) || ( !isSelected( kept ) && candidate > kept ); };
+	std::vector<CurveKey> result;
+	std::vector<uint32_t> newIndex( keys.size(), NO_KEY );
+	for( size_t i = 0; i < order.size(); )
+	{
+		auto kept = order[i];
+		auto end = i + 1;
+		for( ; end < order.size() && keys[order[end]].time == keys[order[i]].time; ++end )
+		{
+			kept = better( order[end], kept ) ? order[end] : kept;
+		}
+		newIndex[kept] = static_cast<uint32_t>( result.size() );
+		result.push_back( keys[kept] );
+		i = end;
+	}
+	keys = std::move( result );
+	return newIndex;
+}
+
 /** Sorts items and removes repeated ones. */
 void SortItems( std::vector<ItemRef>& items )
 {
@@ -39,7 +113,7 @@ void SortItems( std::vector<ItemRef>& items )
 
 bool ItemRef::operator==( const ItemRef& other ) const
 {
-	return track == other.track && kind == other.kind && index == other.index;
+	return track == other.track && kind == other.kind && index == other.index && curve == other.curve;
 }
 
 bool ItemRef::operator!=( const ItemRef& other ) const
@@ -49,12 +123,12 @@ bool ItemRef::operator!=( const ItemRef& other ) const
 
 bool ItemRef::operator<( const ItemRef& other ) const
 {
-	return std::tie( track, kind, index ) < std::tie( other.track, other.kind, other.index );
+	return std::tie( track, kind, curve, index ) < std::tie( other.track, other.kind, other.curve, other.index );
 }
 
 bool Selection::operator==( const Selection& other ) const
 {
-	return items == other.items && track == other.track;
+	return items == other.items && track == other.track && curve == other.curve;
 }
 
 // Document
@@ -418,14 +492,120 @@ void EditorSession::DeleteSelection()
 		{
 			track.ranges.erase( track.ranges.begin() + it->index );
 		}
+		else if( it->kind == ItemKind::Key && it->curve < track.curves.size() && it->index < track.curves[it->curve].keys.size() )
+		{
+			auto& keys = track.curves[it->curve].keys;
+			keys.erase( keys.begin() + it->index );
+		}
 	}
 	m_selection.items.clear();
 	Changed();
 }
 
-void EditorSession::MoveSelection( float delta )
+uint32_t EditorSession::AddCurve( uint32_t track )
 {
-	if( m_selection.items.empty() || !std::isfinite( delta ) )
+	if( track >= EditTracks().size() )
+	{
+		return 0;
+	}
+	const ScopedEdit edit( *this );
+	Curve curve;
+	curve.name = MakeUniqueCurveName( EditTracks(), NEW_CURVE_NAME );
+	auto& curves = EditTracks()[track].curves;
+	curves.push_back( std::move( curve ) );
+	const auto index = static_cast<uint32_t>( curves.size() - 1 );
+	SelectCurve( track, index );
+	Changed();
+	return index;
+}
+
+void EditorSession::RemoveCurve( uint32_t track, uint32_t curve )
+{
+	if( GetCurve( track, curve ) == nullptr )
+	{
+		return;
+	}
+	const ScopedEdit edit( *this );
+	auto& curves = EditTracks()[track].curves;
+	curves.erase( curves.begin() + curve );
+	SelectTrack( track );
+	Changed();
+}
+
+bool EditorSession::RenameCurve( uint32_t track, uint32_t curve, const std::string& name )
+{
+	const auto* current = GetCurve( track, curve );
+	if( current == nullptr || current->name == name )
+	{
+		return current != nullptr;
+	}
+	if( name.empty() || HasCurve( GetTracks(), name ) )
+	{
+		return false;
+	}
+	const ScopedEdit edit( *this );
+	EditTracks()[track].curves[curve].name = name;
+	Changed();
+	return true;
+}
+
+void EditorSession::SetCurveInterpolation( uint32_t track, uint32_t curve, cmf::Interpolation interpolation )
+{
+	const auto* current = GetCurve( track, curve );
+	if( current == nullptr || current->interpolation == interpolation )
+	{
+		return;
+	}
+	const ScopedEdit edit( *this );
+	EditTracks()[track].curves[curve].interpolation = interpolation;
+	Changed();
+}
+
+ItemRef EditorSession::AddKey( uint32_t track, uint32_t curve, float time, float value )
+{
+	if( GetCurve( track, curve ) == nullptr )
+	{
+		return {};
+	}
+	{
+		const ScopedEdit edit( *this );
+		time = CleanTime( time );
+		value = CleanNumber( value );
+		auto& keys = EditTracks()[track].curves[curve].keys;
+		const auto existing = std::find_if( keys.begin(), keys.end(), [time]( const CurveKey& key ) { return key.time == time; } );
+		const auto index = static_cast<uint32_t>( existing - keys.begin() );
+		if( existing != keys.end() )
+		{
+			existing->value = value;
+		}
+		else
+		{
+			keys.push_back( { time, value } );
+		}
+		Select( { track, ItemKind::Key, index, curve }, false );
+		Changed();
+	}
+	// The keys are sorted when the edit ends; the selection follows the key
+	return m_selection.items.empty() ? ItemRef{} : m_selection.items.front();
+}
+
+void EditorSession::SetKey( const ItemRef& item, CurveKey key )
+{
+	const auto* current = GetKey( item );
+	key.time = CleanTime( key.time );
+	key.value = CleanNumber( key.value );
+	if( current == nullptr || *current == key )
+	{
+		return;
+	}
+	const ScopedEdit edit( *this );
+	EditTracks()[item.track].curves[item.curve].keys[item.index] = key;
+	Changed();
+}
+
+void EditorSession::MoveSelection( float delta, float valueDelta )
+{
+	if( m_selection.items.empty() || !std::isfinite( delta ) || !std::isfinite( valueDelta ) )
 	{
 		return;
 	}
@@ -437,13 +617,8 @@ void EditorSession::MoveSelection( float delta )
 		return;
 	}
 	const auto& origin = *originAnimation;
-	const auto originTime = [&origin]( const ItemRef& item ) {
-		const auto& track = origin.tracks[item.track];
-		return item.kind == ItemKind::Marker ? track.markers[item.index].time : track.ranges[item.index].beginTime;
-	};
-	const auto isValid = [&origin]( const ItemRef& item ) {
-		return item.track < origin.tracks.size() && item.index < ( item.kind == ItemKind::Marker ? origin.tracks[item.track].markers.size() : origin.tracks[item.track].ranges.size() );
-	};
+	const auto originTime = [&origin]( const ItemRef& item ) { return GetItemStart( origin, item ); };
+	const auto isValid = [&origin]( const ItemRef& item ) { return Exists( origin, item ); };
 	float earliest = std::numeric_limits<float>::max();
 	for( const auto& item : m_selection.items )
 	{
@@ -476,6 +651,14 @@ void EditorSession::MoveSelection( float delta )
 			changed = changed || target.ranges[item.index].beginTime != begin || target.ranges[item.index].endTime != end;
 			target.ranges[item.index].beginTime = begin;
 			target.ranges[item.index].endTime = end;
+		}
+		else if( item.kind == ItemKind::Key && item.curve < target.curves.size() && item.index < target.curves[item.curve].keys.size() )
+		{
+			const auto& key = source.curves[item.curve].keys[item.index];
+			const CurveKey moved{ CleanTime( key.time + delta ), CleanNumber( key.value + valueDelta ) };
+			auto& targetKey = target.curves[item.curve].keys[item.index];
+			changed = changed || targetKey != moved;
+			targetKey = moved;
 		}
 	}
 	if( changed )
@@ -579,6 +762,7 @@ void EditorSession::Select( const ItemRef& item, bool add )
 		SortItems( m_selection.items );
 	}
 	m_selection.track = item.track;
+	m_selection.curve = item.kind == ItemKind::Key ? std::optional<uint32_t>( item.curve ) : std::nullopt;
 	ValidateSelection();
 }
 
@@ -587,6 +771,7 @@ void EditorSession::SetSelection( std::vector<ItemRef> items )
 	if( !items.empty() )
 	{
 		m_selection.track = items.back().track;
+		m_selection.curve = items.back().kind == ItemKind::Key ? std::optional<uint32_t>( items.back().curve ) : std::nullopt;
 	}
 	m_selection.items = std::move( items );
 	SortItems( m_selection.items );
@@ -597,6 +782,15 @@ void EditorSession::SelectTrack( uint32_t track )
 {
 	m_selection.items.clear();
 	m_selection.track = track;
+	m_selection.curve.reset();
+	ValidateSelection();
+}
+
+void EditorSession::SelectCurve( uint32_t track, uint32_t curve )
+{
+	m_selection.items.clear();
+	m_selection.track = track;
+	m_selection.curve = curve;
 	ValidateSelection();
 }
 
@@ -613,10 +807,19 @@ void EditorSession::SelectAll()
 		{
 			items.push_back( { t, ItemKind::Range, i } );
 		}
+		for( uint32_t c = 0; c < GetTracks()[t].curves.size(); ++c )
+		{
+			for( uint32_t i = 0; i < GetTracks()[t].curves[c].keys.size(); ++i )
+			{
+				items.push_back( { t, ItemKind::Key, i, c } );
+			}
+		}
 	}
 	const auto track = m_selection.track;
+	const auto curve = m_selection.curve;
 	SetSelection( std::move( items ) );
 	m_selection.track = track;
+	m_selection.curve = curve;
 	ValidateSelection();
 }
 
@@ -643,6 +846,18 @@ const Range* EditorSession::GetRange( const ItemRef& item ) const
 	return &GetTracks()[item.track].ranges[item.index];
 }
 
+const CurveKey* EditorSession::GetKey( const ItemRef& item ) const
+{
+	const auto* curve = item.kind == ItemKind::Key ? GetCurve( item.track, item.curve ) : nullptr;
+	return curve != nullptr && item.index < curve->keys.size() ? &curve->keys[item.index] : nullptr;
+}
+
+const Curve* EditorSession::GetCurve( uint32_t track, uint32_t curve ) const
+{
+	const auto& tracks = GetTracks();
+	return track < tracks.size() && curve < tracks[track].curves.size() ? &tracks[track].curves[curve] : nullptr;
+}
+
 float EditorSession::GetItemTime( const ItemRef& item ) const
 {
 	if( const auto* marker = GetMarker( item ) )
@@ -653,16 +868,56 @@ float EditorSession::GetItemTime( const ItemRef& item ) const
 	{
 		return range->beginTime;
 	}
+	if( const auto* key = GetKey( item ) )
+	{
+		return key->time;
+	}
 	return 0.f;
 }
 
 void EditorSession::ValidateSelection()
 {
 	auto& items = m_selection.items;
-	items.erase( std::remove_if( items.begin(), items.end(), [this]( const ItemRef& item ) { return GetMarker( item ) == nullptr && GetRange( item ) == nullptr; } ), items.end() );
+	items.erase( std::remove_if( items.begin(), items.end(), [this]( const ItemRef& item ) { return GetMarker( item ) == nullptr && GetRange( item ) == nullptr && GetKey( item ) == nullptr; } ), items.end() );
 	if( m_selection.track && *m_selection.track >= GetTracks().size() )
 	{
 		m_selection.track.reset();
+	}
+	if( m_selection.curve && ( !m_selection.track || GetCurve( *m_selection.track, *m_selection.curve ) == nullptr ) )
+	{
+		m_selection.curve.reset();
+	}
+}
+
+void EditorSession::NormalizeCurves()
+{
+	auto& tracks = EditTracks();
+	bool changed = false;
+	for( uint32_t t = 0; t < tracks.size(); ++t )
+	{
+		for( uint32_t c = 0; c < tracks[t].curves.size(); ++c )
+		{
+			const auto newIndex = SortKeys( tracks[t].curves[c].keys, [this, t, c]( uint32_t k ) { return IsSelected( { t, ItemKind::Key, k, c } ); } );
+			if( newIndex.empty() )
+			{
+				continue;
+			}
+			auto& items = m_selection.items;
+			for( auto& item : items )
+			{
+				if( item.kind == ItemKind::Key && item.track == t && item.curve == c )
+				{
+					item.index = newIndex[item.index];
+				}
+			}
+			items.erase( std::remove_if( items.begin(), items.end(), []( const ItemRef& item ) { return item.index == NO_KEY; } ), items.end() );
+			SortItems( items );
+			changed = true;
+		}
+	}
+	if( changed )
+	{
+		Changed();
 	}
 }
 
@@ -703,6 +958,13 @@ std::string EditorSession::CopySelection() const
 			json["stringArgument"] = range->stringArgument;
 			json["numericArgument"] = range->numericArgument;
 		}
+		else if( const auto* key = GetKey( item ) )
+		{
+			json["kind"] = "key";
+			json["time"] = key->time - earliest;
+			json["value"] = key->value;
+			json["curve"] = GetCurve( item.track, item.curve )->name;
+		}
 		items.push_back( std::move( json ) );
 	}
 	nlohmann::json json;
@@ -732,6 +994,16 @@ bool EditorSession::Paste( const std::string& text, float time, std::string& err
 	}
 	const auto lastTrack = static_cast<uint32_t>( EditTracks().size() - 1 );
 	const auto firstTrack = std::min( m_selection.track.value_or( 0 ), lastTrack );
+	// Keys copied from one curve go to the selected curve
+	std::set<std::string> copiedCurves;
+	for( const auto& item : json["items"] )
+	{
+		if( item.is_object() && item.value( "kind", "" ) == "key" )
+		{
+			copiedCurves.insert( item.value( "curve", "" ) );
+		}
+	}
+	const auto selectedCurve = copiedCurves.size() == 1 && m_selection.track == firstTrack ? m_selection.curve : std::nullopt;
 	std::vector<ItemRef> pasted;
 	for( const auto& item : json["items"] )
 	{
@@ -765,15 +1037,34 @@ bool EditorSession::Paste( const std::string& text, float time, std::string& err
 			ranges.push_back( std::move( range ) );
 			pasted.push_back( { track, ItemKind::Range, static_cast<uint32_t>( ranges.size() - 1 ) } );
 		}
+		else if( kind == "key" )
+		{
+			auto& curves = EditTracks()[track].curves;
+			const auto name = item.value( "curve", "" );
+			const auto named = std::find_if( curves.begin(), curves.end(), [&name]( const Curve& curve ) { return curve.name == name; } );
+			const auto curve = selectedCurve && track == firstTrack ? *selectedCurve : static_cast<uint32_t>( named - curves.begin() );
+			if( curve >= curves.size() )
+			{
+				continue;
+			}
+			auto& keys = curves[curve].keys;
+			keys.push_back( { CleanTime( time + item.value( "time", 0.f ) ), CleanNumber( item.value( "value", 0.f ) ) } );
+			pasted.push_back( { track, ItemKind::Key, static_cast<uint32_t>( keys.size() - 1 ), curve } );
+		}
 	}
 	if( pasted.empty() )
 	{
-		error = "The clipboard holds no markers";
+		error = copiedCurves.empty() ? "The clipboard holds no markers" : "Select a curve to paste the keys into";
 		return false;
 	}
 	const auto track = m_selection.track;
+	const auto curve = m_selection.curve;
 	SetSelection( std::move( pasted ) );
 	m_selection.track = track ? track : std::optional<uint32_t>( firstTrack );
+	if( curve && m_selection.track == track )
+	{
+		m_selection.curve = curve;
+	}
 	Changed();
 	return true;
 }
@@ -814,7 +1105,11 @@ void EditorSession::EndEdit()
 	{
 		return;
 	}
-	if( --m_editDepth == 0 && m_revision != m_editStartRevision && m_data != m_editStart.data )
+	if( --m_editDepth == 0 )
+	{
+		NormalizeCurves();
+	}
+	if( m_editDepth == 0 && m_revision != m_editStartRevision && m_data != m_editStart.data )
 	{
 		m_redo.clear();
 		m_undo.push_back( std::move( m_editStart ) );

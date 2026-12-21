@@ -1,10 +1,11 @@
 AnimMarkup
 ==========
 
-AnimMarkup is a graphical editor for animation markers: the ``.cam`` files that hold the markers and marker ranges of
-the animations of a CMF file (see :doc:`../cmf/animationMarkersFormat` and :ref:`animation-markers`). It shows the
-markers of one animation at a time on a timeline next to a 3D preview of the animation, so that they can be placed on
-the frames where things happen, such as the frames where a foot touches the ground.
+AnimMarkup is a graphical editor for animation markers: the ``.cam`` files that hold the markers, marker ranges and
+curves of the animations of a CMF file (see :doc:`../cmf/animationMarkersFormat`, :ref:`animation-markers` and
+:ref:`animation-cam-curves`). It shows the markers and curves of one animation at a time on a timeline next to a 3D
+preview of the animation, so that they can be placed on the frames where things happen, such as the frames where a
+foot touches the ground.
 
 AnimMarkup is built with the other tools (``-DBUILD_TOOLS=ON``). Start it without arguments for a new file, or pass a
 ``.cam`` file to open it:
@@ -26,8 +27,10 @@ Window Layout
    +-------------------+----------------------------------+---------------------+
    | |< < Play > >|  Loop  Speed   0.42 s / 1.20 s     Add Marker Add Range Fit |
    | Tracks of Walk    | 0.0     0.2     0.4|    0.6     0.8     1.0           |
-   | = Feet        x   |   * Step           |    * Step                        |
-   | = Combo       x   |        [=====|=====Window=====]                         |
+   | = v Feet   +~ x   |   * Step           |    * Step                        |
+   |     Dust       x  | 1      o-----------|--o                               |
+   |     0.420         | 0  o--/            |    \-------o-----------------    |
+   | = Combo    +~ x   |        [=====|=====Window=====]                         |
    | + Add Track       |                    |                                  |
    +-----------------------------------------------------------------------------+
    | Status bar                                                                  |
@@ -46,8 +49,8 @@ CMF file and holds the markers of any of its animations, for example all the ani
 file in the **File** panel before saving. The CMF file is an asset reference, like the references of animation
 networks: when it is in the directory of a path prefix, it is stored with the prefix (see `Path Prefixes`_).
 
-Saving stores the animations sorted by name, markers sorted by time and ranges sorted by begin time within each track;
-markers at the same time keep their order. Opening and saving a file keeps the metadata entries that AnimMarkup doesn't
+Saving stores the animations sorted by name, markers sorted by time, ranges sorted by begin time and curves sorted by
+name within each track; markers at the same time keep their order. Curves without keys are not saved. Opening and saving a file keeps the metadata entries that AnimMarkup doesn't
 use.
 
 Unsaved changes are marked with ``*`` in the title, and AnimMarkup asks to save them before it closes or opens another
@@ -126,7 +129,8 @@ The times before the start and after the end of the animation are shaded.
 
 Every track has a lane. Markers are drawn as diamonds at the top of the lane, with their names next to them when
 there is room, and ranges as bars below them. Ranges that overlap are drawn in separate rows, so the lane grows with
-them. Hovering a marker or range shows its name, times, track and arguments.
+them. Below them, each curve of the track has a lane of its own (see `Curves`_). Hovering a marker, range or key shows
+its name, times, track and arguments or value.
 
 Tracks
 ^^^^^^
@@ -134,8 +138,10 @@ Tracks
 Each lane starts with the header of its track:
 
 * Drag the handle on the left to move the track; track order is stored in the file.
+* The arrow next to the name of a track with curves shows or hides the lanes of its curves.
 * Click the name to select the track, double-click it to rename the track.
-* **x** deletes the track with its markers and ranges.
+* **+~** adds a curve to the track.
+* **x** deletes the track with its markers, ranges and curves.
 
 **+ Add Track** below the lanes adds a track after the selected one, as does **Edit > Add Track**. The **Properties**
 panel of a selected track also renames, moves and deletes it.
@@ -180,6 +186,40 @@ the file, in all animations. Times after the end of the animation are reported t
 
 All edits can be undone with **Ctrl+Z** and redone with **Ctrl+Y** or **Ctrl+Shift+Z**. Dragging, and changing a
 value by dragging it in the **Properties** panel, is a single step.
+
+Curves
+^^^^^^
+
+A curve is a value that changes over the animation, for example the amount of dust a footstep raises. Animation
+networks blend the curves of the CAM file with the pose, as scalar curves of type ``Other``, and games read their
+values (see :ref:`animation-cam-curves`). Curve names are unique in the animation, across its tracks.
+
+* **+~** in the header of a track, or **Add Curve** in the **Properties** panel of a track, adds a curve to the track.
+* Click the name of a curve to select it, double-click it to rename it, and **x** deletes the curve. Below the name, the
+  header shows the value of the curve at the playhead.
+* A curve named like an ``Other`` curve of the CMF animation is marked with **(!)**: networks use the curve of the CAM
+  file instead of that one.
+
+The lane of a curve draws the curve over time, with its keys as dots. The lane shows the values from the lowest to
+the highest key, unless the **Properties** panel of the curve sets the values it shows: clear **Fit the keys** and set
+the minimum and maximum. These settings are not saved.
+
+* Double-click a curve lane to add a key at that time and value. **Add Key at Playhead** in the **Properties** panel
+  adds a key with the current value of the curve.
+* Click a key to select it; **Ctrl+click**, box selection and **Ctrl+A** select keys like markers. Clicking an empty
+  part of a curve lane selects the curve.
+* Drag keys to change their times and values. Times snap like the times of markers, also to the keys of other curves;
+  hold **Shift** to move a key only along its time or only along its value, whichever the mouse moved more, without
+  snapping. Dragging a key past another key of the curve is allowed; when the drag ends, the keys are sorted, and a key
+  dropped on the time of another key replaces it.
+* **Delete**, **Ctrl+X**, **Ctrl+C** and **Ctrl+V** work for keys too. Keys copied from one curve are pasted into the
+  selected curve; otherwise they go to the curves with the names they were copied from in the track they are pasted
+  into.
+
+Between keys, a **Linear** curve changes linearly and a **Step** curve keeps the value of the earlier key; choose the
+interpolation in the **Properties** panel of the curve. Before its first key and after its last, a curve keeps the value
+of that key. The **Properties** panel of a selected key edits its time and value; keys after the end of the animation
+are drawn in red and only change the curve before the end.
 
 Path Prefixes
 -------------

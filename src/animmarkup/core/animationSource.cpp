@@ -38,6 +38,7 @@ void AnimationSource::Update( const editorcommon::FileAssetLoader& loader, const
 	m_cmfPath = cmfPath;
 	m_animationName = animationName;
 	m_animation = nullptr;
+	m_otherCurveNames.clear();
 	if( !m_file )
 	{
 		return;
@@ -50,6 +51,18 @@ void AnimationSource::Update( const editorcommon::FileAssetLoader& loader, const
 			m_animation = &animation;
 			break;
 		}
+	}
+	if( m_animation != nullptr )
+	{
+		for( const auto& channel : m_animation->channels )
+		{
+			if( channel.targetType == cmf::AnimationChannelTargetType::Other && !channel.target.empty() && channel.curveIndex < m_animation->curves.size() && m_animation->curves[channel.curveIndex].valueDimension == 1 )
+			{
+				m_otherCurveNames.push_back( cmf::ToStdString( channel.target ) );
+			}
+		}
+		std::sort( m_otherCurveNames.begin(), m_otherCurveNames.end() );
+		m_otherCurveNames.erase( std::unique( m_otherCurveNames.begin(), m_otherCurveNames.end() ), m_otherCurveNames.end() );
 	}
 	if( animationName.empty() )
 	{
@@ -66,6 +79,7 @@ void AnimationSource::Reload()
 	m_loaded = false;
 	m_file.reset();
 	m_animation = nullptr;
+	m_otherCurveNames.clear();
 }
 
 const std::string& AnimationSource::GetError() const
@@ -86,6 +100,11 @@ const cmf::Animation* AnimationSource::GetAnimation() const
 float AnimationSource::GetDuration() const
 {
 	return m_animation != nullptr ? std::max( m_animation->duration, 0.f ) : 0.f;
+}
+
+const std::vector<std::string>& AnimationSource::GetOtherCurveNames() const
+{
+	return m_otherCurveNames;
 }
 
 const cmf::Skeleton* AnimationSource::GetSkeleton() const

@@ -320,18 +320,12 @@ private:
 	{
 		// The names point into the animations, which outlive the compiler
 		std::set<ScalarCurveId> ids;
-		const auto add = [&ids]( const Animation* animation ) {
+		const auto add = [this, &ids]( uint32_t network, uint32_t assetIndex, const Animation* animation ) {
 			if( animation == nullptr )
 			{
 				return;
 			}
-			for( const auto& channel : animation->channels )
-			{
-				if( IsScalarCurveChannel( *animation, channel ) )
-				{
-					ids.insert( GetScalarCurveId( channel ) );
-				}
-			}
+			ForEachScalarCurve( *animation, FindMarkers( network, assetIndex, *animation ), [&ids]( const ScalarCurveId& id, const AnimationCurve& /*curve*/ ) { ids.insert( id ); } );
 		};
 		for( const auto& scope : m_scopes )
 		{
@@ -339,7 +333,7 @@ private:
 			{
 				for( const auto& node : graph.animationSampleNodes )
 				{
-					add( NetworkAccess::GetAnimation( *m_network, scope.network, node ) );
+					add( scope.network, node.assetIndex, NetworkAccess::GetAnimation( *m_network, scope.network, node ) );
 				}
 				AddEntryScalarCurves( scope.network, graph.blend1DNodes, add );
 				AddEntryScalarCurves( scope.network, graph.blend2DNodes, add );
@@ -361,7 +355,7 @@ private:
 		{
 			for( const auto& entry : node.entries )
 			{
-				add( NetworkAccess::GetAnimation( *m_network, network, entry ) );
+				add( network, entry.assetIndex, NetworkAccess::GetAnimation( *m_network, network, entry ) );
 			}
 		}
 	}
@@ -903,7 +897,7 @@ private:
 		{
 			const auto& entry = data.entries[e];
 			animations.push_back( NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry ) );
-			inverseBases.push_back( AddInverseBase( entry, animations.back() ) );
+			inverseBases.push_back( AddInverseBase( ref.scope, entry, animations.back() ) );
 			markers.push_back( animations.back() ? GetMarkerSource( ref.scope, entry.assetIndex, *animations.back() ) : MarkerSource{} );
 			m_blendSpacePositions.push_back( entry.x );
 		}
@@ -944,7 +938,7 @@ private:
 		for( const auto& entry : data.entries )
 		{
 			animations.push_back( NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry ) );
-			inverseBases.push_back( AddInverseBase( entry, animations.back() ) );
+			inverseBases.push_back( AddInverseBase( ref.scope, entry, animations.back() ) );
 			markers.push_back( animations.back() ? GetMarkerSource( ref.scope, entry.assetIndex, *animations.back() ) : MarkerSource{} );
 			points.push_back( ScaleBlend2DPoint( entry.x, entry.y, data.minX, data.maxX, data.minY, data.maxY ) );
 			m_blendSpacePositions.push_back( 0.f );
@@ -971,12 +965,12 @@ private:
 	}
 
 	// The animations of Blend1D and Blend2D nodes have no base pose
-	static uint32_t AddInverseBase( const can::Blend1DEntry& /*entry*/, const Animation* /*animation*/ )
+	static uint32_t AddInverseBase( uint32_t /*scope*/, const can::Blend1DEntry& /*entry*/, const Animation* /*animation*/ )
 	{
 		return can::NO_INDEX;
 	}
 
-	static uint32_t AddInverseBase( const can::Blend2DEntry& /*entry*/, const Animation* /*animation*/ )
+	static uint32_t AddInverseBase( uint32_t /*scope*/, const can::Blend2DEntry& /*entry*/, const Animation* /*animation*/ )
 	{
 		return can::NO_INDEX;
 	}
@@ -984,7 +978,7 @@ private:
 	// Adds the inverse of the base pose of an animation of an additive blend space and its scalar curve values, and
 	// returns its index in m_additiveBases. Missing animations add nothing and have no base pose.
 	template <typename Entry>
-	uint32_t AddInverseBase( const Entry& entry, const Animation* animation )
+	uint32_t AddInverseBase( uint32_t scope, const Entry& entry, const Animation* animation )
 	{
 		if( animation == nullptr )
 		{
@@ -1007,13 +1001,7 @@ private:
 			SampleAnimation( pose, *animation, animation->curves, time );
 		}
 		std::vector<float> weights( m_scalarCurveCount, 0.f );
-		for( const auto& channel : animation->channels )
-		{
-			if( IsScalarCurveChannel( *animation, channel ) )
-			{
-				weights[FindScalarCurve( GetScalarCurveId( channel ) )] = SampleScalarCurve( animation->curves[channel.curveIndex], time );
-			}
-		}
+		ForEachScalarCurve( *animation, FindMarkers( m_scopes[scope].network, entry.assetIndex, *animation ), [this, &weights, time]( const ScalarCurveId& id, const AnimationCurve& curve ) { weights[FindScalarCurve( id )] = SampleScalarCurve( curve, time ); } );
 		return AddInversePose( pose.boneTransforms.data(), weights );
 	}
 
@@ -1517,9 +1505,16 @@ private:
 	[[nodiscard]] MarkerSource GetMarkerSource( uint32_t scope, uint32_t assetIndex, const Animation& animation ) const
 	{
 		const auto network = m_scopes[scope].network;
-		const auto* file = NetworkAccess::GetMarkers( *m_network, network, assetIndex );
-		const auto* markers = file ? cam::FindAnimationMarkers( *file, ToStdStringView( animation.name ) ) : nullptr;
+		const auto* markers = FindMarkers( network, assetIndex, animation );
 		return markers ? MarkerSource{ markers, NetworkAccess::GetAssetPath( *m_network, network, assetIndex ) } : MarkerSource{};
+	}
+
+	// Returns the markers and curves of an animation played from an asset of a network, or nullptr if the asset isn't
+	// a CAM file or has none for the animation
+	[[nodiscard]] const cam::AnimationMarkers* FindMarkers( uint32_t network, uint32_t assetIndex, const Animation& animation ) const
+	{
+		const auto* file = NetworkAccess::GetMarkers( *m_network, network, assetIndex );
+		return file ? cam::FindAnimationMarkers( *file, ToStdStringView( animation.name ) ) : nullptr;
 	}
 
 	// Returns the index of the marker set of an animation of a CAM file, adding it on first use. Times are clamped to
@@ -1559,7 +1554,7 @@ private:
 		sample.firstVectorCurve = static_cast<uint32_t>( m_vectorCurves.size() );
 		sample.firstQuaternionCurve = static_cast<uint32_t>( m_quaternionCurves.size() );
 		sample.firstFloatCurve = static_cast<uint32_t>( m_floatCurves.size() );
-		BindAnimationCurves( animation, m_skeleton, m_scalarCurveKeys, m_vectorCurves, m_quaternionCurves, m_floatCurves );
+		BindAnimationCurves( animation, markers.markers, m_skeleton, m_scalarCurveKeys, m_vectorCurves, m_quaternionCurves, m_floatCurves );
 		sample.vectorCurveCount = static_cast<uint32_t>( m_vectorCurves.size() ) - sample.firstVectorCurve;
 		sample.quaternionCurveCount = static_cast<uint32_t>( m_quaternionCurves.size() ) - sample.firstQuaternionCurve;
 		sample.floatCurveCount = static_cast<uint32_t>( m_floatCurves.size() ) - sample.firstFloatCurve;
@@ -1852,24 +1847,24 @@ ScalarCurveId GetScalarCurveId( const AnimationChannel& channel )
 	return { channel.targetType, ToStdStringView( channel.target ) };
 }
 
-void BindAnimationCurves( const Animation& animation, const Skeleton* skeleton, const std::vector<ScalarCurveKey>& scalarCurveKeys, std::vector<CurveBinding<Vector3>>& vectorCurves, std::vector<CurveBinding<Vector4>>& quaternionCurves, std::vector<CurveBinding<float>>& floatCurves, std::vector<UnboundFloatCurve>* unboundFloatCurves )
+void BindAnimationCurves( const Animation& animation, const cam::AnimationMarkers* markers, const Skeleton* skeleton, const std::vector<ScalarCurveKey>& scalarCurveKeys, std::vector<CurveBinding<Vector3>>& vectorCurves, std::vector<CurveBinding<Vector4>>& quaternionCurves, std::vector<CurveBinding<float>>& floatCurves, std::vector<UnboundFloatCurve>* unboundFloatCurves )
 {
+	ForEachScalarCurve( animation, markers, [&]( const ScalarCurveId& id, const AnimationCurve& curve ) {
+		const auto index = FindScalarCurve( scalarCurveKeys, id );
+		const CurveBinding<float> binding{ GetKnotStream( curve ), GetValueStream<float>( curve ), curve.interpolation, false, index == can::NO_INDEX ? 0u : index };
+		if( index != can::NO_INDEX )
+		{
+			floatCurves.push_back( binding );
+		}
+		else if( unboundFloatCurves != nullptr )
+		{
+			unboundFloatCurves->push_back( { id, binding } );
+		}
+	} );
 	for( const auto& channel : animation.channels )
 	{
 		if( IsScalarCurveChannel( animation, channel ) )
 		{
-			const auto id = GetScalarCurveId( channel );
-			const auto index = FindScalarCurve( scalarCurveKeys, id );
-			const auto& curve = animation.curves[channel.curveIndex];
-			const CurveBinding<float> binding{ GetKnotStream( curve ), GetValueStream<float>( curve ), curve.interpolation, false, index == can::NO_INDEX ? 0u : index };
-			if( index != can::NO_INDEX )
-			{
-				floatCurves.push_back( binding );
-			}
-			else if( unboundFloatCurves != nullptr )
-			{
-				unboundFloatCurves->push_back( { id, binding } );
-			}
 			continue;
 		}
 		const auto bone = skeleton ? FindBone( *skeleton, ToStdStringView( channel.target ) ) : can::NO_INDEX;

@@ -989,8 +989,16 @@ std::shared_ptr<const RuntimeAnimation> AnimationNetwork::PrepareRuntimeAnimatio
 	data->loadId = m_loadId;
 	data->name = name;
 	data->duration = std::max( animation.duration, 0.f );
+	if( markers != nullptr )
+	{
+		data->markers = cam::FindAnimationMarkers( *markers, name );
+		if( data->markers == nullptr )
+		{
+			warn( "The CAM file has no markers for animation '" + std::string( name ) + "'; it is played without markers" );
+		}
+	}
 	std::vector<detail::UnboundFloatCurve> unbound;
-	detail::BindAnimationCurves( animation, compiled.skeleton, compiled.scalarCurveKeys, data->vectorCurves, data->quaternionCurves, data->floatCurves, &unbound );
+	detail::BindAnimationCurves( animation, data->markers, compiled.skeleton, compiled.scalarCurveKeys, data->vectorCurves, data->quaternionCurves, data->floatCurves, &unbound );
 	// Scalar curves the network doesn't animate are added to the instances that play the animation
 	for( const auto& [id, curve] : unbound )
 	{
@@ -1025,14 +1033,6 @@ std::shared_ptr<const RuntimeAnimation> AnimationNetwork::PrepareRuntimeAnimatio
 	}
 	data->coversPose = std::all_of( animated.begin(), animated.end(), []( bool value ) { return value; } );
 
-	if( markers != nullptr )
-	{
-		data->markers = cam::FindAnimationMarkers( *markers, name );
-		if( data->markers == nullptr )
-		{
-			warn( "The CAM file has no markers for animation '" + std::string( name ) + "'; it is played without markers" );
-		}
-	}
 	if( data->markers != nullptr )
 	{
 		detail::AppendMarkerInfos( *data->markers, data->duration, data->markerInfos, data->rangeInfos );

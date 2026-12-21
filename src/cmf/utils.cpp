@@ -1131,6 +1131,11 @@ std::string ValidateSkeleton( const cmf::Skeleton& skeleton )
 	return IsSkeletonValid( skeleton );
 }
 
+std::string ValidateCurve( const cmf::AnimationCurve& curve )
+{
+	return IsCurveValid( curve );
+}
+
 std::string ValidateAnimation( const cmf::Animation& animation )
 {
 	return IsAnimationValid( animation );

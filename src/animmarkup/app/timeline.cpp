@@ -37,6 +37,8 @@ constexpr float SNAP_DISTANCE = 6.f;
 constexpr float RANGE_EDGE_DISTANCE = 4.f;
 /** Half width of the area that grabs a marker, in pixels. */
 constexpr float MARKER_GRAB_WIDTH = 5.f;
+/** Half size of the area that grabs a key, in pixels. */
+constexpr float KEY_GRAB_SIZE = 6.f;
 /** Narrowest drawn range, in pixels. */
 constexpr float MIN_RANGE_WIDTH = 3.f;
 /** Margin around the animation when the view is fitted, as a part of the view. */
@@ -54,6 +56,12 @@ constexpr float RANGE_ROW_HEIGHT = 1.3f;
 constexpr float LANE_PADDING = 0.25f;
 constexpr float HANDLE_WIDTH = 1.2f;
 constexpr float MARKER_HEAD_SIZE = 0.35f;
+constexpr float CURVE_LANE_HEIGHT = 4.f;
+/** Space above and below the values of a curve lane. */
+constexpr float CURVE_PADDING = 0.4f;
+constexpr float KEY_RADIUS = 0.25f;
+/** Indent of the names of curves under the name of their track. */
+constexpr float CURVE_INDENT = 1.2f;
 constexpr float SPEED_FIELD_WIDTH = 6.f;
 constexpr float MIN_HEADER_WIDTH = 80.f;
 constexpr float MAX_HEADER_WIDTH = 600.f;
@@ -82,6 +90,11 @@ constexpr ImU32 DIM_TEXT_COLOR = IM_COL32( 150, 150, 150, 255 );
 constexpr ImU32 BOX_COLOR = IM_COL32( 120, 160, 255, 50 );
 constexpr ImU32 BOX_BORDER_COLOR = IM_COL32( 120, 160, 255, 200 );
 constexpr ImU32 INSERT_COLOR = IM_COL32( 120, 160, 255, 255 );
+constexpr ImU32 CURVE_COLOR = IM_COL32( 110, 180, 250, 255 );
+constexpr ImU32 CURVE_LANE_COLOR = IM_COL32( 34, 35, 40, 255 );
+constexpr ImU32 SELECTED_CURVE_LANE_COLOR = IM_COL32( 46, 52, 68, 255 );
+constexpr ImU32 WARNING_COLOR = IM_COL32( 255, 190, 90, 255 );
+constexpr ImU32 ZERO_LINE_COLOR = IM_COL32( 255, 255, 255, 45 );
 constexpr int RANGE_ALPHA = 120;
 constexpr int SELECTED_RANGE_ALPHA = 200;
 constexpr int MARKER_LINE_ALPHA = 90;
@@ -118,8 +131,8 @@ bool Overlaps( const ImVec2& minA, const ImVec2& maxA, const ImVec2& minB, const
 	return minA.x <= maxB.x && minB.x <= maxA.x && minA.y <= maxB.y && minB.y <= maxA.y;
 }
 
-/** Appends the times of the items of a track that are not dragged. */
-void AddTimes( const Track& track, uint32_t trackIndex, const std::vector<ItemRef>& dragged, std::vector<float>& times )
+/** Appends the times of the markers and ranges, and with keys of the keys, of a track that are not dragged. */
+void AddTimes( const Track& track, uint32_t trackIndex, const std::vector<ItemRef>& dragged, std::vector<float>& times, bool keys )
 {
 	const auto isDragged = [&dragged]( const ItemRef& item ) { return std::find( dragged.begin(), dragged.end(), item ) != dragged.end(); };
 	for( uint32_t i = 0; i < track.markers.size(); ++i )
@@ -137,8 +150,23 @@ void AddTimes( const Track& track, uint32_t trackIndex, const std::vector<ItemRe
 			times.push_back( track.ranges[i].endTime );
 		}
 	}
+	for( uint32_t c = 0; keys && c < track.curves.size(); ++c )
+	{
+		for( uint32_t i = 0; i < track.curves[c].keys.size(); ++i )
+		{
+			if( !isDragged( { trackIndex, ItemKind::Key, i, c } ) )
+			{
+				times.push_back( track.curves[c].keys[i].time );
+			}
+		}
+	}
 }
 
+/** Returns the background of the lane of a curve and its header. */
+ImU32 GetCurveLaneColor( bool selected )
+{
+	return selected ? SELECTED_CURVE_LANE_COLOR : CURVE_LANE_COLOR;
+}
 }
 
 Timeline::Timeline( AppContext& context ) :
@@ -178,6 +206,13 @@ float Timeline::GetEndTime() const
 		{
 			end = std::max( end, range.endTime );
 		}
+		for( const auto& curve : track.curves )
+		{
+			for( const auto& key : curve.keys )
+			{
+				end = std::max( end, key.time );
+			}
+		}
 	}
 	return end;
 }
@@ -188,7 +223,7 @@ std::optional<float> Timeline::FindNeighbor( bool next ) const
 	const auto& tracks = m_context->session->GetTracks();
 	for( uint32_t t = 0; t < tracks.size(); ++t )
 	{
-		AddTimes( tracks[t], t, {}, times );
+		AddTimes( tracks[t], t, {}, times, false );
 	}
 	const auto time = m_context->playback->time;
 	std::optional<float> best;
@@ -258,7 +293,7 @@ float Timeline::Snap( float time, const std::vector<ItemRef>& dragged ) const
 	const auto& tracks = m_context->session->GetTracks();
 	for( uint32_t t = 0; t < tracks.size(); ++t )
 	{
-		AddTimes( tracks[t], t, dragged, targets );
+		AddTimes( tracks[t], t, dragged, targets, true );
 	}
 	return SnapTime( time, GetGridStep(), targets, SNAP_DISTANCE / m_pixelsPerSecond );
 }
@@ -588,7 +623,8 @@ void Timeline::DrawLanes( float headerWidth, float laneRight )
 		uint32_t rowCount = 0;
 		lane.rangeRows = AssignRangeRows( track.ranges, rowCount );
 		lane.top = y;
-		lane.bottom = y + markerStrip + static_cast<float>( rowCount ) * rowHeight + padding;
+		lane.markersBottom = y + markerStrip + static_cast<float>( rowCount ) * rowHeight + padding;
+		lane.bottom = lane.markersBottom;
 		for( uint32_t i = 0; i < track.ranges.size(); ++i )
 		{
 			const auto& range = track.ranges[i];
@@ -602,6 +638,21 @@ void Timeline::DrawLanes( float headerWidth, float laneRight )
 			const auto x = TimeToX( track.markers[i].time );
 			m_items.push_back( { { t, ItemKind::Marker, i }, { x - MARKER_GRAB_WIDTH, lane.top }, { x + MARKER_GRAB_WIDTH, lane.top + markerStrip } } );
 		}
+		for( uint32_t c = 0; IsExpanded( t ) && c < track.curves.size(); ++c )
+		{
+			const auto& curve = track.curves[c];
+			CurveLaneLayout curveLane;
+			curveLane.top = lane.bottom;
+			curveLane.bottom = curveLane.top + fontSize * CURVE_LANE_HEIGHT;
+			curveLane.values = GetCurveValueRange( *m_context, curve );
+			for( uint32_t k = 0; k < curve.keys.size(); ++k )
+			{
+				const ImVec2 point = { TimeToX( curve.keys[k].time ), std::clamp( ValueToY( curveLane, curve.keys[k].value ), curveLane.top, curveLane.bottom ) };
+				m_items.push_back( { { t, ItemKind::Key, k, c }, { point.x - KEY_GRAB_SIZE, point.y - KEY_GRAB_SIZE }, { point.x + KEY_GRAB_SIZE, point.y + KEY_GRAB_SIZE } } );
+			}
+			lane.bottom = curveLane.bottom;
+			lane.curves.push_back( curveLane );
+		}
 		y = lane.bottom;
 		m_lanes.push_back( std::move( lane ) );
 	}
@@ -610,7 +661,12 @@ void Timeline::DrawLanes( float headerWidth, float laneRight )
 	// Headers
 	for( uint32_t t = 0; t < tracks.size(); ++t )
 	{
-		DrawTrackHeader( t, { origin.x, m_lanes[t].top }, { origin.x + headerWidth, m_lanes[t].bottom } );
+		DrawTrackHeader( t, { origin.x, m_lanes[t].top }, { origin.x + headerWidth, m_lanes[t].markersBottom } );
+		for( uint32_t c = 0; c < m_lanes[t].curves.size(); ++c )
+		{
+			const auto& curveLane = m_lanes[t].curves[c];
+			DrawCurveHeader( t, c, { origin.x, curveLane.top }, { origin.x + headerWidth, curveLane.bottom } );
+		}
 	}
 	if( m_drag == Drag::ReorderTrack && !ImGui::IsMouseDown( ImGuiMouseButton_Left ) )
 	{
@@ -646,7 +702,7 @@ void Timeline::DrawLanes( float headerWidth, float laneRight )
 		const auto x0 = TimeToX( std::min( m_dragAnchor, end ) );
 		const auto x1 = TimeToX( std::max( m_dragAnchor, end ) );
 		const auto& lane = m_lanes[m_dragTrack];
-		drawList.AddRectFilled( { x0, lane.top + markerStrip }, { std::max( x1, x0 + MIN_RANGE_WIDTH ), lane.bottom - padding }, editorcommon::plot::WithAlpha( RANGE_COLOR, RANGE_ALPHA ) );
+		drawList.AddRectFilled( { x0, lane.top + markerStrip }, { std::max( x1, x0 + MIN_RANGE_WIDTH ), lane.markersBottom - padding }, editorcommon::plot::WithAlpha( RANGE_COLOR, RANGE_ALPHA ) );
 		ImGui::SetTooltip( "%.3f s - %.3f s", static_cast<double>( std::min( m_dragAnchor, end ) ), static_cast<double>( std::max( m_dragAnchor, end ) ) );
 	}
 	drawList.PopClipRect();
@@ -688,19 +744,45 @@ void Timeline::DrawTrackHeader( uint32_t track, const ImVec2& min, const ImVec2&
 	const auto centerY = min.y + fontSize * MARKER_STRIP_HEIGHT * HALF;
 	DrawTrackHandle( track, min, { min.x + handleWidth, max.y }, centerY );
 
-	// Name, and the delete button on the right
-	const auto deleteWidth = ImGui::CalcTextSize( "x" ).x + style.FramePadding.x * TWO;
-	const ImVec2 nameMin = { min.x + handleWidth, min.y };
-	const ImVec2 nameMax = { std::max( max.x - deleteWidth - style.ItemSpacing.x, nameMin.x + 1.f ), max.y };
+	// The button that shows or hides the curves, the name, and the add curve and delete buttons on the right
+	auto nameLeft = min.x + handleWidth;
+	if( !session.GetTracks()[track].curves.empty() )
+	{
+		const bool expanded = IsExpanded( track );
+		ImGui::SetCursorScreenPos( { nameLeft, centerY - ImGui::GetFrameHeight() * HALF } );
+		if( ImGui::ArrowButton( "##expand", expanded ? ImGuiDir_Down : ImGuiDir_Right ) )
+		{
+			SetExpanded( track, !expanded );
+		}
+		if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+		{
+			ImGui::SetTooltip( expanded ? "Hide the curves of the track" : "Show the curves of the track" );
+		}
+		nameLeft += ImGui::GetFrameHeight() + style.ItemInnerSpacing.x;
+	}
+	const auto buttonWidth = [&style]( const char* label ) { return ImGui::CalcTextSize( label ).x + style.FramePadding.x * TWO; };
+	const auto buttonsWidth = buttonWidth( "+~" ) + buttonWidth( "x" ) + style.ItemSpacing.x * HALF;
+	const ImVec2 nameMin = { nameLeft, min.y };
+	const ImVec2 nameMax = { std::max( max.x - buttonsWidth - style.ItemSpacing.x, nameMin.x + 1.f ), max.y };
 	DrawTrackName( track, nameMin, nameMax, centerY );
-	ImGui::SetCursorScreenPos( { max.x - deleteWidth - style.ItemSpacing.x * HALF, centerY - ImGui::GetFrameHeight() * HALF } );
+	ImGui::SetCursorScreenPos( { max.x - buttonsWidth - style.ItemSpacing.x * HALF, centerY - ImGui::GetFrameHeight() * HALF } );
+	if( ImGui::SmallButton( "+~" ) )
+	{
+		SetExpanded( track, true );
+		session.AddCurve( track );
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Add a curve to the track" );
+	}
+	ImGui::SameLine( 0.f, style.ItemSpacing.x * HALF );
 	if( ImGui::SmallButton( "x" ) )
 	{
 		session.RemoveTrack( track );
 	}
 	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
 	{
-		ImGui::SetTooltip( "Delete the track with its markers" );
+		ImGui::SetTooltip( "Delete the track with its markers and curves" );
 	}
 	ImGui::PopID();
 }
@@ -771,11 +853,71 @@ void Timeline::DrawTrackName( uint32_t track, const ImVec2& min, const ImVec2& m
 	}
 	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
 	{
-		ImGui::SetTooltip( "%s\n%zu markers, %zu ranges\nDouble-click to rename", tracks[track].name.c_str(), tracks[track].markers.size(), tracks[track].ranges.size() );
+		ImGui::SetTooltip( "%s\n%zu markers, %zu ranges, %zu curves\nDouble-click to rename", tracks[track].name.c_str(), tracks[track].markers.size(), tracks[track].ranges.size(), tracks[track].curves.size() );
 	}
 	auto& drawList = *ImGui::GetWindowDrawList();
 	drawList.PushClipRect( min, max, true );
 	drawList.AddText( { min.x, centerY - ImGui::GetFontSize() * HALF }, TEXT_COLOR, tracks[track].name.c_str() );
+	drawList.PopClipRect();
+}
+
+void Timeline::DrawCurveRename( uint32_t track, uint32_t curve, const ImVec2& min, const ImVec2& max, float nameY )
+{
+	auto& session = *m_context->session;
+	ImGui::SetCursorScreenPos( { min.x, nameY - ImGui::GetFrameHeight() * HALF } );
+	ImGui::SetNextItemWidth( max.x - min.x );
+	if( m_focusRename )
+	{
+		ImGui::SetKeyboardFocusHere();
+		m_focusRename = false;
+	}
+	const bool entered = ImGui::InputText( "##rename", &m_renameText, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll );
+	if( !entered && !ImGui::IsItemDeactivated() )
+	{
+		return;
+	}
+	if( !ImGui::IsKeyPressed( ImGuiKey_Escape ) && !session.RenameCurve( track, curve, m_renameText ) )
+	{
+		m_context->SetStatus( m_renameText.empty() ? "Curves need a name" : "The animation has a curve '" + m_renameText + "' already", true );
+	}
+	m_renamedCurve.reset();
+}
+
+void Timeline::DrawCurveName( uint32_t track, uint32_t curve, const ImVec2& min, const ImVec2& max, float nameY )
+{
+	auto& session = *m_context->session;
+	const auto& data = *session.GetCurve( track, curve );
+	const auto fontSize = ImGui::GetFontSize();
+	ImGui::SetCursorScreenPos( min );
+	ImGui::InvisibleButton( "##curveName", { max.x - min.x, max.y - min.y } );
+	if( ImGui::IsItemClicked() )
+	{
+		session.SelectCurve( track, curve );
+	}
+	if( ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) )
+	{
+		m_renamedCurve = std::make_pair( track, curve );
+		m_renameText = data.name;
+		m_focusRename = true;
+	}
+	const auto& overridden = m_context->animation->GetOtherCurveNames();
+	const bool overrides = std::binary_search( overridden.begin(), overridden.end(), data.name );
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Curve %s\n%zu keys, %s\n%sDouble-click to rename, double-click the lane to add a key", data.name.c_str(), data.keys.size(), data.interpolation == cmf::Interpolation::Step ? "step" : "linear", overrides ? "Replaces the curve of the CMF animation with this name\n" : "" );
+	}
+	auto& drawList = *ImGui::GetWindowDrawList();
+	drawList.PushClipRect( min, max, true );
+	auto textX = min.x;
+	if( overrides )
+	{
+		drawList.AddText( { textX, nameY - fontSize * HALF }, WARNING_COLOR, "(!)" );
+		textX += ImGui::CalcTextSize( "(!) " ).x;
+	}
+	drawList.AddText( { textX, nameY - fontSize * HALF }, TEXT_COLOR, data.name.c_str() );
+	std::array<char, TEXT_SIZE> value = {};
+	std::snprintf( value.data(), value.size(), "%.3f", static_cast<double>( EvaluateCurve( data, m_context->playback->time ) ) );
+	drawList.AddText( { min.x, nameY + fontSize * HALF + ImGui::GetStyle().ItemInnerSpacing.y }, DIM_TEXT_COLOR, value.data() );
 	drawList.PopClipRect();
 }
 
@@ -835,6 +977,64 @@ std::optional<uint32_t> Timeline::HitLane( float y ) const
 		}
 	}
 	return std::nullopt;
+}
+
+std::optional<std::pair<uint32_t, uint32_t>> Timeline::HitCurveLane( float y ) const
+{
+	const auto track = HitLane( y );
+	if( !track )
+	{
+		return std::nullopt;
+	}
+	const auto& curves = m_lanes[*track].curves;
+	for( uint32_t c = 0; c < curves.size(); ++c )
+	{
+		if( y >= curves[c].top && y < curves[c].bottom )
+		{
+			return std::make_pair( *track, c );
+		}
+	}
+	return std::nullopt;
+}
+
+float Timeline::ValueToY( const CurveLaneLayout& layout, float value )
+{
+	const auto padding = ImGui::GetFontSize() * CURVE_PADDING;
+	const auto height = std::max( layout.bottom - layout.top - padding * TWO, 1.f );
+	const auto span = layout.values.max - layout.values.min;
+	const auto t = span > 0.f ? ( value - layout.values.min ) / span : HALF;
+	return layout.bottom - padding - t * height;
+}
+
+float Timeline::YToValue( const CurveLaneLayout& layout, float y )
+{
+	const auto padding = ImGui::GetFontSize() * CURVE_PADDING;
+	const auto height = std::max( layout.bottom - layout.top - padding * TWO, 1.f );
+	return layout.values.min + ( layout.bottom - padding - y ) / height * ( layout.values.max - layout.values.min );
+}
+
+bool Timeline::IsExpanded( uint32_t track ) const
+{
+	const auto& tracks = m_context->session->GetTracks();
+	return track < tracks.size() && m_collapsed.count( { m_context->session->GetAnimationName(), tracks[track].name } ) == 0;
+}
+
+void Timeline::SetExpanded( uint32_t track, bool expanded )
+{
+	const auto& tracks = m_context->session->GetTracks();
+	if( track >= tracks.size() )
+	{
+		return;
+	}
+	auto key = std::make_pair( m_context->session->GetAnimationName(), tracks[track].name );
+	if( expanded )
+	{
+		m_collapsed.erase( key );
+	}
+	else
+	{
+		m_collapsed.insert( std::move( key ) );
+	}
 }
 
 void Timeline::HandleLaneInput( const ImVec2& min, const ImVec2& max )
@@ -900,6 +1100,11 @@ void Timeline::OnLaneDoubleClick( const ItemLayout* hit, const ImVec2& mouse )
 		// Double-clicking an item moves the playhead to it
 		m_context->playback->time = session.GetItemTime( hit->item );
 	}
+	else if( const auto curveLane = HitCurveLane( mouse.y ) )
+	{
+		const auto [track, curve] = *curveLane;
+		session.AddKey( track, curve, Snap( XToTime( mouse.x ), {} ), YToValue( m_lanes[track].curves[curve], mouse.y ) );
+	}
 	else if( const auto lane = HitLane( mouse.y ) )
 	{
 		session.AddMarker( *lane, Snap( XToTime( mouse.x ), {} ) );
@@ -936,11 +1141,17 @@ void Timeline::StartLaneDrag( const ItemLayout* hit, const std::optional<bool>& 
 		m_drag = Drag::MoveItems;
 		m_dragItem = hit->item;
 		m_dragAnchor = session.GetItemTime( hit->item );
+		m_dragValuePerPixel = 0.f;
+		if( hit->item.kind == ItemKind::Key && hit->item.track < m_lanes.size() && hit->item.curve < m_lanes[hit->item.track].curves.size() )
+		{
+			const auto& curveLane = m_lanes[hit->item.track].curves[hit->item.curve];
+			m_dragValuePerPixel = YToValue( curveLane, 0.f ) - YToValue( curveLane, 1.f );
+		}
 		session.BeginEdit();
 		return;
 	}
 	const auto lane = HitLane( mouse.y );
-	if( lane && add )
+	if( lane && add && !HitCurveLane( mouse.y ) )
 	{
 		m_drag = Drag::CreateRange;
 		m_dragTrack = *lane;
@@ -961,9 +1172,28 @@ void Timeline::UpdateLaneDrag( const ImVec2& mouse )
 	case Drag::MoveItems:
 		if( m_dragMoved )
 		{
-			const auto target = m_dragAnchor + ( mouse.x - m_dragStart.x ) / m_pixelsPerSecond;
-			session.MoveSelection( Snap( target, session.GetSelection().items ) - m_dragAnchor );
-			ImGui::SetTooltip( "%.3f s", static_cast<double>( session.GetItemTime( m_dragItem ) ) );
+			auto dx = mouse.x - m_dragStart.x;
+			auto dy = mouse.y - m_dragStart.y;
+			const bool key = m_dragItem.kind == ItemKind::Key;
+			// Shift moves keys along one axis
+			if( key && io.KeyShift && std::abs( dx ) >= std::abs( dy ) )
+			{
+				dy = 0.f;
+			}
+			else if( key && io.KeyShift )
+			{
+				dx = 0.f;
+			}
+			const auto target = m_dragAnchor + dx / m_pixelsPerSecond;
+			session.MoveSelection( Snap( target, session.GetSelection().items ) - m_dragAnchor, key ? -dy * m_dragValuePerPixel : 0.f );
+			if( const auto* dragged = session.GetKey( m_dragItem ) )
+			{
+				ImGui::SetTooltip( "%.3f s, %.3f", static_cast<double>( dragged->time ), static_cast<double>( dragged->value ) );
+			}
+			else
+			{
+				ImGui::SetTooltip( "%.3f s", static_cast<double>( session.GetItemTime( m_dragItem ) ) );
+			}
 		}
 		break;
 	case Drag::RangeEdge:
@@ -1028,8 +1258,12 @@ void Timeline::EndLaneDrag( const ImVec2& mouse )
 	case Drag::BoxSelect:
 		if( !m_dragMoved )
 		{
-			// A click on an empty part of a lane selects its track
-			if( const auto lane = HitLane( m_dragStart.y ) )
+			// A click on an empty part of a lane selects its track or curve
+			if( const auto curveLane = HitCurveLane( m_dragStart.y ) )
+			{
+				session.SelectCurve( curveLane->first, curveLane->second );
+			}
+			else if( const auto lane = HitLane( m_dragStart.y ) )
 			{
 				session.SelectTrack( *lane );
 			}
@@ -1059,10 +1293,10 @@ void Timeline::DrawLane( ImDrawList& drawList, uint32_t track, const LaneLayout&
 	const auto& session = *m_context->session;
 	const auto& animation = *m_context->animation;
 	const ImVec2 min = { left, lane.top };
-	const ImVec2 max = { right, lane.bottom };
+	const ImVec2 max = { right, lane.markersBottom };
 
 	drawList.PushClipRect( min, max, true );
-	drawList.AddRectFilled( min, max, GetLaneColor( track, session.GetSelection().track == track ) );
+	drawList.AddRectFilled( min, max, GetLaneColor( track, session.GetSelection().track == track && !session.GetSelection().curve ) );
 	if( animation.GetAnimation() != nullptr )
 	{
 		drawList.AddRectFilled( { std::max( TimeToX( animation.GetDuration() ), left ), min.y }, max, PAST_END_SHADE );
@@ -1077,6 +1311,124 @@ void Timeline::DrawLane( ImDrawList& drawList, uint32_t track, const LaneLayout&
 	DrawRanges( drawList, track );
 	DrawMarkers( drawList, track, lane, right );
 	drawList.PopClipRect();
+	for( uint32_t c = 0; c < lane.curves.size(); ++c )
+	{
+		DrawCurveLane( drawList, track, c, lane.curves[c], left, right );
+	}
+}
+
+void Timeline::DrawCurveLane( ImDrawList& drawList, uint32_t track, uint32_t curve, const CurveLaneLayout& layout, float left, float right ) const
+{
+	const auto& session = *m_context->session;
+	const auto& animation = *m_context->animation;
+	const auto* data = session.GetCurve( track, curve );
+	if( data == nullptr )
+	{
+		return;
+	}
+	const auto& selection = session.GetSelection();
+	const ImVec2 min = { left, layout.top };
+	const ImVec2 max = { right, layout.bottom };
+	drawList.PushClipRect( min, max, true );
+	drawList.AddRectFilled( min, max, GetCurveLaneColor( selection.track == track && selection.curve == curve ) );
+	if( animation.GetAnimation() != nullptr )
+	{
+		drawList.AddRectFilled( { std::max( TimeToX( animation.GetDuration() ), left ), min.y }, max, PAST_END_SHADE );
+	}
+	const auto startX = TimeToX( 0.f );
+	if( startX > left )
+	{
+		drawList.AddRectFilled( min, { startX, max.y }, PAST_END_SHADE );
+	}
+	DrawGrid( drawList, min.y, max.y, left, right, false );
+	drawList.AddLine( { min.x, max.y - 1.f }, { max.x, max.y - 1.f }, RULER_COLOR );
+	if( layout.values.min < 0.f && layout.values.max > 0.f )
+	{
+		const auto zeroY = std::round( ValueToY( layout, 0.f ) );
+		drawList.AddLine( { min.x, zeroY }, { max.x, zeroY }, ZERO_LINE_COLOR );
+	}
+	// The values of the lane at its top and bottom
+	const auto& style = ImGui::GetStyle();
+	std::array<char, TEXT_SIZE> text = {};
+	std::snprintf( text.data(), text.size(), "%g", static_cast<double>( layout.values.max ) );
+	drawList.AddText( { left + style.ItemInnerSpacing.x, min.y }, DIM_TEXT_COLOR, text.data() );
+	std::snprintf( text.data(), text.size(), "%g", static_cast<double>( layout.values.min ) );
+	drawList.AddText( { left + style.ItemInnerSpacing.x, max.y - ImGui::GetFontSize() }, DIM_TEXT_COLOR, text.data() );
+
+	// The curve, from the left edge to the right edge, with the keys in time order
+	auto keys = data->keys;
+	std::stable_sort( keys.begin(), keys.end(), []( const CurveKey& a, const CurveKey& b ) { return a.time < b.time; } );
+	if( !keys.empty() )
+	{
+		std::vector<ImVec2> points;
+		points.emplace_back( left, ValueToY( layout, keys.front().value ) );
+		for( size_t k = 0; k < keys.size(); ++k )
+		{
+			const ImVec2 point = { TimeToX( keys[k].time ), ValueToY( layout, keys[k].value ) };
+			if( k > 0 && data->interpolation == cmf::Interpolation::Step )
+			{
+				points.emplace_back( point.x, points.back().y );
+			}
+			points.push_back( point );
+		}
+		points.emplace_back( right, points.back().y );
+		drawList.AddPolyline( points.data(), static_cast<int>( points.size() ), CURVE_COLOR, ImDrawFlags_None, TWO );
+	}
+	const auto radius = ImGui::GetFontSize() * KEY_RADIUS;
+	for( uint32_t k = 0; k < data->keys.size(); ++k )
+	{
+		const auto& key = data->keys[k];
+		const ImVec2 center = { std::round( TimeToX( key.time ) ), std::clamp( ValueToY( layout, key.value ), min.y, max.y ) };
+		const auto color = IsPastEnd( key.time ) ? PAST_END_COLOR : CURVE_COLOR;
+		drawList.AddCircleFilled( center, radius, color );
+		if( session.IsSelected( { track, ItemKind::Key, k, curve } ) )
+		{
+			drawList.AddCircle( center, radius + 1.f, SELECTED_COLOR, 0, TWO );
+		}
+	}
+	drawList.PopClipRect();
+}
+
+void Timeline::DrawCurveHeader( uint32_t track, uint32_t curve, const ImVec2& min, const ImVec2& max )
+{
+	auto& session = *m_context->session;
+	const auto* data = session.GetCurve( track, curve );
+	if( data == nullptr )
+	{
+		return;
+	}
+	const auto& style = ImGui::GetStyle();
+	const auto& selection = session.GetSelection();
+	auto& drawList = *ImGui::GetWindowDrawList();
+	drawList.AddRectFilled( min, max, GetCurveLaneColor( selection.track == track && selection.curve == curve ) );
+	drawList.AddLine( { min.x, max.y - 1.f }, { max.x, max.y - 1.f }, RULER_COLOR );
+	ImGui::PushID( static_cast<int>( track ) );
+	ImGui::PushID( static_cast<int>( curve ) + 1 );
+	const auto fontSize = ImGui::GetFontSize();
+	const auto nameY = min.y + fontSize * MARKER_STRIP_HEIGHT * HALF;
+	const ImVec2 nameMin = { min.x + fontSize * ( HANDLE_WIDTH + CURVE_INDENT ), min.y };
+	const auto deleteWidth = ImGui::CalcTextSize( "x" ).x + style.FramePadding.x * TWO;
+	const ImVec2 nameMax = { std::max( max.x - deleteWidth - style.ItemSpacing.x, nameMin.x + 1.f ), max.y };
+
+	if( m_renamedCurve == std::make_pair( track, curve ) )
+	{
+		DrawCurveRename( track, curve, nameMin, nameMax, nameY );
+	}
+	else
+	{
+		DrawCurveName( track, curve, nameMin, nameMax, nameY );
+	}
+	ImGui::SetCursorScreenPos( { max.x - deleteWidth - style.ItemSpacing.x * HALF, nameY - ImGui::GetFrameHeight() * HALF } );
+	if( ImGui::SmallButton( "x" ) )
+	{
+		session.RemoveCurve( track, curve );
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "Delete the curve with its keys" );
+	}
+	ImGui::PopID();
+	ImGui::PopID();
 }
 
 bool Timeline::IsPastEnd( float time ) const
@@ -1128,7 +1480,7 @@ void Timeline::DrawMarkers( ImDrawList& drawList, uint32_t track, const LaneLayo
 		const bool selected = session.IsSelected( item );
 		const auto x = std::round( TimeToX( marker.time ) );
 		const auto color = IsPastEnd( marker.time ) ? PAST_END_COLOR : MARKER_COLOR;
-		drawList.AddLine( { x, headY }, { x, lane.bottom }, editorcommon::plot::WithAlpha( color, MARKER_LINE_ALPHA ) );
+		drawList.AddLine( { x, headY }, { x, lane.markersBottom }, editorcommon::plot::WithAlpha( color, MARKER_LINE_ALPHA ) );
 		DrawFlash( drawList, item, { x, headY }, headSize, color );
 		const std::array<ImVec2, 4> diamond = { ImVec2( x, headY - headSize ), ImVec2( x + headSize, headY ), ImVec2( x, headY + headSize ), ImVec2( x - headSize, headY ) };
 		drawList.AddConvexPolyFilled( diamond.data(), static_cast<int>( diamond.size() ), color );
@@ -1181,6 +1533,15 @@ void Timeline::ShowItemTooltip( const ItemRef& item ) const
 		if( !range->stringArgument.empty() || range->numericArgument != 0.f )
 		{
 			ImGui::Text( "Arguments: \"%s\", %g", range->stringArgument.c_str(), static_cast<double>( range->numericArgument ) );
+		}
+	}
+	else if( const auto* key = session.GetKey( item ) )
+	{
+		ImGui::Text( "Key of %s", session.GetCurve( item.track, item.curve )->name.c_str() );
+		ImGui::TextDisabled( "%.3f s, value %g, track %s", static_cast<double>( key->time ), static_cast<double>( key->value ), tracks[item.track].name.c_str() );
+		if( IsPastEnd( key->time ) )
+		{
+			ImGui::TextDisabled( "After the end of the animation" );
 		}
 	}
 	ImGui::EndTooltip();

@@ -3,6 +3,8 @@
 #include "markerData.h"
 
 #include <cmf/animationmarkers.h>
+#include <cmf/bufferstreams.h>
+#include <cmf/declutils.h>
 #include <cmf/memallocator.h>
 
 #include <nlohmann/json.hpp>
@@ -20,6 +22,8 @@ namespace animmarkup
 {
 namespace
 {
+
+constexpr float HALF = 0.5f;
 
 /** Returns the preview meshes as the text of their metadata entry. */
 std::string PreviewMeshesToJson( const std::vector<std::string>& meshes )
@@ -70,9 +74,29 @@ bool Range::operator!=( const Range& other ) const
 	return !( *this == other );
 }
 
+bool CurveKey::operator==( const CurveKey& other ) const
+{
+	return time == other.time && value == other.value;
+}
+
+bool CurveKey::operator!=( const CurveKey& other ) const
+{
+	return !( *this == other );
+}
+
+bool Curve::operator==( const Curve& other ) const
+{
+	return name == other.name && interpolation == other.interpolation && keys == other.keys;
+}
+
+bool Curve::operator!=( const Curve& other ) const
+{
+	return !( *this == other );
+}
+
 bool Track::operator==( const Track& other ) const
 {
-	return name == other.name && markers == other.markers && ranges == other.ranges;
+	return name == other.name && markers == other.markers && ranges == other.ranges && curves == other.curves;
 }
 
 bool Track::operator!=( const Track& other ) const
@@ -114,10 +138,63 @@ AnimationEntry* FindAnimation( MarkerData& data, const std::string& animationNam
 namespace
 {
 
-/** Converts the tracks of an animation to the structures of a CAM file. */
-cmf::cam::AnimationMarkers ToFileAnimation( const AnimationEntry& entry, cmf::MemoryAllocator& allocator )
+/** Converts a curve to the structure of a CAM file, with Float32 times and values. Returns false with an error if two
+* keys have the same time. */
+bool ToFileCurve( const Curve& curve, cmf::MemoryAllocator& allocator, cmf::cam::Curve& fileCurve, std::string& error )
 {
-	cmf::cam::AnimationMarkers animation;
+	auto keys = curve.keys;
+	std::stable_sort( keys.begin(), keys.end(), []( const CurveKey& a, const CurveKey& b ) { return a.time < b.time; } );
+	const auto same = std::adjacent_find( keys.begin(), keys.end(), []( const CurveKey& a, const CurveKey& b ) { return a.time == b.time; } );
+	if( same != keys.end() )
+	{
+		error = "Curve '" + curve.name + "' has two keys at " + std::to_string( same->time ) + " s";
+		return false;
+	}
+	fileCurve.name = allocator.AllocateString( curve.name );
+	fileCurve.curve.valueDimension = 1;
+	fileCurve.curve.interpolation = curve.interpolation;
+	fileCurve.curve.knotType = cmf::ElementType::Float32;
+	fileCurve.curve.valueType = cmf::ElementType::Float32;
+	fileCurve.curve.knotCount = static_cast<uint32_t>( keys.size() );
+	fileCurve.curve.knots = allocator.AllocateSpan<uint8_t>( keys.size() * sizeof( float ) );
+	fileCurve.curve.values = allocator.AllocateSpan<uint8_t>( keys.size() * sizeof( float ) );
+	for( size_t k = 0; k < keys.size(); ++k )
+	{
+		std::memcpy( fileCurve.curve.knots.data() + k * sizeof( float ), &keys[k].time, sizeof( float ) );
+		std::memcpy( fileCurve.curve.values.data() + k * sizeof( float ), &keys[k].value, sizeof( float ) );
+	}
+	return true;
+}
+
+/** Returns a stream reading the times or values of a curve of a CAM file as floats. */
+cmf::ConstBufferElementStream<float> GetFloatStream( cmf::ElementType type, const cmf::Span<uint8_t>& data, uint32_t count )
+{
+	cmf::VertexElement element = {};
+	element.type = type;
+	element.elementCount = 1;
+	return { element, data.data(), count, cmf::GetVertexElementSize( element ) };
+}
+
+/** Converts a curve of a CAM file, whose times and values may have any element type. */
+Curve FromFileCurve( const cmf::cam::Curve& fileCurve )
+{
+	const auto& keys = fileCurve.curve;
+	const auto times = GetFloatStream( keys.knotType, keys.knots, keys.knotCount );
+	const auto values = GetFloatStream( keys.valueType, keys.values, keys.knotCount );
+	Curve curve;
+	curve.name = cmf::ToStdString( fileCurve.name );
+	curve.interpolation = keys.interpolation;
+	for( uint32_t k = 0; k < keys.knotCount; ++k )
+	{
+		curve.keys.push_back( { times[k], values[k] } );
+	}
+	return curve;
+}
+
+/** Converts the tracks of an animation to the structures of a CAM file. Returns false with an error if a curve can't be
+* saved. */
+bool ToFileAnimation( const AnimationEntry& entry, cmf::MemoryAllocator& allocator, cmf::cam::AnimationMarkers& animation, std::string& error )
+{
 	animation.animationName = allocator.AllocateString( entry.animationName );
 	for( const auto& track : entry.tracks )
 	{
@@ -142,9 +219,26 @@ cmf::cam::AnimationMarkers ToFileAnimation( const AnimationEntry& entry, cmf::Me
 			fileRange.numericArgument = range.numericArgument;
 			cmf::Modify( fileTrack.ranges, allocator ).push_back( fileRange );
 		}
+		for( const auto& curve : track.curves )
+		{
+			if( curve.keys.empty() )
+			{
+				continue;
+			}
+			cmf::cam::Curve fileCurve;
+			if( !ToFileCurve( curve, allocator, fileCurve, error ) )
+			{
+				std::string prefix = "Animation '";
+				prefix += entry.animationName;
+				prefix += "': ";
+				error.insert( 0, prefix );
+				return false;
+			}
+			cmf::Modify( fileTrack.curves, allocator ).push_back( fileCurve );
+		}
 		cmf::Modify( animation.tracks, allocator ).push_back( fileTrack );
 	}
-	return animation;
+	return true;
 }
 
 /** Converts the tracks of an animation of a CAM file. */
@@ -164,6 +258,10 @@ AnimationEntry FromFileAnimation( const cmf::cam::AnimationMarkers& animation )
 		{
 			track.ranges.push_back( { range.beginTime, range.endTime, cmf::ToStdString( range.name ), cmf::ToStdString( range.stringArgument ), range.numericArgument } );
 		}
+		for( const auto& curve : fileTrack.curves )
+		{
+			track.curves.push_back( FromFileCurve( curve ) );
+		}
 		entry.tracks.push_back( std::move( track ) );
 	}
 	return entry;
@@ -178,7 +276,12 @@ bool SaveMarkerData( const MarkerData& data, std::vector<uint8_t>& file, std::st
 	markers.cmfPath = allocator.AllocateString( data.cmfPath );
 	for( const auto& entry : data.animations )
 	{
-		cmf::Modify( markers.animations, allocator ).push_back( ToFileAnimation( entry, allocator ) );
+		cmf::cam::AnimationMarkers animation;
+		if( !ToFileAnimation( entry, allocator, animation, error ) )
+		{
+			return false;
+		}
+		cmf::Modify( markers.animations, allocator ).push_back( animation );
 	}
 
 	cmf::Metadata metadata;
@@ -365,6 +468,86 @@ std::string MakeUniqueTrackName( const std::vector<Track>& tracks, const std::st
 			return name;
 		}
 	}
+}
+
+std::string MakeUniqueCurveName( const std::vector<Track>& tracks, const std::string& base )
+{
+	if( !HasCurve( tracks, base ) )
+	{
+		return base;
+	}
+	for( size_t number = 2;; ++number )
+	{
+		auto name = base + " " + std::to_string( number );
+		if( !HasCurve( tracks, name ) )
+		{
+			return name;
+		}
+	}
+}
+
+bool HasCurve( const std::vector<Track>& tracks, const std::string& name )
+{
+	return std::any_of( tracks.begin(), tracks.end(), [&name]( const Track& track ) { return std::any_of( track.curves.begin(), track.curves.end(), [&name]( const Curve& curve ) { return curve.name == name; } ); } );
+}
+
+std::vector<std::string> CollectCurveNames( const MarkerData& data )
+{
+	std::set<std::string> names;
+	ForEachTrack( data, [&names]( const Track& track ) {
+		for( const auto& curve : track.curves )
+		{
+			names.insert( curve.name );
+		}
+	} );
+	names.erase( "" );
+	return { names.begin(), names.end() };
+}
+
+float EvaluateCurve( const Curve& curve, float time )
+{
+	// The last key at or before the time, and the first key after it
+	const CurveKey* before = nullptr;
+	const CurveKey* after = nullptr;
+	for( const auto& key : curve.keys )
+	{
+		if( key.time <= time && ( before == nullptr || key.time >= before->time ) )
+		{
+			before = &key;
+		}
+		if( key.time > time && ( after == nullptr || key.time < after->time ) )
+		{
+			after = &key;
+		}
+	}
+	if( before == nullptr )
+	{
+		return after != nullptr ? after->value : 0.f;
+	}
+	if( after == nullptr || curve.interpolation == cmf::Interpolation::Step )
+	{
+		return before->value;
+	}
+	const auto t = ( time - before->time ) / ( after->time - before->time );
+	return before->value + ( after->value - before->value ) * t;
+}
+
+std::pair<float, float> GetCurveValueBounds( const Curve& curve )
+{
+	if( curve.keys.empty() )
+	{
+		return { 0.f, 1.f };
+	}
+	const auto [lowest, highest] = std::minmax_element( curve.keys.begin(), curve.keys.end(), []( const CurveKey& a, const CurveKey& b ) { return a.value < b.value; } );
+	auto low = lowest->value;
+	auto high = highest->value;
+	if( high - low < 1.f )
+	{
+		const auto middle = ( low + high ) * HALF;
+		low = middle - HALF;
+		high = middle + HALF;
+	}
+	return { low, high };
 }
 
 std::vector<uint32_t> AssignRangeRows( const std::vector<Range>& ranges, uint32_t& rowCount )

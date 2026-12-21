@@ -12,7 +12,7 @@
 /** @file
 * Data structures of the CAM (Carbon Animation Markers) binary file format.
 *
-* A CAM file holds markers and marker ranges of animations stored in a CMF file. It consists of a Header, a
+* A CAM file holds markers, marker ranges and scalar curves of animations stored in a CMF file. It consists of a Header, a
 * Markers section holding a MarkerFile structure and an optional Metadata section holding a cmf::Metadata structure.
 * Like CMF and CAN, all structures are stored as-is, with Span members encoded as self-relative offsets (see
 * PointersToOffsets), so the data can be used directly from the loaded file buffer.
@@ -80,7 +80,29 @@ struct MarkerRange
 	}
 };
 
-/** @brief A named group of markers and ranges. Tracks only organize markers; their names are passed along with
+/** @brief A named scalar curve of an animation.
+*
+* Animation networks treat it like a scalar curve channel of the animation with AnimationChannelTargetType::Other and
+* the same name; it replaces such a channel of the animation if there is one. */
+struct Curve
+{
+	/** Name of the curve. Never empty, and unique among the curves of all tracks of the animation. */
+	String name;
+	/** The keys of the curve: valueDimension is 1, interpolation is Step or Linear, knotCount is at least 1, knots
+	* are finite, not negative and strictly increasing, and values are finite. Before the first knot and after the
+	* last, the curve keeps the value of that knot. */
+	AnimationCurve curve;
+
+	static constexpr std::string_view TypeName = "Curve";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, name, "name" );
+		visitor( *this, curve, "curve" );
+	}
+};
+
+/** @brief A named group of markers, ranges and curves. Tracks only organize them; their names are passed along with
 * marker events. */
 struct Track
 {
@@ -89,6 +111,8 @@ struct Track
 	Span<Marker> markers;
 	/** Ranges sorted by beginTime. */
 	Span<MarkerRange> ranges;
+	/** Curves sorted by name. */
+	Span<Curve> curves;
 
 	static constexpr std::string_view TypeName = "Track";
 	template <typename T>
@@ -97,6 +121,7 @@ struct Track
 		visitor( *this, name, "name" );
 		visitor( *this, markers, "markers" );
 		visitor( *this, ranges, "ranges" );
+		visitor( *this, curves, "curves" );
 	}
 };
 
@@ -137,6 +162,7 @@ struct MarkerFile
 
 static_assert( sizeof( Marker ) == offsetof( Marker, stringArgument ) + sizeof( String ) && offsetof( Marker, name ) == offsetof( Marker, numericArgument ) + sizeof( float ), "Marker must not have implicit padding" );
 static_assert( sizeof( MarkerRange ) == offsetof( MarkerRange, stringArgument ) + sizeof( String ) && offsetof( MarkerRange, name ) == offsetof( MarkerRange, reserved ) + sizeof( uint32_t ), "MarkerRange must not have implicit padding" );
+static_assert( sizeof( Curve ) == offsetof( Curve, curve ) + sizeof( AnimationCurve ) && offsetof( Curve, curve ) == sizeof( String ), "Curve must not have implicit padding" );
 
 enum class SectionType : uint8_t
 {

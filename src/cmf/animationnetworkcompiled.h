@@ -3,6 +3,7 @@
 #pragma once
 
 #include "cmf/animation.h"
+#include "cmf/animationmarkers.h"
 #include "cmf/animationnetwork.h"
 #include "cmf/bufferstreams.h"
 
@@ -769,14 +770,47 @@ struct UnboundFloatCurve
 	CurveBinding<float> curve;
 };
 
-/** Binds the curves of an animation to the bones of a skeleton (which may be nullptr) and to the sorted scalar
-* curves, appending them to the curve arrays. Channels of bones that are not found are ignored, and so are channels of
-* scalar curves that are not found unless unboundFloatCurves is given: they are appended to it, with bone set to 0. */
-void BindAnimationCurves( const Animation& animation, const Skeleton* skeleton, const std::vector<ScalarCurveKey>& scalarCurveKeys, std::vector<CurveBinding<Vector3>>& vectorCurves, std::vector<CurveBinding<Vector4>>& quaternionCurves, std::vector<CurveBinding<float>>& floatCurves, std::vector<UnboundFloatCurve>* unboundFloatCurves = nullptr );
+/** Binds the curves of an animation played with the markers of a CAM file (which may be nullptr) to the bones of a
+* skeleton (which may be nullptr) and to the sorted scalar curves, appending them to the curve arrays. The scalar
+* curves are those of ForEachScalarCurve. Channels of bones that are not found are ignored, and so are scalar curves
+* that are not found unless unboundFloatCurves is given: they are appended to it, with bone set to 0. */
+void BindAnimationCurves( const Animation& animation, const cam::AnimationMarkers* markers, const Skeleton* skeleton, const std::vector<ScalarCurveKey>& scalarCurveKeys, std::vector<CurveBinding<Vector3>>& vectorCurves, std::vector<CurveBinding<Vector4>>& quaternionCurves, std::vector<CurveBinding<float>>& floatCurves, std::vector<UnboundFloatCurve>* unboundFloatCurves = nullptr );
 
 /** Returns true for channels animating a scalar curve: MorphTarget and Other channels with a target name and a curve
 * with one value per key. */
 bool IsScalarCurveChannel( const Animation& animation, const AnimationChannel& channel );
+
+/** Calls visit( id, curve ) for each scalar curve of an animation played with the markers of a CAM file (which may be
+* nullptr): the scalar curve channels of the animation, except the Other channels replaced by a curve of the markers
+* with the same name, then the curves of the markers as Other curves. The names point into the animation and the CAM
+* file. */
+template <typename Visit>
+void ForEachScalarCurve( const Animation& animation, const cam::AnimationMarkers* markers, const Visit& visit )
+{
+	for( const auto& channel : animation.channels )
+	{
+		if( !IsScalarCurveChannel( animation, channel ) )
+		{
+			continue;
+		}
+		const bool replaced = markers != nullptr && channel.targetType == AnimationChannelTargetType::Other && cam::FindCurve( *markers, ToStdStringView( channel.target ) ) != nullptr;
+		if( !replaced )
+		{
+			visit( GetScalarCurveId( channel ), animation.curves[channel.curveIndex] );
+		}
+	}
+	if( markers == nullptr )
+	{
+		return;
+	}
+	for( const auto& track : markers->tracks )
+	{
+		for( const auto& curve : track.curves )
+		{
+			visit( ScalarCurveId{ AnimationChannelTargetType::Other, ToStdStringView( curve.name ) }, curve.curve );
+		}
+	}
+}
 
 /** Appends the markers and ranges of an animation of a CAM file, with times clamped to the duration of the animation:
 * the markers sorted by time (markers at the same time in track order and then in file order), the ranges in track

@@ -4,6 +4,7 @@
 #include "testutils.h"
 
 #include <cmf/animationmarkers.h>
+#include <cmf/memallocator.h>
 
 #include <cstring>
 #include <limits>
@@ -14,6 +15,8 @@ namespace animmarkuptest
 namespace
 {
 
+using animmarkup::Curve;
+using animmarkup::CurveKey;
 using animmarkup::MarkerData;
 using animmarkup::Range;
 using animmarkup::Track;
@@ -24,7 +27,8 @@ constexpr float LOUDNESS = 0.75f;
 constexpr float SNAP_GRID = 0.1f;
 constexpr float SNAP_THRESHOLD = 0.05f;
 
-/** Markers of the Move animation with two tracks and of the Lift animation with one. */
+/** Markers of the Move animation with two tracks and of the Lift animation with one. The first track of Move has a
+* Step curve Blink and a Linear curve Lean, sorted by name like in files. */
 MarkerData MakeMarkers()
 {
 	MarkerData data;
@@ -34,6 +38,8 @@ MarkerData MakeMarkers()
 	feet.markers.push_back( { STEP_TIME, "Footstep", "left", LOUDNESS } );
 	feet.markers.push_back( { LATE_TIME, "Footstep", "right", 1.f } );
 	feet.ranges.push_back( { 0.f, STEP_TIME, "Planted", "", 0.f } );
+	feet.curves.push_back( { "Blink", cmf::Interpolation::Step, { { STEP_TIME, 1.f } } } );
+	feet.curves.push_back( { "Lean", cmf::Interpolation::Linear, { { 0.f, -1.f }, { LATE_TIME, LOUDNESS } } } );
 	Track empty;
 	empty.name = "Empty";
 	Track sounds;
@@ -256,5 +262,116 @@ TEST( MarkerData, TimesSnapToTargetsThenToTheGrid )
 	EXPECT_FLOAT_EQ( animmarkup::SnapTime( -0.3f, SNAP_GRID, {}, SNAP_THRESHOLD ), 0.f );
 }
 
+TEST( MarkerData, CurvesAreSavedSortedByNameWithSortedKeys )
+{
+	auto data = MakeMarkers();
+	auto& feet = MoveTracks( data )[0];
+	std::swap( feet.curves[0], feet.curves[1] );
+	feet.curves[0].keys = { { LATE_TIME, 1.f }, { 0.f, 0.f } };
+	const auto loaded = RoundTrip( data );
+	const auto& curves = MoveTracks( loaded )[0].curves;
+	ASSERT_EQ( curves.size(), 2u );
+	EXPECT_EQ( curves[0].name, "Blink" );
+	EXPECT_EQ( curves[0].interpolation, cmf::Interpolation::Step );
+	EXPECT_EQ( curves[1].name, "Lean" );
+	EXPECT_EQ( curves[1].keys, ( std::vector<CurveKey>{ { 0.f, 0.f }, { LATE_TIME, 1.f } } ) );
+}
+
+TEST( MarkerData, CurvesWithoutKeysAreNotSaved )
+{
+	auto data = MakeMarkers();
+	MoveTracks( data )[1].curves.push_back( { "Empty", cmf::Interpolation::Linear, {} } );
+	const auto loaded = RoundTrip( data );
+	EXPECT_TRUE( MoveTracks( loaded )[1].curves.empty() );
+}
+
+TEST( MarkerData, InvalidCurvesCantBeSaved )
+{
+	const auto expectError = []( const MarkerData& data, const std::string& text ) {
+		std::vector<uint8_t> file;
+		std::string error;
+		EXPECT_FALSE( animmarkup::SaveMarkerData( data, file, error ) );
+		EXPECT_NE( error.find( text ), std::string::npos ) << error;
+		EXPECT_TRUE( file.empty() );
+	};
+	auto data = MakeMarkers();
+	MoveTracks( data )[0].curves[1].keys.push_back( { 0.f, 1.f } );
+	expectError( data, "two keys at" );
+	data = MakeMarkers();
+	MoveTracks( data )[1].curves.push_back( { "Lean", cmf::Interpolation::Linear, { { 0.f, 1.f } } } );
+	expectError( data, "more than one curve named 'Lean'" );
+	data = MakeMarkers();
+	MoveTracks( data )[0].curves[0].name.clear();
+	expectError( data, "curve name is empty" );
+}
+
+TEST( MarkerData, CurvesOfOtherElementTypesAreRead )
+{
+	cmf::MemoryAllocator allocator;
+	cmf::cam::MarkerFile markers;
+	markers.cmfPath = allocator.AllocateString( CHARACTER_REFERENCE );
+	cmf::cam::AnimationMarkers animation;
+	animation.animationName = allocator.AllocateString( networktest::MOVE_ANIMATION );
+	cmf::cam::Track track;
+	track.name = allocator.AllocateString( "Values" );
+	cmf::cam::Curve curve;
+	curve.name = allocator.AllocateString( "Ramp" );
+	curve.curve.valueDimension = 1;
+	curve.curve.interpolation = cmf::Interpolation::Linear;
+	curve.curve.knotType = cmf::ElementType::Float32;
+	curve.curve.valueType = cmf::ElementType::UInt8Norm;
+	curve.curve.knotCount = 2;
+	const std::vector<float> times = { 0.f, LATE_TIME };
+	curve.curve.knots = allocator.AllocateSpan<uint8_t>( sizeof( float ) * times.size() );
+	std::memcpy( curve.curve.knots.data(), times.data(), sizeof( float ) * times.size() );
+	curve.curve.values = allocator.AllocateSpan<uint8_t>( 2 );
+	curve.curve.values[0] = 0;
+	curve.curve.values[1] = std::numeric_limits<uint8_t>::max();
+	cmf::Modify( track.curves, allocator ).push_back( curve );
+	cmf::Modify( animation.tracks, allocator ).push_back( track );
+	cmf::Modify( markers.animations, allocator ).push_back( animation );
+	std::vector<uint8_t> file;
+	ASSERT_TRUE( cmf::SaveAnimationMarkers( markers, file ) );
+
+	MarkerData data;
+	std::string error;
+	ASSERT_TRUE( animmarkup::LoadMarkerData( file.data(), file.size(), data, error ) ) << error;
+	const auto& curves = MoveTracks( data )[0].curves;
+	ASSERT_EQ( curves.size(), 1u );
+	EXPECT_EQ( curves[0].keys, ( std::vector<CurveKey>{ { 0.f, 0.f }, { LATE_TIME, 1.f } } ) );
+}
+
+TEST( MarkerData, CurveNamesAreUniqueInTheAnimation )
+{
+	auto data = MakeMarkers();
+	const auto& tracks = MoveTracks( data );
+	EXPECT_TRUE( animmarkup::HasCurve( tracks, "Lean" ) );
+	EXPECT_FALSE( animmarkup::HasCurve( tracks, "Curve" ) );
+	EXPECT_EQ( animmarkup::MakeUniqueCurveName( tracks, "Curve" ), "Curve" );
+	EXPECT_EQ( animmarkup::MakeUniqueCurveName( tracks, "Lean" ), "Lean 2" );
+	animmarkup::FindAnimation( data, networktest::LIFT_ANIMATION )->tracks[0].curves.push_back( { "Sway", cmf::Interpolation::Linear, {} } );
+	EXPECT_EQ( animmarkup::CollectCurveNames( data ), ( std::vector<std::string>{ "Blink", "Lean", "Sway" } ) );
+}
+
+TEST( MarkerData, CurvesAreEvaluatedLikeTheNetworkSamplesThem )
+{
+	const Curve linear{ "Linear", cmf::Interpolation::Linear, { { 2.f, 4.f }, { 1.f, 2.f } } };
+	EXPECT_FLOAT_EQ( animmarkup::EvaluateCurve( linear, 0.f ), 2.f ) << "the first value before the first key";
+	EXPECT_FLOAT_EQ( animmarkup::EvaluateCurve( linear, 1.5f ), 3.f );
+	EXPECT_FLOAT_EQ( animmarkup::EvaluateCurve( linear, 3.f ), 4.f ) << "the last value after the last key";
+	const Curve step{ "Step", cmf::Interpolation::Step, linear.keys };
+	EXPECT_FLOAT_EQ( animmarkup::EvaluateCurve( step, 1.5f ), 2.f );
+	EXPECT_FLOAT_EQ( animmarkup::EvaluateCurve( step, 2.f ), 4.f );
+	EXPECT_FLOAT_EQ( animmarkup::EvaluateCurve( Curve{}, 1.f ), 0.f );
+}
+
+TEST( MarkerData, CurveValueBoundsAreAtLeastOneApart )
+{
+	const Curve curve{ "Values", cmf::Interpolation::Linear, { { 0.f, -2.f }, { 1.f, 3.f }, { 2.f, 1.f } } };
+	EXPECT_EQ( animmarkup::GetCurveValueBounds( curve ), std::make_pair( -2.f, 3.f ) );
+	const Curve constant{ "Constant", cmf::Interpolation::Linear, { { 0.f, 2.f } } };
+	EXPECT_EQ( animmarkup::GetCurveValueBounds( constant ), std::make_pair( 1.5f, 2.5f ) );
+	EXPECT_EQ( animmarkup::GetCurveValueBounds( Curve{} ), std::make_pair( 0.f, 1.f ) );
+}
 }
 }

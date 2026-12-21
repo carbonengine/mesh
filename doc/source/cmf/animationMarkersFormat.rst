@@ -1,9 +1,10 @@
 CAM File Format
 ===============
 
-CAM (Carbon Animation Markers) files store markers and marker ranges of the animations of a CMF file. Animation
-networks play an animation with its markers when an AnimationSample node or an animation of a blend space node
-references a CAM file instead of a CMF file, and report the markers to the game (see :ref:`animation-markers`). The
+CAM (Carbon Animation Markers) files store markers, marker ranges and scalar curves of the animations of a CMF file.
+Animation networks play an animation with its markers and curves when an AnimationSample node or an animation of a
+blend space node references a CAM file instead of a CMF file, report the markers to the game (see
+:ref:`animation-markers`) and add the curves to the pose (see :ref:`animation-cam-curves`). The
 structures are declared in
 ``cmf/cam.h``, namespace ``cmf::cam::v1``; the functions that read and write CAM files are declared in
 ``cmf/animationmarkers.h``.
@@ -21,8 +22,14 @@ interval, for example the window in which an attack can be chained into a combo.
 library doesn't interpret: a string and a number, which games use for any purpose, for example the surface of a
 footstep and its loudness.
 
-Markers and ranges are grouped in **tracks**. Tracks only organize them, for example one track for footsteps and one
-for sounds; events of an animation network don't carry the track.
+A **curve** is a named value that changes over the animation, for example the volume of a sound or the strength of an
+effect. Animation networks treat it as a scalar curve of type ``Other`` of the animation, so they blend it like the
+``Other`` curves of CMF animations. A curve of a CAM file replaces an ``Other`` curve of the CMF animation with the same
+name, which lets designers change a curve without exporting the animation again; ``MorphTarget`` curves with the same
+name are different curves and are kept.
+
+Markers, ranges and curves are grouped in **tracks**. Tracks only organize them, for example one track for footsteps
+and one for sounds; events of an animation network don't carry the track.
 
 File Structure
 --------------
@@ -98,15 +105,26 @@ Marker Data
       - ``Span<Track>``
       - The tracks, in authored order
 
-A ``Track`` has a ``name``, ``markers`` sorted by time and ``ranges`` sorted by begin time. Markers and ranges at the
-same time keep their authored order.
+A ``Track`` has a ``name``, ``markers`` sorted by time, ``ranges`` sorted by begin time and ``curves`` sorted by name.
+Markers and ranges at the same time keep their authored order.
 
 A ``Marker`` has a ``time`` in seconds from the start of the animation, a ``name``, a ``stringArgument`` and a
 ``numericArgument``. A ``MarkerRange`` has a ``beginTime`` and an ``endTime`` instead of the time; the range includes
 both ends, and ranges of no length (``beginTime`` equal to ``endTime``) are allowed.
 
+A ``Curve`` has a ``name`` and a ``curve``, a ``cmf::AnimationCurve`` like the curves of CMF animations (see
+:doc:`fileFormat`), with these restrictions:
+
+* ``valueDimension`` is 1, and ``interpolation`` is ``Step`` or ``Linear``.
+* There is at least one key. Key times (``knots``) are finite, not negative and strictly increasing; values are
+  finite. Times and values can use any ``ElementType``; AnimMarkup writes ``Float32``.
+* The name is not empty, and no other curve of the animation has it, in any of its tracks.
+
+Before its first key and after its last, a curve keeps the value of that key.
+
 Times past the end of the animation are valid in the file, because the file doesn't know the duration of the
-animation. Networks clamp them to the end of the animation.
+animation. Networks clamp the times of markers and ranges to the end of the animation. Curves are sampled at the time
+of the animation, so a key after the end only changes the curve before the end.
 
 Metadata
 --------
@@ -143,6 +161,21 @@ not changed.
     step.time = 0.4f;
     step.stringArgument = allocator.AllocateString( "left" );
     cmf::Modify( feet.markers, allocator ).push_back( step );
+
+    // A curve going from 0 to 1 in the first second
+    const std::array<float, 2> times = { 0.f, 1.f };
+    const std::array<float, 2> values = { 0.f, 1.f };
+    cmf::cam::Curve dust;
+    dust.name = allocator.AllocateString( "DustAmount" );
+    dust.curve.valueDimension = 1;
+    dust.curve.interpolation = cmf::Interpolation::Linear;
+    dust.curve.knotCount = 2;
+    dust.curve.knots = allocator.AllocateSpan<uint8_t>( sizeof( times ) );
+    std::memcpy( dust.curve.knots.data(), times.data(), sizeof( times ) );
+    dust.curve.values = allocator.AllocateSpan<uint8_t>( sizeof( values ) );
+    std::memcpy( dust.curve.values.data(), values.data(), sizeof( values ) );
+    cmf::Modify( feet.curves, allocator ).push_back( dust );
+
     cmf::Modify( walk.tracks, allocator ).push_back( feet );
     cmf::Modify( markers.animations, allocator ).push_back( walk );
 
@@ -150,7 +183,7 @@ not changed.
     const auto result = cmf::SaveAnimationMarkers( markers, file );
 
 Saving fails if the CMF path or an animation name is empty, two animations have the same name, a time is negative or
-not finite, a range ends before it begins or a metadata key is empty or repeated. The spans of the structures must hold pointers, so the contents of a
+not finite, a range ends before it begins, a curve breaks the rules above, or a metadata key is empty or repeated. The spans of the structures must hold pointers, so the contents of a
 loaded file can't be saved again directly.
 
 Validation
@@ -165,6 +198,7 @@ Validation
 * That the CMF path is not empty, and that the animation names are not empty, unique and sorted.
 * That all times are finite and not negative, that no range ends before it begins and that the markers and ranges of
   each track are sorted.
+* That the curves follow the rules above and that the curves of each track are sorted by name.
 
 The CMF file and the animations are not checked: a CAM file with markers for an animation that is missing from the
 CMF file loads, and a node playing that animation plays the rest pose with a warning, like a node whose animation is
@@ -172,7 +206,8 @@ missing from a CMF file.
 
 Asset loaders validate CAM files with ``cmf::cam::ValidateFile`` and pass the result of ``cmf::cam::GetMarkerFile``,
 which reads the file in place, to networks (see :ref:`animation-asset-loader`).
-``cmf::cam::FindAnimationMarkers`` returns the markers of an animation, or null when the file has none for it, and
+``cmf::cam::FindAnimationMarkers`` returns the markers of an animation, or null when the file has none for it,
+``cmf::cam::FindCurve`` returns the curve of an animation with a name, from any of its tracks, and
 ``cmf::cam::GetMetadata`` returns the metadata of a file.
 
 Versioning

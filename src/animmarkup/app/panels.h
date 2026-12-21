@@ -26,7 +26,7 @@ private:
 	std::map<std::string, std::string> m_text;
 };
 
-/** The Properties panel: the selected marker, range or track. */
+/** The Properties panel: the selected marker, range, key, curve or track. */
 class PropertiesPanel
 {
 public:
@@ -35,6 +35,8 @@ public:
 private:
 	void DrawMarker( AppContext& context, const ItemRef& item );
 	void DrawRange( AppContext& context, const ItemRef& item );
+	static void DrawKey( AppContext& context, const ItemRef& item );
+	void DrawCurve( AppContext& context, uint32_t track, uint32_t curve );
 	void DrawTrack( AppContext& context, uint32_t track );
 
 	std::map<std::string, std::string> m_text;

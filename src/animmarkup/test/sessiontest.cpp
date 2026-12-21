@@ -3,6 +3,8 @@
 #include "session.h"
 #include "testutils.h"
 
+#include <cmath>
+
 namespace animmarkuptest
 {
 namespace
@@ -368,5 +370,142 @@ TEST_F( SessionFixture, FailedOpensKeepTheDocument )
 	EXPECT_TRUE( session.CanUndo() );
 }
 
+/** The session of SessionFixture with a second track, and a curve in each track: Ramp in the first, with keys at 0.5 s
+* and 1 s, and Other in the second, without keys. */
+struct CurveFixture : public SessionFixture
+{
+	/** Indices of the curves in their tracks. */
+	static constexpr uint32_t RAMP = 0;
+	static constexpr uint32_t OTHER = 0;
+
+	CurveFixture()
+	{
+		session.AddTrack();
+		EXPECT_EQ( session.AddCurve( 0 ), RAMP );
+		session.RenameCurve( 0, RAMP, "Ramp" );
+		session.AddKey( 0, RAMP, ONE_SECOND, TWO_SECONDS );
+		session.AddKey( 0, RAMP, HALF_SECOND, ONE_SECOND );
+		EXPECT_EQ( session.AddCurve( 1 ), OTHER );
+		session.RenameCurve( 1, OTHER, "Other" );
+	}
+
+	[[nodiscard]] const animmarkup::Curve& Ramp() const
+	{
+		return *session.GetCurve( 0, RAMP );
+	}
+
+	[[nodiscard]] static ItemRef Key( uint32_t track, uint32_t curve, uint32_t index )
+	{
+		return { track, ItemKind::Key, index, curve };
+	}
+};
+
+TEST_F( SessionFixture, CurvesAreAddedRenamedAndRemoved )
+{
+	const auto second = session.AddTrack();
+	const auto first = session.AddCurve( 0 );
+	EXPECT_EQ( session.GetCurve( 0, first )->name, EditorSession::NEW_CURVE_NAME );
+	EXPECT_EQ( session.GetSelection().track, 0u );
+	EXPECT_EQ( session.GetSelection().curve, first );
+	const auto added = session.AddCurve( second );
+	EXPECT_EQ( session.GetCurve( second, added )->name, std::string( EditorSession::NEW_CURVE_NAME ) + " 2" ) << "names are unique in the animation";
+	EXPECT_FALSE( session.RenameCurve( second, added, EditorSession::NEW_CURVE_NAME ) );
+	EXPECT_FALSE( session.RenameCurve( second, added, "" ) );
+	EXPECT_TRUE( session.RenameCurve( second, added, "Lean" ) );
+	EXPECT_EQ( session.GetCurve( second, added )->name, "Lean" );
+	session.SetCurveInterpolation( second, added, cmf::Interpolation::Step );
+	EXPECT_EQ( session.GetCurve( second, added )->interpolation, cmf::Interpolation::Step );
+	session.RemoveCurve( 0, first );
+	EXPECT_TRUE( session.GetTracks()[0].curves.empty() );
+	EXPECT_FALSE( session.GetSelection().curve.has_value() );
+	ASSERT_TRUE( session.Undo() );
+	EXPECT_EQ( session.GetTracks()[0].curves.size(), 1u );
+}
+
+TEST_F( CurveFixture, KeysAreSortedByTimeAndSelected )
+{
+	ASSERT_EQ( Ramp().keys.size(), 2u );
+	EXPECT_EQ( Ramp().keys[0], ( animmarkup::CurveKey{ HALF_SECOND, ONE_SECOND } ) );
+	EXPECT_EQ( Ramp().keys[1], ( animmarkup::CurveKey{ ONE_SECOND, TWO_SECONDS } ) );
+	const auto early = session.AddKey( 0, RAMP, SMALL_STEP, 0.f );
+	EXPECT_EQ( early, Key( 0, RAMP, 0 ) );
+	EXPECT_EQ( session.GetSelection().items, std::vector<ItemRef>{ early } ) << "the selection follows the sorted key";
+	EXPECT_EQ( session.GetSelection().curve, RAMP );
+	session.DeleteSelection();
+	const auto replaced = session.AddKey( 0, RAMP, ONE_SECOND, THREE_SECONDS );
+	EXPECT_EQ( replaced, Key( 0, RAMP, 1 ) );
+	EXPECT_EQ( Ramp().keys.size(), 2u ) << "a key at the same time replaces the value";
+	EXPECT_EQ( Ramp().keys[1].value, THREE_SECONDS );
+	EXPECT_EQ( session.GetItemTime( replaced ), ONE_SECOND );
+}
+
+TEST_F( CurveFixture, DraggedKeysAreSortedWhenTheDragEnds )
+{
+	session.Select( Key( 0, RAMP, 0 ), false );
+	{
+		const ScopedEdit edit( session );
+		session.MoveSelection( ONE_SECOND, HALF_SECOND );
+		// Keys keep their indices during the drag
+		EXPECT_FLOAT_EQ( session.GetKey( Key( 0, RAMP, 0 ) )->time, HALF_SECOND + ONE_SECOND );
+		EXPECT_FLOAT_EQ( session.GetKey( Key( 0, RAMP, 0 ) )->value, ONE_SECOND + HALF_SECOND );
+	}
+	EXPECT_EQ( Ramp().keys[0].time, ONE_SECOND );
+	EXPECT_FLOAT_EQ( Ramp().keys[1].time, HALF_SECOND + ONE_SECOND );
+	EXPECT_EQ( session.GetSelection().items, std::vector<ItemRef>{ Key( 0, RAMP, 1 ) } );
+	ASSERT_TRUE( session.Undo() );
+	EXPECT_EQ( Ramp().keys[0].time, HALF_SECOND );
+}
+
+TEST_F( CurveFixture, KeysMovedOntoOtherKeysReplaceThem )
+{
+	session.Select( Key( 0, RAMP, 0 ), false );
+	session.MoveSelection( HALF_SECOND );
+	ASSERT_EQ( Ramp().keys.size(), 1u );
+	EXPECT_EQ( Ramp().keys[0], ( animmarkup::CurveKey{ ONE_SECOND, ONE_SECOND } ) ) << "the moved key is kept";
+	EXPECT_EQ( session.GetSelection().items, std::vector<ItemRef>{ Key( 0, RAMP, 0 ) } );
+}
+
+TEST_F( CurveFixture, KeysAreEditedSelectedAndDeleted )
+{
+	session.SetKey( Key( 0, RAMP, 1 ), { -1.f, std::nanf( "" ) } );
+	EXPECT_EQ( Ramp().keys[0], ( animmarkup::CurveKey{ 0.f, 0.f } ) ) << "invalid times and values become 0, and the keys are sorted";
+	session.SelectAll();
+	EXPECT_EQ( session.GetSelection().items.size(), 4u ) << "the marker, the range and the two keys";
+	session.SetSelection( { Key( 0, RAMP, 0 ), Key( 0, RAMP, 1 ) } );
+	EXPECT_EQ( session.GetSelection().curve, RAMP );
+	session.DeleteSelection();
+	EXPECT_TRUE( Ramp().keys.empty() );
+	EXPECT_EQ( session.GetTracks()[0].markers.size(), 1u );
+}
+
+TEST_F( CurveFixture, KeysArePastedIntoTheSelectedCurve )
+{
+	session.SetSelection( { Key( 0, RAMP, 0 ), Key( 0, RAMP, 1 ) } );
+	const auto text = session.CopySelection();
+	session.SelectCurve( 1, OTHER );
+	std::string error;
+	ASSERT_TRUE( session.Paste( text, TWO_SECONDS, error ) ) << error;
+	const auto& keys = session.GetCurve( 1, OTHER )->keys;
+	ASSERT_EQ( keys.size(), 2u );
+	EXPECT_EQ( keys[0], ( animmarkup::CurveKey{ TWO_SECONDS, ONE_SECOND } ) );
+	EXPECT_FLOAT_EQ( keys[1].time, TWO_SECONDS + HALF_SECOND );
+	EXPECT_EQ( session.GetSelection().items.size(), 2u );
+	EXPECT_EQ( session.GetSelection().curve, OTHER );
+}
+
+TEST_F( CurveFixture, KeysArePastedIntoTheCurveWithTheirNameWithoutASelectedCurve )
+{
+	session.SetSelection( { Key( 0, RAMP, 1 ) } );
+	const auto text = session.CopySelection();
+	session.SelectTrack( 0 );
+	std::string error;
+	ASSERT_TRUE( session.Paste( text, TWO_SECONDS, error ) ) << error;
+	EXPECT_EQ( Ramp().keys.size(), 3u );
+	EXPECT_EQ( Ramp().keys[2], ( animmarkup::CurveKey{ TWO_SECONDS, TWO_SECONDS } ) );
+
+	session.SelectTrack( 1 );
+	EXPECT_FALSE( session.Paste( text, 0.f, error ) ) << "the second track has no curve Ramp";
+	EXPECT_NE( error.find( "curve" ), std::string::npos ) << error;
+}
 }
 }

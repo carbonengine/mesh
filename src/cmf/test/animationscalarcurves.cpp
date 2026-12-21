@@ -829,4 +829,172 @@ TEST_F( ScalarCurveFixture, RuntimeAnimationsAddOtherCurvesToNetworksWithoutScal
 	EXPECT_EQ( instance.GetScalarCurveCount(), 3u );
 	EXPECT_NEAR( GetValue( instance, OTHER, FOOTSTEP ), SPEED_FOOTSTEP, EPSILON );
 }
+namespace
+{
+
+/** Path of the CAM file with the curves of the Speed animation (see MakeCurveCam). */
+constexpr const char* CURVE_CAM_PATH = "assets/curves.cam";
+constexpr const char* LEAN = "lean";
+/** Value of the footstep curve of the CAM file, which replaces the Other curve footstep of the Speed animation. */
+constexpr float CAM_FOOTSTEP = 3.f;
+/** Value of the jaw curve of the CAM file from 1 s on. */
+constexpr float CAM_JAW_END = 2.f;
+
+/** Returns a CAM file for the Speed animation of ASSET_PATH with two tracks of curves: footstep stays at
+* CAM_FOOTSTEP and lean goes from 0 to 1 over ANIMATION_DURATION in the first, and jaw goes from 0 to 2 in the first
+* second in the second. */
+std::vector<uint8_t> MakeCurveCam()
+{
+	cmf::MemoryAllocator allocator;
+	const auto makeCurve = [&allocator]( const char* name, cmf::Interpolation interpolation, const std::vector<float>& knots, const std::vector<float>& values ) {
+		cmf::cam::Curve curve;
+		curve.name = allocator.AllocateString( name );
+		curve.curve.valueDimension = 1;
+		curve.curve.interpolation = interpolation;
+		curve.curve.knotCount = static_cast<uint32_t>( knots.size() );
+		curve.curve.knots = allocator.AllocateSpan<uint8_t>( knots.size() * sizeof( float ) );
+		std::memcpy( curve.curve.knots.data(), knots.data(), knots.size() * sizeof( float ) );
+		curve.curve.values = allocator.AllocateSpan<uint8_t>( values.size() * sizeof( float ) );
+		std::memcpy( curve.curve.values.data(), values.data(), values.size() * sizeof( float ) );
+		return curve;
+	};
+	cmf::cam::MarkerFile markers;
+	markers.cmfPath = allocator.AllocateString( ASSET_PATH );
+	cmf::cam::AnimationMarkers animation;
+	animation.animationName = allocator.AllocateString( SPEED_ANIMATION );
+	cmf::cam::Track values;
+	values.name = allocator.AllocateString( "Values" );
+	cmf::Modify( values.curves, allocator ) = std::vector<cmf::cam::Curve>{ makeCurve( FOOTSTEP, cmf::Interpolation::Step, { 0.f }, { CAM_FOOTSTEP } ), makeCurve( LEAN, cmf::Interpolation::Linear, { 0.f, ANIMATION_DURATION }, { 0.f, 1.f } ) };
+	cmf::Modify( animation.tracks, allocator ).push_back( values );
+	cmf::cam::Track more;
+	more.name = allocator.AllocateString( "More" );
+	cmf::Modify( more.curves, allocator ).push_back( makeCurve( JAW, cmf::Interpolation::Linear, { 0.f, 1.f }, { 0.f, CAM_JAW_END } ) );
+	cmf::Modify( animation.tracks, allocator ).push_back( more );
+	cmf::Modify( markers.animations, allocator ).push_back( animation );
+	std::vector<uint8_t> file;
+	ExpectOk( cmf::SaveAnimationMarkers( markers, file ) );
+	return file;
+}
+
+/** Networks playing the Speed animation with the curves of MakeCurveCam. */
+struct CamCurveFixture : public ScalarCurveFixture
+{
+	CamCurveFixture()
+	{
+		loader.AddCam( CURVE_CAM_PATH, MakeCurveCam() );
+	}
+
+	cmf::AnimationNodeId AddCamSample()
+	{
+		const auto node = graph.AddNode( cmf::AnimationNodeType::AnimationSample );
+		ExpectOk( graph.SetAnimation( node, CURVE_CAM_PATH, SPEED_ANIMATION ) );
+		return node;
+	}
+
+	[[nodiscard]] const cmf::Animation& GetSpeedAnimation() const
+	{
+		return asset.data.animations[asset.data.animations.size() - 1];
+	}
+};
+
+}
+
+TEST_F( CamCurveFixture, CamCurvesAreOtherCurvesOfTheNetwork )
+{
+	LoadNetwork( AddCamSample() );
+	EXPECT_EQ( GetNames(), ( std::vector<std::string>{ SMILE, FOOTSTEP, JAW, LEAN, SMILE } ) );
+	EXPECT_EQ( GetTypes( network ), ( std::vector<cmf::AnimationChannelTargetType>{ MORPH_TARGET, OTHER, OTHER, OTHER, OTHER } ) );
+}
+
+TEST_F( CamCurveFixture, CamCurvesReplaceOtherChannelsWithTheSameName )
+{
+	LoadNetwork( AddCamSample() );
+	const auto instance = Evaluate( 1.f );
+	EXPECT_NEAR( GetValue( instance, OTHER, FOOTSTEP ), CAM_FOOTSTEP, EPSILON );
+	EXPECT_NEAR( GetValue( instance, OTHER, LEAN ), HALF, EPSILON );
+	EXPECT_NEAR( GetValue( instance, OTHER, JAW ), CAM_JAW_END, EPSILON );
+	// The other curves of the animation are kept
+	EXPECT_NEAR( GetValue( instance, OTHER, SMILE ), HALF * SPEED_SMILE_END, EPSILON );
+	EXPECT_NEAR( GetValue( instance, MORPH_TARGET, SMILE ), 1.f, EPSILON );
+}
+
+TEST_F( CamCurveFixture, CamCurvesKeepTheirLastValueAfterTheLastKey )
+{
+	LoadNetwork( AddCamSample() );
+	const auto instance = Evaluate( ONE_AND_HALF );
+	EXPECT_NEAR( GetValue( instance, OTHER, JAW ), CAM_JAW_END, EPSILON );
+	EXPECT_NEAR( GetValue( instance, OTHER, LEAN ), 0.75f, EPSILON ); // NOLINT(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): lean at 1.5 s
+}
+
+TEST_F( CamCurveFixture, CamCurvesBlendLikeOtherCurves )
+{
+	LoadNetwork( AddBlend( AddSample( SPEED_ANIMATION ), AddCamSample(), QUARTER ) );
+	const auto instance = Evaluate( 1.f );
+	// The sample without the CAM file has its own footstep and no lean or jaw
+	EXPECT_NEAR( GetValue( instance, OTHER, FOOTSTEP ), ( 1.f - QUARTER ) * SPEED_FOOTSTEP + QUARTER * CAM_FOOTSTEP, EPSILON );
+	EXPECT_NEAR( GetValue( instance, OTHER, LEAN ), QUARTER * HALF, EPSILON );
+	EXPECT_NEAR( GetValue( instance, OTHER, JAW ), QUARTER * CAM_JAW_END, EPSILON );
+}
+
+TEST_F( CamCurveFixture, AdditiveBlend1DUsesTheCamCurvesOfTheBaseFrame )
+{
+	const auto node = graph.AddNode( cmf::AnimationNodeType::AdditiveBlend1D );
+	cmf::AnimationAdditiveBlend1DSettings settings;
+	cmf::AnimationAdditiveBlend1DEntry entry;
+	entry.assetPath = CURVE_CAM_PATH;
+	entry.animationName = SPEED_ANIMATION;
+	entry.basePose = cmf::AnimationAdditiveBasePose::AnimationFrame;
+	entry.baseTime = HALF;
+	settings.entries = { entry };
+	ExpectOk( graph.SetAdditiveBlend1D( node, settings ) );
+	Connect( AddSample( SMILE_ANIMATION ), node, 3 );
+	ExpectOk( graph.SetInputConstant( { node, 4 }, 1.f ) );
+	LoadNetwork( node );
+	const auto instance = Evaluate( ONE_AND_HALF );
+	// lean is 0.25 at the base frame and 0.75 at 1.5 s, jaw is 1 and 2, footstep doesn't change
+	EXPECT_NEAR( GetValue( instance, OTHER, LEAN ), HALF, EPSILON );
+	EXPECT_NEAR( GetValue( instance, OTHER, JAW ), 1.f, EPSILON );
+	EXPECT_NEAR( GetValue( instance, OTHER, FOOTSTEP ), 0.f, EPSILON );
+}
+
+TEST_F( CamCurveFixture, RuntimeAnimationsAddCamCurves )
+{
+	LoadNetwork( AddRuntimeNode( AddSample( BLINK_ANIMATION ) ) );
+	const auto* cam = loader.GetCamFile( CURVE_CAM_PATH );
+	ASSERT_NE( cam, nullptr );
+	std::vector<std::string> warnings;
+	const auto prepared = network.PrepareRuntimeAnimation( GetSpeedAnimation(), cam, &warnings );
+	ASSERT_NE( prepared, nullptr );
+	EXPECT_TRUE( warnings.empty() );
+	cmf::AnimationNetworkInstance instance( network );
+	cmf::AnimationNetworkInstance::RuntimeAnimationSettings settings;
+	settings.loop = true;
+	EXPECT_TRUE( instance.PlayRuntimeAnimation( RUNTIME_NODE, prepared, settings ) );
+	UpdateAndEvaluate( instance, 1.f );
+	UpdateAndEvaluate( instance, 1.f );
+	// The Other curves of the animation and of the CAM file are added, footstep only once
+	EXPECT_EQ( instance.GetScalarCurveCount(), 6u );
+	EXPECT_NEAR( GetValue( instance, OTHER, FOOTSTEP ), CAM_FOOTSTEP, EPSILON );
+	EXPECT_NEAR( GetValue( instance, OTHER, LEAN ), HALF, EPSILON );
+	EXPECT_NEAR( GetValue( instance, OTHER, JAW ), CAM_JAW_END, EPSILON );
+	EXPECT_NEAR( GetValue( instance, OTHER, SMILE ), HALF * SPEED_SMILE_END, EPSILON );
+}
+
+TEST_F( CamCurveFixture, RuntimeAnimationsWithOnlyCamCurvesArePlayed )
+{
+	builder.SetSkeleton( "", "" );
+	LoadNetwork( AddRuntimeNode( graph.AddNode( cmf::AnimationNodeType::RestPose ) ) );
+	cmf::MemoryAllocator allocator;
+	cmf::Animation empty;
+	empty.name = allocator.AllocateString( SPEED_ANIMATION );
+	empty.duration = ANIMATION_DURATION;
+	EXPECT_EQ( network.PrepareRuntimeAnimation( empty ), nullptr );
+	const auto prepared = network.PrepareRuntimeAnimation( empty, loader.GetCamFile( CURVE_CAM_PATH ) );
+	ASSERT_NE( prepared, nullptr );
+	cmf::AnimationNetworkInstance instance( network );
+	EXPECT_TRUE( instance.PlayRuntimeAnimation( RUNTIME_NODE, prepared, {} ) );
+	UpdateAndEvaluate( instance, 1.f );
+	EXPECT_EQ( instance.GetScalarCurveCount(), 3u );
+	EXPECT_NEAR( GetValue( instance, OTHER, FOOTSTEP ), CAM_FOOTSTEP, EPSILON );
+}
 }

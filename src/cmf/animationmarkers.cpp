@@ -4,6 +4,7 @@
 
 #include "cmf/memallocator.h"
 #include "cmf/writer.h"
+#include "animationinternal.h"
 #include "validationutils.h"
 
 #include <algorithm>
@@ -96,7 +97,9 @@ std::string ValidateHeader( const uint8_t* bytes, size_t size )
 	return {};
 }
 
-// Checks the times of a track and, if requireSorted is set, their order
+std::string ValidateCurve( const cam::Curve& curve );
+
+// Checks the times and curves of a track and, if requireSorted is set, their order
 std::string ValidateTrack( const cam::Track& track, size_t trackIndex, bool requireSorted )
 {
 	for( size_t i = 0; i < track.markers.size(); ++i )
@@ -125,6 +128,69 @@ std::string ValidateTrack( const cam::Track& track, size_t trackIndex, bool requ
 		if( requireSorted && i > 0 && range.beginTime < track.ranges[i - 1].beginTime )
 		{
 			return LocateError( trackIndex, "range", i, "ranges must be sorted by begin time" );
+		}
+	}
+	for( size_t i = 0; i < track.curves.size(); ++i )
+	{
+		const auto error = ValidateCurve( track.curves[i] );
+		if( !error.empty() )
+		{
+			return LocateError( trackIndex, "curve", i, error.c_str() );
+		}
+		if( requireSorted && i > 0 && ToStdStringView( track.curves[i].name ) < ToStdStringView( track.curves[i - 1].name ) )
+		{
+			return LocateError( trackIndex, "curve", i, "curves must be sorted by name" );
+		}
+	}
+	return {};
+}
+
+// Checks a curve of a track; its name is checked by ValidateCurveNames
+std::string ValidateCurve( const cam::Curve& curve )
+{
+	const auto& keys = curve.curve;
+	if( keys.valueDimension != 1 )
+	{
+		return "the curve must have one value per key";
+	}
+	auto error = detail::ValidateCurve( keys );
+	if( !error.empty() )
+	{
+		return error;
+	}
+	const auto knots = detail::GetKnotStream( keys );
+	for( uint32_t k = 0; k < knots.size(); ++k )
+	{
+		if( knots[k] < 0.f )
+		{
+			return "the key times must not be negative";
+		}
+		if( k > 0 && !( knots[k - 1] < knots[k] ) )
+		{
+			return "the key times must be strictly increasing";
+		}
+	}
+	return {};
+}
+
+// Checks that the curves of an animation have names, unique among all its tracks
+std::string ValidateCurveNames( const cam::AnimationMarkers& animation )
+{
+	std::set<std::string_view> names;
+	for( size_t t = 0; t < animation.tracks.size(); ++t )
+	{
+		const auto& curves = animation.tracks[t].curves;
+		for( size_t i = 0; i < curves.size(); ++i )
+		{
+			const auto name = ToStdStringView( curves[i].name );
+			if( name.empty() )
+			{
+				return LocateError( t, "curve", i, "the curve name is empty" );
+			}
+			if( !names.insert( name ).second )
+			{
+				return LocateError( t, "curve", i, ( "the animation has more than one curve named '" + std::string( name ) + "'" ).c_str() );
+			}
 		}
 	}
 	return {};
@@ -171,6 +237,10 @@ std::string ValidateContents( const cam::MarkerFile& file, bool requireSorted )
 		{
 			error = ValidateTrack( animation.tracks[i], i, requireSorted );
 		}
+		if( error.empty() )
+		{
+			error = ValidateCurveNames( animation );
+		}
 		if( !error.empty() )
 		{
 			return "Animation '" + ToStdString( animation.animationName ) + "': " + error;
@@ -200,8 +270,8 @@ uint32_t Align( size_t offset )
 	return static_cast<uint32_t>( ( offset + SECTION_ALIGNMENT - 1 ) / SECTION_ALIGNMENT * SECTION_ALIGNMENT );
 }
 
-// Sorts the animations by name and the markers and ranges of every track of a flattened MarkerFile whose spans are
-// still pointers
+// Sorts the animations by name and the markers, ranges and curves of every track of a flattened MarkerFile whose
+// spans are still pointers
 void SortContents( cam::MarkerFile& file )
 {
 	std::sort( file.animations.begin(), file.animations.end(), []( const cam::AnimationMarkers& a, const cam::AnimationMarkers& b ) { return ToStdStringView( a.animationName ) < ToStdStringView( b.animationName ); } );
@@ -211,6 +281,7 @@ void SortContents( cam::MarkerFile& file )
 		{
 			std::stable_sort( track.markers.begin(), track.markers.end(), []( const cam::Marker& a, const cam::Marker& b ) { return a.time < b.time; } );
 			std::stable_sort( track.ranges.begin(), track.ranges.end(), []( const cam::MarkerRange& a, const cam::MarkerRange& b ) { return a.beginTime < b.beginTime; } );
+			std::sort( track.curves.begin(), track.curves.end(), []( const cam::Curve& a, const cam::Curve& b ) { return ToStdStringView( a.name ) < ToStdStringView( b.name ); } );
 		}
 	}
 }
@@ -323,6 +394,20 @@ const AnimationMarkers* FindAnimationMarkers( const MarkerFile& markers, std::st
 	const auto& animations = markers.animations;
 	const auto* it = std::lower_bound( animations.begin(), animations.end(), animationName, []( const AnimationMarkers& a, std::string_view name ) { return ToStdStringView( a.animationName ) < name; } );
 	return it != animations.end() && ToStdStringView( it->animationName ) == animationName ? it : nullptr;
+}
+
+const Curve* FindCurve( const AnimationMarkers& markers, std::string_view name )
+{
+	for( const auto& track : markers.tracks )
+	{
+		const auto& curves = track.curves;
+		const auto* it = std::lower_bound( curves.begin(), curves.end(), name, []( const Curve& a, std::string_view n ) { return ToStdStringView( a.name ) < n; } );
+		if( it != curves.end() && ToStdStringView( it->name ) == name )
+		{
+			return it;
+		}
+	}
+	return nullptr;
 }
 }
 

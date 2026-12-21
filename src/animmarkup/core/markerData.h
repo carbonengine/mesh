@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <cmf/cmf.h>
+
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -44,7 +46,33 @@ struct Range
 	bool operator!=( const Range& other ) const;
 };
 
-/** A named group of markers and ranges. */
+/** A key of a curve: its value at a time of the animation. */
+struct CurveKey
+{
+	/** Seconds from the start of the animation. Never negative. */
+	float time = 0.f;
+	float value = 0.f;
+
+	bool operator==( const CurveKey& other ) const;
+	bool operator!=( const CurveKey& other ) const;
+};
+
+/** A named scalar curve of the animation. Animation networks treat it as a scalar curve of type Other. */
+struct Curve
+{
+	/** Not empty, and unique among the curves of all tracks of the animation. */
+	std::string name;
+	/** Step or Linear. */
+	cmf::Interpolation interpolation = cmf::Interpolation::Linear;
+	/** Keys sorted by time, with different times. The editing session keeps them so outside of edits. A curve without
+	* keys is left out of the file. */
+	std::vector<CurveKey> keys;
+
+	bool operator==( const Curve& other ) const;
+	bool operator!=( const Curve& other ) const;
+};
+
+/** A named group of markers, ranges and curves. */
 struct Track
 {
 	std::string name;
@@ -52,6 +80,8 @@ struct Track
 	std::vector<Marker> markers;
 	/** Ranges in authored order; files store them sorted by begin time. */
 	std::vector<Range> ranges;
+	/** Curves in authored order; files store them sorted by name. */
+	std::vector<Curve> curves;
 
 	bool operator==( const Track& other ) const;
 	bool operator!=( const Track& other ) const;
@@ -114,6 +144,20 @@ bool LoadMarkerFile( const std::filesystem::path& path, MarkerData& data, std::s
 
 /** Returns a track name that none of the tracks has yet: base, or base followed by a number. */
 [[nodiscard]] std::string MakeUniqueTrackName( const std::vector<Track>& tracks, const std::string& base );
+/** Returns a curve name that none of the curves of the tracks has yet: base, or base followed by a number. */
+[[nodiscard]] std::string MakeUniqueCurveName( const std::vector<Track>& tracks, const std::string& base );
+/** Returns true if a curve of the tracks has the name. */
+[[nodiscard]] bool HasCurve( const std::vector<Track>& tracks, const std::string& name );
+/** Returns the distinct curve names of all animations, sorted, for suggestions. */
+[[nodiscard]] std::vector<std::string> CollectCurveNames( const MarkerData& data );
+
+/** Returns the value of a curve at a time, like the animation network samples it: the value of the first key before
+* it, the value of the last key after it, and between keys the value of the earlier key (Step) or the linear
+* interpolation of the two (Linear). The keys don't have to be sorted. A curve without keys is 0. */
+[[nodiscard]] float EvaluateCurve( const Curve& curve, float time );
+/** Returns the smallest and largest value of the keys of a curve, made at least 1 apart around their middle so that a
+* constant curve has a range; 0 to 1 without keys. */
+[[nodiscard]] std::pair<float, float> GetCurveValueBounds( const Curve& curve );
 
 /** Assigns the ranges of a track to rows, so that ranges that overlap are in different rows: each range takes the
 * first row that is free at its begin time. Returns the row of every range and sets rowCount. */

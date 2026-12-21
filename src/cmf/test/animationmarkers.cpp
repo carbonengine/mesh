@@ -2,6 +2,7 @@
 
 #include "gtest/gtest.h"
 
+#include "cmf/animation.h"
 #include "cmf/animationmarkers.h"
 #include "cmf/memallocator.h"
 
@@ -23,8 +24,8 @@ constexpr const char* ANIMATION_NAME = "Walk";
 constexpr const char* OTHER_ANIMATION_NAME = "Idle";
 
 /** Markers of a Walk animation with two tracks and of an Idle animation with one, built with a MemoryAllocator, and
-* metadata for the file. The animations are out of order, the markers and ranges of the first track of Walk are out of
-* order, and two of its markers share a time. */
+* metadata for the file. The animations are out of order, the markers, ranges and curves of the first track of Walk
+* are out of order, and two of its markers share a time. */
 struct TestMarkers
 {
 	cmf::MemoryAllocator allocator;
@@ -41,6 +42,7 @@ struct TestMarkers
 		feet.name = allocator.AllocateString( "Feet" );
 		cmf::Modify( feet.markers, allocator ) = std::vector<cmf::cam::Marker>{ MakeMarker( "RightFoot", 1.4f, "heavy", 0.5f ), MakeMarker( "LeftFoot", 0.4f, "", 0.f ), MakeMarker( "Dust", 0.4f, "small", 2.f ) };
 		cmf::Modify( feet.ranges, allocator ) = std::vector<cmf::cam::MarkerRange>{ MakeRange( "Airborne", 1.6f, 1.8f, "", 0.f ), MakeRange( "Grounded", 0.6f, 1.2f, "stone", 0.1f ) };
+		cmf::Modify( feet.curves, allocator ) = std::vector<cmf::cam::Curve>{ MakeCurve( "Stride", { 0.f, 0.5f, 1.f }, { 0.f, 2.f, 1.f } ), MakeCurve( "Contact", { 0.2f }, { 1.f }, cmf::Interpolation::Step ) };
 		cmf::Modify( walk.tracks, allocator ).push_back( feet );
 		cmf::cam::Track empty;
 		empty.name = allocator.AllocateString( "Empty" );
@@ -102,6 +104,20 @@ struct TestMarkers
 		range.stringArgument = allocator.AllocateString( stringArgument );
 		range.numericArgument = numericArgument;
 		return range;
+	}
+
+	cmf::cam::Curve MakeCurve( const char* name, const std::vector<float>& knots, const std::vector<float>& values, cmf::Interpolation interpolation = cmf::Interpolation::Linear )
+	{
+		cmf::cam::Curve curve;
+		curve.name = allocator.AllocateString( name );
+		curve.curve.valueDimension = 1;
+		curve.curve.interpolation = interpolation;
+		curve.curve.knotCount = static_cast<uint32_t>( knots.size() );
+		curve.curve.knots = allocator.AllocateSpan<uint8_t>( knots.size() * sizeof( float ) );
+		std::memcpy( curve.curve.knots.data(), knots.data(), knots.size() * sizeof( float ) );
+		curve.curve.values = allocator.AllocateSpan<uint8_t>( values.size() * sizeof( float ) );
+		std::memcpy( curve.curve.values.data(), values.data(), values.size() * sizeof( float ) );
+		return curve;
 	}
 
 	/** Returns the markers saved as a CAM file with the metadata. */
@@ -210,9 +226,26 @@ TEST( AnimationMarkers, RoundTrip )
 	EXPECT_FLOAT_EQ( feet.ranges[0].numericArgument, 0.1f );
 	EXPECT_EQ( cmf::ToStdStringView( feet.ranges[1].name ), "Airborne" );
 
+	// Curves sorted by name
+	ASSERT_EQ( feet.curves.size(), 2u );
+	const auto& contact = feet.curves[0];
+	EXPECT_EQ( cmf::ToStdStringView( contact.name ), "Contact" );
+	EXPECT_EQ( contact.curve.interpolation, cmf::Interpolation::Step );
+	EXPECT_EQ( contact.curve.knotCount, 1u );
+	EXPECT_FLOAT_EQ( cmf::SampleScalarCurve( contact.curve, 0.f ), 1.f );
+	const auto& stride = feet.curves[1];
+	EXPECT_EQ( cmf::ToStdStringView( stride.name ), "Stride" );
+	EXPECT_EQ( stride.curve.interpolation, cmf::Interpolation::Linear );
+	EXPECT_EQ( stride.curve.valueDimension, 1u );
+	EXPECT_EQ( stride.curve.knotCount, 3u );
+	EXPECT_FLOAT_EQ( cmf::SampleScalarCurve( stride.curve, 0.25f ), 1.f );
+	EXPECT_FLOAT_EQ( cmf::SampleScalarCurve( stride.curve, 0.75f ), 1.5f );
+	EXPECT_FLOAT_EQ( cmf::SampleScalarCurve( stride.curve, 2.f ), 1.f );
+
 	EXPECT_EQ( cmf::ToStdStringView( walk.tracks[1].name ), "Empty" );
 	EXPECT_TRUE( walk.tracks[1].markers.empty() );
 	EXPECT_TRUE( walk.tracks[1].ranges.empty() );
+	EXPECT_TRUE( walk.tracks[1].curves.empty() );
 
 	const auto* metadata = cmf::cam::GetMetadata( file.data() );
 	ASSERT_NE( metadata, nullptr );
@@ -234,6 +267,37 @@ TEST( AnimationMarkers, FindAnimationMarkers )
 	EXPECT_EQ( cmf::cam::FindAnimationMarkers( markers, "Wal" ), nullptr );
 }
 
+TEST( AnimationMarkers, FindCurve )
+{
+	TestMarkers test;
+	cmf::Modify( test.Walk().tracks[1].curves, test.allocator ).push_back( test.MakeCurve( "Lean", { 0.f }, { 0.5f } ) );
+	const auto file = test.Save();
+	ASSERT_TRUE( cmf::cam::ValidateFile( file.data(), file.size() ) );
+	const auto& walk = cmf::cam::GetMarkerFile( file.data() ).animations[1];
+	EXPECT_EQ( cmf::cam::FindCurve( walk, "Contact" ), walk.tracks[0].curves.data() );
+	EXPECT_EQ( cmf::cam::FindCurve( walk, "Stride" ), &walk.tracks[0].curves[1] );
+	EXPECT_EQ( cmf::cam::FindCurve( walk, "Lean" ), walk.tracks[1].curves.data() );
+	EXPECT_EQ( cmf::cam::FindCurve( walk, "Strid" ), nullptr );
+	EXPECT_EQ( cmf::cam::FindCurve( walk, "" ), nullptr );
+	EXPECT_EQ( cmf::cam::FindCurve( cmf::cam::GetMarkerFile( file.data() ).animations[0], "Stride" ), nullptr );
+}
+
+TEST( AnimationMarkers, CurvesMayUseOtherElementTypes )
+{
+	TestMarkers test;
+	auto curve = test.MakeCurve( "Half", { 0.f, 1.f }, {} );
+	curve.curve.valueType = cmf::ElementType::UInt8Norm;
+	curve.curve.values = test.allocator.AllocateSpan<uint8_t>( 2 );
+	curve.curve.values[0] = 0;
+	curve.curve.values[1] = 255;
+	cmf::Modify( test.Walk().tracks[1].curves, test.allocator ).push_back( curve );
+	const auto file = test.Save();
+	ASSERT_TRUE( cmf::cam::ValidateFile( file.data(), file.size() ) );
+	const auto* saved = cmf::cam::FindCurve( cmf::cam::GetMarkerFile( file.data() ).animations[1], "Half" );
+	ASSERT_NE( saved, nullptr );
+	EXPECT_FLOAT_EQ( cmf::SampleScalarCurve( saved->curve, 0.5f ), 0.5f );
+}
+
 TEST( AnimationMarkers, SaveDoesNotModifyTheMarkers )
 {
 	const TestMarkers test;
@@ -241,6 +305,7 @@ TEST( AnimationMarkers, SaveDoesNotModifyTheMarkers )
 	EXPECT_EQ( cmf::ToStdStringView( test.markers.animations[0].animationName ), ANIMATION_NAME );
 	EXPECT_EQ( cmf::ToStdStringView( test.Walk().tracks[0].markers[0].name ), "RightFoot" );
 	EXPECT_EQ( cmf::ToStdStringView( test.Walk().tracks[0].ranges[0].name ), "Airborne" );
+	EXPECT_EQ( cmf::ToStdStringView( test.Walk().tracks[0].curves[0].name ), "Stride" );
 }
 
 TEST( AnimationMarkers, FileWithoutAnimationsOrMetadata )
@@ -277,6 +342,23 @@ TEST( AnimationMarkers, SaveRejectsInvalidMarkers )
 	ExpectSaveError( []( TestMarkers& t ) { t.Walk().tracks[0].ranges[0].endTime = infinity; }, "Track 0 range 0" );
 	ExpectSaveError( []( TestMarkers& t ) { t.Walk().tracks[0].ranges[1].beginTime = -1.f; }, "Track 0 range 1" );
 	ExpectSaveError( []( TestMarkers& t ) { t.Walk().tracks[0].ranges[1].endTime = 0.5f; }, "ends before it begins" );
+	ExpectSaveError( []( TestMarkers& t ) { t.Walk().tracks[0].curves[0].name = {}; }, "curve name is empty" );
+	ExpectSaveError( []( TestMarkers& t ) { cmf::Modify( t.Walk().tracks[1].curves, t.allocator ).push_back( t.MakeCurve( "Stride", { 0.f }, { 0.f } ) ); }, "more than one curve named 'Stride'" );
+	ExpectSaveError( []( TestMarkers& t ) { cmf::Modify( t.Walk().tracks[1].curves, t.allocator ).push_back( t.MakeCurve( "None", {}, {} ) ); }, "Track 1 curve 0" );
+	ExpectSaveError( []( TestMarkers& t ) { cmf::Modify( t.Walk().tracks[1].curves, t.allocator ).push_back( t.MakeCurve( "Negative", { -0.5f, 1.f }, { 0.f, 1.f } ) ); }, "must not be negative" );
+	ExpectSaveError( []( TestMarkers& t ) { cmf::Modify( t.Walk().tracks[1].curves, t.allocator ).push_back( t.MakeCurve( "Same", { 0.5f, 0.5f }, { 0.f, 1.f } ) ); }, "strictly increasing" );
+	ExpectSaveError( []( TestMarkers& t ) { cmf::Modify( t.Walk().tracks[1].curves, t.allocator ).push_back( t.MakeCurve( "Down", { 0.5f, 0.2f }, { 0.f, 1.f } ) ); }, "Track 1 curve 0" );
+	ExpectSaveError( []( TestMarkers& t ) { cmf::Modify( t.Walk().tracks[1].curves, t.allocator ).push_back( t.MakeCurve( "Nan", { 0.f }, { nan } ) ); }, "Track 1 curve 0" );
+	ExpectSaveError( []( TestMarkers& t ) { cmf::Modify( t.Walk().tracks[1].curves, t.allocator ).push_back( t.MakeCurve( "Short", { 0.f, 1.f }, { 0.f } ) ); }, "Track 1 curve 0" );
+	ExpectSaveError(
+		[]( TestMarkers& t ) {
+			auto curve = t.MakeCurve( "Vector", { 0.f }, { 0.f, 1.f } );
+			curve.curve.valueDimension = 2;
+			cmf::Modify( t.Walk().tracks[1].curves, t.allocator ).push_back( curve );
+		},
+		"one value per key" );
+	// NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): the test writes an invalid interpolation on purpose
+	ExpectSaveError( []( TestMarkers& t ) { t.Walk().tracks[0].curves[0].curve.interpolation = static_cast<cmf::Interpolation>( 7 ); }, "interpolation" );
 	ExpectSaveError( []( TestMarkers& t ) { t.AddMetadata( "", "value" ); }, "metadata" );
 	ExpectSaveError( []( TestMarkers& t ) { t.AddMetadata( "author", "other" ); }, "metadata" );
 }
@@ -314,6 +396,11 @@ TEST( AnimationMarkers, ValidateRejectsInvalidContents )
 	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).tracks[0].ranges[0].endTime = 0.5f; }, "ends before it begins" );
 	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).tracks[0].ranges[1].beginTime = -1.f; }, "Track 0 range 1" );
 	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).tracks[0].ranges[1].beginTime = 0.1f; }, "sorted by begin time" );
+	// Contact becomes Zontact, which sorts after Stride
+	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).tracks[0].curves[0].name[0] = 'Z'; }, "sorted by name" );
+	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).tracks[0].curves[1].curve.knotCount = 4; }, "Track 0 curve 1" );
+	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).tracks[0].curves[1].curve.valueDimension = 3; }, "one value per key" );
+	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).tracks[0].curves.byteSize += sizeof( cmf::cam::Curve ) * 100; }, "Invalid marker data" );
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
