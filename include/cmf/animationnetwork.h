@@ -371,7 +371,8 @@ public:
 	* The blend shapes are the targets of the MorphTarget channels (see cmf::AnimationChannelTargetType) of all
 	* animations of the network and of the networks it references, whether their nodes contribute to the output or not.
 	* Poses hold one weight per blend shape in addition to the bone transforms (see
-	* AnimationNetworkInstance::GetBlendShapeWeights).
+	* AnimationNetworkInstance::GetBlendShapeWeights). Instances can have more blend shapes, added by the runtime
+	* animations they play (see PrepareRuntimeAnimation).
 	*/
 	[[nodiscard]] CARBON_MESH_EXPORT uint32_t GetBlendShapeCount() const;
 
@@ -412,16 +413,18 @@ public:
 	* AnimationNetworkInstance::PlayRuntimeAnimation).
 	*
 	* Matches the channels of the animation to the bones of the network skeleton and to the blend shapes the network
-	* animates by name; channels of other bones and blend shapes are ignored. Prepare an animation once and play it as
-	* often as needed: preparing allocates memory and compares names, playing doesn't. The result is valid until the
-	* network is loaded again.
+	* animates by name; channels of other bones are ignored. Blend shapes the network doesn't animate are added to the
+	* instances that play the animation, after the blend shapes of the network (see
+	* AnimationNetworkInstance::GetBlendShapeName). Prepare an animation once and play it as often as needed: preparing
+	* allocates memory and compares names, playing compares only the names of the blend shapes the network doesn't
+	* animate. The result is valid until the network is loaded again.
 	* @param animation Animation to prepare. It must stay valid as long as the result exists.
 	* @param markers Optional CAM file with the markers of the animation, found by the name of the animation. It must
 	* stay valid as long as the result exists. Without markers for the animation, it is played without markers.
 	* @param warnings Optional; receives descriptions of the problems found, such as a CAM file without markers for the
 	* animation, and why preparing failed.
-	* @return The prepared animation, or nullptr if the network isn't ready or the animation animates no bone and no
-	* blend shape of the network.
+	* @return The prepared animation, or nullptr if the network isn't ready or the animation animates no bone of the
+	* network and no blend shape.
 	*/
 	[[nodiscard]] CARBON_MESH_EXPORT std::shared_ptr<const RuntimeAnimation> PrepareRuntimeAnimation( const Animation& animation, const cam::MarkerFile* markers = nullptr, std::vector<std::string>* warnings = nullptr ) const;
 

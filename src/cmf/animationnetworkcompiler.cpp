@@ -230,6 +230,8 @@ private:
 	std::vector<float> m_boneWeights;
 	/** Number of arrays in m_boneWeights; they are empty in networks without bones and blend shapes. */
 	uint32_t m_boneWeightCount = 0;
+	/** Weight of each array in m_boneWeights for blend shapes it doesn't list. */
+	std::vector<float> m_blendShapeDefaultWeights;
 	std::vector<CcpParser::Program> m_programs;
 	std::vector<FloatOp> m_floatOps;
 	std::vector<StateMachineInfo> m_stateMachines;
@@ -784,6 +786,7 @@ private:
 		const auto offset = m_boneWeights.size();
 		m_boneWeights.resize( offset + m_boneCount, boneWeight );
 		m_boneWeights.resize( offset + GetWeightStride(), blendShapeWeight );
+		m_blendShapeDefaultWeights.push_back( blendShapeWeight );
 		return m_boneWeightCount++;
 	}
 
@@ -1664,7 +1667,6 @@ private:
 		const auto markerSets = layout.Add<MarkerSetInfo>( m_markerSets.size() );
 		const auto markers = layout.Add<MarkerInfo>( m_markers.size() );
 		const auto ranges = layout.Add<RangeInfo>( m_ranges.size() );
-		const auto restBlendShapeWeights = layout.Add<float>( m_blendShapeCount );
 		const auto randomSwitches = layout.Add<RandomSwitchInfo>( m_randomSwitches.size() );
 		const auto randomThresholds = layout.Add<float>( m_randomThresholds.size() );
 		const auto boneWeights = layout.Add<float>( m_boneWeights.size() );
@@ -1702,11 +1704,11 @@ private:
 		compiled.ranges = Copy( compiled, ranges, m_ranges );
 		compiled.rangeCount = static_cast<uint32_t>( m_ranges.size() );
 		compiled.rangeStateCount = m_rangeStateCount;
-		compiled.restBlendShapeWeights = Copy( compiled, restBlendShapeWeights, std::vector<float>( m_blendShapeCount, 0.f ) );
 		compiled.randomSwitches = Copy( compiled, randomSwitches, m_randomSwitches );
 		compiled.randomSwitchCount = static_cast<uint32_t>( m_randomSwitches.size() );
 		compiled.randomThresholds = Copy( compiled, randomThresholds, m_randomThresholds );
 		compiled.boneWeights = Copy( compiled, boneWeights, m_boneWeights );
+		compiled.blendShapeDefaultWeights = std::move( m_blendShapeDefaultWeights );
 		compiled.stateMachines = Copy( compiled, stateMachines, m_stateMachines );
 		compiled.stateMachineCount = static_cast<uint32_t>( m_stateMachines.size() );
 		compiled.states = Copy( compiled, states, m_states );
@@ -1836,17 +1838,23 @@ uint32_t FindBlendShape( const std::vector<std::string>& blendShapeNames, std::s
 	return it != blendShapeNames.end() && *it == name ? static_cast<uint32_t>( it - blendShapeNames.begin() ) : can::NO_INDEX;
 }
 
-void BindAnimationCurves( const Animation& animation, const Skeleton* skeleton, const std::vector<std::string>& blendShapeNames, std::vector<CurveBinding<Vector3>>& vectorCurves, std::vector<CurveBinding<Vector4>>& quaternionCurves, std::vector<CurveBinding<float>>& blendShapeCurves )
+void BindAnimationCurves( const Animation& animation, const Skeleton* skeleton, const std::vector<std::string>& blendShapeNames, std::vector<CurveBinding<Vector3>>& vectorCurves, std::vector<CurveBinding<Vector4>>& quaternionCurves, std::vector<CurveBinding<float>>& blendShapeCurves, std::vector<UnboundBlendShapeCurve>* unboundBlendShapeCurves )
 {
 	for( const auto& channel : animation.channels )
 	{
 		if( IsBlendShapeChannel( animation, channel ) )
 		{
-			const auto shape = FindBlendShape( blendShapeNames, ToStdStringView( channel.target ) );
+			const auto name = ToStdStringView( channel.target );
+			const auto shape = FindBlendShape( blendShapeNames, name );
+			const auto& curve = animation.curves[channel.curveIndex];
+			const CurveBinding<float> binding{ GetKnotStream( curve ), GetValueStream<float>( curve ), curve.interpolation, false, shape == can::NO_INDEX ? 0u : shape };
 			if( shape != can::NO_INDEX )
 			{
-				const auto& curve = animation.curves[channel.curveIndex];
-				blendShapeCurves.push_back( { GetKnotStream( curve ), GetValueStream<float>( curve ), curve.interpolation, false, shape } );
+				blendShapeCurves.push_back( binding );
+			}
+			else if( unboundBlendShapeCurves != nullptr )
+			{
+				unboundBlendShapeCurves->push_back( { name, binding } );
 			}
 			continue;
 		}
@@ -2002,7 +2010,6 @@ InstanceLayout ComputeInstanceLayout( const CompiledNetwork& compiled )
 	result.opWeights = layout.Add<float>( compiled.poseOpCount );
 	result.syncGroups = layout.Add<SyncGroupState>( compiled.syncGroupCount );
 	result.poseSlots = layout.Add<Transform>( static_cast<size_t>( compiled.poseSlotCount ) * compiled.boneCount );
-	result.blendShapeSlots = layout.Add<float>( static_cast<size_t>( compiled.poseSlotCount ) * compiled.blendShapeCount );
 	// Networks without markers don't track events
 	result.sampleEventStates = layout.Add<SampleEventState>( compiled.markerSetCount > 0 ? compiled.sampleCount : 0 );
 	result.rangeStates = layout.Add<uint8_t>( compiled.rangeStateCount );

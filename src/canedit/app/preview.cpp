@@ -324,6 +324,15 @@ void PreviewController::ApplyPose( const cmf::AnimationNetworkBuilder& builder )
 	{
 		m_instance->GetPose( m_pose );
 		blendShapeWeights = m_instance->GetBlendShapeWeights();
+		// Runtime animations can add blend shapes to the instance
+		if( m_instance->GetBlendShapeCount() != m_blendShapeNames.size() )
+		{
+			m_blendShapeNames.clear();
+			for( uint32_t i = 0; i < m_instance->GetBlendShapeCount(); ++i )
+			{
+				m_blendShapeNames.emplace_back( m_instance->GetBlendShapeName( i ) );
+			}
+		}
 	}
 	else if( const auto* skeleton = builder.GetSkeleton() )
 	{

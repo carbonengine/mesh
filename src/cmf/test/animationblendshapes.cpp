@@ -7,7 +7,9 @@
 #include "networktestutils.h"
 
 #include <cstring>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace networktest
@@ -23,9 +25,13 @@ constexpr float ONE_AND_HALF = 1.5f;
 constexpr const char* SMILE_ANIMATION = "SmileAnimation";
 constexpr const char* BLINK_ANIMATION = "BlinkAnimation";
 constexpr const char* JAW_ANIMATION = "JawAnimation";
+constexpr const char* FROWN_ANIMATION = "FrownAnimation";
 constexpr const char* BLINK = "blink";
 constexpr const char* JAW = "jaw";
 constexpr const char* SMILE = "smile";
+constexpr const char* FROWN = "frown";
+constexpr const char* RUNTIME_NODE = "Runtime";
+constexpr const char* OUTER_RUNTIME_NODE = "Outer";
 
 /** Returns the sorted names of the blend shapes of the test animations. */
 std::vector<std::string> AllShapes()
@@ -44,7 +50,8 @@ void ExpectOk( const cmf::ValidationResult& result )
 /** Adds animations with blend shape channels to the test asset:
 * - SmileAnimation: smile goes from 0 to 1 over ANIMATION_DURATION, and the Child bone moves like in Move.
 * - BlinkAnimation: blink goes from 0 to 1 over ANIMATION_DURATION, smile stays at BLINK_SMILE_WEIGHT.
-* - JawAnimation: jaw stays at 1; it has no bone channels. */
+* - JawAnimation: jaw stays at 1; it has no bone channels.
+* - FrownAnimation: frown stays at 1 and jaw at 0.5; it has no bone channels. */
 void AddBlendShapeAnimations( TestAsset& asset )
 {
 	auto& allocator = asset.allocator;
@@ -89,10 +96,14 @@ void AddBlendShapeAnimations( TestAsset& asset )
 	addWeights( blink, SMILE, BLINK_SMILE_WEIGHT, BLINK_SMILE_WEIGHT );
 	auto jaw = makeAnimation( JAW_ANIMATION );
 	addWeights( jaw, JAW, 1.f, 1.f );
+	auto frown = makeAnimation( FROWN_ANIMATION );
+	addWeights( frown, FROWN, 1.f, 1.f );
+	addWeights( frown, JAW, HALF, HALF );
 	auto animations = cmf::Modify( asset.data.animations, allocator );
 	animations.push_back( smile );
 	animations.push_back( blink );
 	animations.push_back( jaw );
+	animations.push_back( frown );
 }
 
 /** Builds a network with the builder, saves it and loads it as a runtime network. */
@@ -172,6 +183,61 @@ struct BlendShapeFixture : public ::testing::Test
 			names.emplace_back( network.GetBlendShapeName( i ) );
 		}
 		return names;
+	}
+
+	/** Adds a RuntimeAnimation node playing over an input. */
+	cmf::AnimationNodeId AddRuntimeNode( cmf::AnimationNodeId input, const char* name = RUNTIME_NODE )
+	{
+		const auto runtime = graph.AddNode( cmf::AnimationNodeType::RuntimeAnimation );
+		ExpectOk( graph.SetRuntimeAnimationName( runtime, name ) );
+		Connect( input, runtime, 0 );
+		return runtime;
+	}
+
+	/** Prepares an animation of the test asset for the RuntimeAnimation nodes of the network. */
+	[[nodiscard]] std::shared_ptr<const cmf::RuntimeAnimation> Prepare( std::string_view name ) const
+	{
+		for( const auto& animation : asset.data.animations )
+		{
+			if( cmf::ToStdStringView( animation.name ) == name )
+			{
+				auto prepared = network.PrepareRuntimeAnimation( animation );
+				EXPECT_NE( prepared, nullptr );
+				return prepared;
+			}
+		}
+		ADD_FAILURE() << "No animation " << name;
+		return nullptr;
+	}
+
+	/** Plays an animation of the test asset in a loop on a RuntimeAnimation node, at full weight at once. */
+	void Play( cmf::AnimationNetworkInstance& instance, std::string_view animation, const char* node = RUNTIME_NODE ) const
+	{
+		cmf::AnimationNetworkInstance::RuntimeAnimationSettings settings;
+		settings.loop = true;
+		EXPECT_TRUE( instance.PlayRuntimeAnimation( node, Prepare( animation ), settings ) );
+	}
+
+	/** Returns the evaluated weight of a blend shape of an instance, including the blend shapes runtime animations
+	* added, or -1 if the instance doesn't have it. */
+	[[nodiscard]] static float GetInstanceWeight( const cmf::AnimationNetworkInstance& instance, std::string_view name )
+	{
+		const auto* weights = instance.GetBlendShapeWeights();
+		for( uint32_t i = 0; i < instance.GetBlendShapeCount(); ++i )
+		{
+			if( instance.GetBlendShapeName( i ) == name )
+			{
+				return weights == nullptr ? -1.f : weights[i];
+			}
+		}
+		return -1.f;
+	}
+
+	/** Updates an instance by time and evaluates it. */
+	static void UpdateAndEvaluate( cmf::AnimationNetworkInstance& instance, float time )
+	{
+		instance.Update( time );
+		EXPECT_TRUE( instance.Evaluate() );
 	}
 
 	/** Creates an instance, updates it by time and evaluates it. */
@@ -483,4 +549,123 @@ TEST_F( BlendShapeFixture, WeightSettersRequireTheRightNodeType )
 	EXPECT_FALSE( graph.SetMaskBlendShapeWeight( sample, 0.f ) );
 }
 
+TEST_F( BlendShapeFixture, RuntimeAnimationsAddBlendShapesToTheirInstance )
+{
+	LoadNetwork( AddRuntimeNode( AddSample( BLINK_ANIMATION ) ) );
+	cmf::AnimationNetworkInstance instance( network );
+	cmf::AnimationNetworkInstance other( network );
+	ASSERT_EQ( instance.GetBlendShapeCount(), 2u );
+	Play( instance, JAW_ANIMATION );
+	// Play takes effect in the next update
+	EXPECT_EQ( instance.GetBlendShapeCount(), 2u );
+	UpdateAndEvaluate( instance, 1.f );
+	ASSERT_EQ( instance.GetBlendShapeCount(), 3u );
+	EXPECT_EQ( instance.GetBlendShapeName( 0 ), BLINK );
+	EXPECT_EQ( instance.GetBlendShapeName( 1 ), SMILE );
+	EXPECT_EQ( instance.GetBlendShapeName( 2 ), JAW );
+	EXPECT_EQ( instance.GetBlendShapeName( 3 ), "" );
+	EXPECT_NEAR( GetInstanceWeight( instance, JAW ), 1.f, EPSILON );
+	// The blend shapes the animation doesn't animate keep the pose input
+	EXPECT_NEAR( GetInstanceWeight( instance, BLINK ), HALF, EPSILON );
+	EXPECT_NEAR( GetInstanceWeight( instance, SMILE ), BLINK_SMILE_WEIGHT, EPSILON );
+	// The network and the other instances don't change
+	EXPECT_EQ( network.GetBlendShapeCount(), 2u );
+	UpdateAndEvaluate( other, 1.f );
+	EXPECT_EQ( other.GetBlendShapeCount(), 2u );
+}
+
+TEST_F( BlendShapeFixture, AddedBlendShapesKeepTheirIndices )
+{
+	LoadNetwork( AddRuntimeNode( AddSample( BLINK_ANIMATION ) ) );
+	cmf::AnimationNetworkInstance instance( network );
+	Play( instance, JAW_ANIMATION );
+	UpdateAndEvaluate( instance, HALF );
+	Play( instance, FROWN_ANIMATION );
+	UpdateAndEvaluate( instance, HALF );
+	ASSERT_EQ( instance.GetBlendShapeCount(), 4u );
+	EXPECT_EQ( instance.GetBlendShapeName( 2 ), JAW );
+	EXPECT_EQ( instance.GetBlendShapeName( 3 ), FROWN );
+	EXPECT_NEAR( GetInstanceWeight( instance, JAW ), HALF, EPSILON );
+	EXPECT_NEAR( GetInstanceWeight( instance, FROWN ), 1.f, EPSILON );
+	// The added blend shapes stay after the animations stop, with weight 0
+	EXPECT_TRUE( instance.StopRuntimeAnimation( RUNTIME_NODE, 0.f ) );
+	UpdateAndEvaluate( instance, HALF );
+	EXPECT_FALSE( instance.IsRuntimeAnimationPlaying( RUNTIME_NODE ) );
+	ASSERT_EQ( instance.GetBlendShapeCount(), 4u );
+	EXPECT_EQ( GetInstanceWeight( instance, JAW ), 0.f );
+	EXPECT_EQ( GetInstanceWeight( instance, FROWN ), 0.f );
+	Play( instance, JAW_ANIMATION );
+	UpdateAndEvaluate( instance, HALF );
+	EXPECT_EQ( instance.GetBlendShapeCount(), 4u );
+	EXPECT_NEAR( GetInstanceWeight( instance, JAW ), 1.f, EPSILON );
+}
+
+TEST_F( BlendShapeFixture, BoneWeightsApplyTheirDefaultWeightToAddedBlendShapes )
+{
+	// The network animates no blend shapes; the runtime animation adds all of them
+	const auto weights = graph.AddNode( cmf::AnimationNodeType::BoneWeights );
+	ExpectOk( graph.SetBoneWeights( weights, {}, 1.f ) );
+	ExpectOk( graph.SetBlendShapeWeights( weights, { { JAW, HALF } }, QUARTER ) );
+	const auto rest = graph.AddNode( cmf::AnimationNodeType::RestPose );
+	const auto blend = AddBlend( rest, AddRuntimeNode( graph.AddNode( cmf::AnimationNodeType::RestPose ) ), 1.f );
+	Connect( weights, blend, 3 );
+	LoadNetwork( blend );
+	ASSERT_EQ( network.GetBlendShapeCount(), 0u );
+	cmf::AnimationNetworkInstance instance( network );
+	Play( instance, JAW_ANIMATION );
+	UpdateAndEvaluate( instance, 1.f );
+	// The weight listed for jaw isn't kept, because the network doesn't animate jaw
+	EXPECT_NEAR( GetInstanceWeight( instance, JAW ), QUARTER, EPSILON );
+}
+
+TEST_F( BlendShapeFixture, AdditiveBlendAddsAddedBlendShapes )
+{
+	const auto additive = graph.AddNode( cmf::AnimationNodeType::AdditiveBlend );
+	Connect( AddSample( BLINK_ANIMATION ), additive, 0 );
+	Connect( graph.AddNode( cmf::AnimationNodeType::RestPose ), additive, 1 );
+	Connect( AddRuntimeNode( graph.AddNode( cmf::AnimationNodeType::RestPose ) ), additive, 2 );
+	ExpectOk( graph.SetInputConstant( { additive, 3 }, HALF ) );
+	LoadNetwork( additive );
+	cmf::AnimationNetworkInstance instance( network );
+	Play( instance, JAW_ANIMATION );
+	UpdateAndEvaluate( instance, 1.f );
+	EXPECT_NEAR( GetInstanceWeight( instance, JAW ), HALF, EPSILON );
+	EXPECT_NEAR( GetInstanceWeight( instance, BLINK ), HALF, EPSILON );
+}
+
+TEST_F( BlendShapeFixture, AdditiveBlend1DKeepsTheAddedBlendShapesOfItsPose )
+{
+	const auto node = graph.AddNode( cmf::AnimationNodeType::AdditiveBlend1D );
+	cmf::AnimationAdditiveBlend1DSettings settings;
+	cmf::AnimationAdditiveBlend1DEntry entry;
+	entry.assetPath = ASSET_PATH;
+	entry.animationName = BLINK_ANIMATION;
+	entry.basePose = cmf::AnimationAdditiveBasePose::AnimationFrame;
+	entry.baseTime = HALF;
+	settings.entries = { entry };
+	ExpectOk( graph.SetAdditiveBlend1D( node, settings ) );
+	Connect( AddRuntimeNode( graph.AddNode( cmf::AnimationNodeType::RestPose ) ), node, 3 );
+	ExpectOk( graph.SetInputConstant( { node, 4 }, 1.f ) );
+	LoadNetwork( node );
+	cmf::AnimationNetworkInstance instance( network );
+	Play( instance, JAW_ANIMATION );
+	UpdateAndEvaluate( instance, ONE_AND_HALF );
+	// The Blink animation and its base frame don't animate jaw, so they add nothing to it
+	EXPECT_NEAR( GetInstanceWeight( instance, JAW ), 1.f, EPSILON );
+	EXPECT_NEAR( GetInstanceWeight( instance, BLINK ), HALF, EPSILON );
+}
+
+TEST_F( BlendShapeFixture, AnimationsHideTheirInputOnlyWithAllAddedBlendShapes )
+{
+	// Jaw animates every bone and blend shape of the network, but not the frown blend shape the inner node adds
+	builder.SetSkeleton( "", "" );
+	const auto inner = AddRuntimeNode( AddSample( JAW_ANIMATION ) );
+	LoadNetwork( AddRuntimeNode( inner, OUTER_RUNTIME_NODE ) );
+	cmf::AnimationNetworkInstance instance( network );
+	Play( instance, FROWN_ANIMATION );
+	Play( instance, JAW_ANIMATION, OUTER_RUNTIME_NODE );
+	UpdateAndEvaluate( instance, 1.f );
+	EXPECT_NEAR( GetInstanceWeight( instance, JAW ), 1.f, EPSILON );
+	EXPECT_NEAR( GetInstanceWeight( instance, FROWN ), 1.f, EPSILON );
+}
 }

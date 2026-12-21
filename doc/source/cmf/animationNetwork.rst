@@ -192,7 +192,8 @@ channels whose target type is ``cmf::AnimationChannelTargetType::MorphTarget`` a
 named by their ``target``; their curves must have one value per key. The set of blend shapes isn't declared anywhere:
 when a network is prepared for evaluation, it collects the blend shapes of all animations of its nodes, including the
 nodes of referenced networks and nodes that don't contribute to the pose at the moment. The names are sorted, so the
-index of a blend shape only depends on the set of names.
+index of a blend shape only depends on the set of names. Runtime animations can add more blend shapes to an instance
+(see `Blend Shapes of Runtime Animations`_).
 
 Every node that produces a pose treats the blend shape weights like the bone transforms:
 
@@ -215,19 +216,24 @@ A network doesn't need a skeleton: a network without one, for example a facial n
 animates blend shapes. Its BoneWeights nodes only weight blend shapes, and its NamedBoneWeights nodes weight all
 bones fully, like with a missing mask.
 
-The blend shapes are matched to the morph targets of meshes (``cmf::MorphTarget::name``) by name. Map them once,
-when the network is ready, and apply the weights every frame:
+The blend shapes are matched to the morph targets of meshes (``cmf::MorphTarget::name``) by name. Map them when the
+number of blend shapes of the instance changes, which only happens when runtime animations add blend shapes, and
+apply the weights every frame:
 
 .. code-block:: cpp
 
-    // Once: the morph target of the mesh for each blend shape of the network
+    // Kept with the instance: the morph target of the mesh for each blend shape of the instance
     std::vector<uint32_t> morphIndices;
-    for( uint32_t i = 0; i < network.GetBlendShapeCount(); ++i )
-    {
-        morphIndices.push_back( FindMorphTarget( mesh, network.GetBlendShapeName( i ) ) );
-    }
 
     // Every frame, after Update and Evaluate
+    if( morphIndices.size() != instance.GetBlendShapeCount() )
+    {
+        // The blend shapes keep their indices, so only the new ones need to be mapped
+        for( uint32_t i = static_cast<uint32_t>( morphIndices.size() ); i < instance.GetBlendShapeCount(); ++i )
+        {
+            morphIndices.push_back( FindMorphTarget( mesh, instance.GetBlendShapeName( i ) ) );
+        }
+    }
     if( const float* weights = instance.GetBlendShapeWeights() )
     {
         for( uint32_t i = 0; i < instance.GetBlendShapeCount(); ++i )
@@ -1151,8 +1157,9 @@ any number of instances by the name of the node:
     instance.StopRuntimeAnimation( upperBody, 0.3f );
 
 Preparing binds the curves of the animation to the bones and blend shapes of the network by name; curves of unknown
-bones and blend shapes are ignored. It returns nullptr, with a warning, if the network isn't ready or the animation
-animates none of its bones and blend shapes. With a CAM file, the markers of the entry named like the animation are
+bones are ignored, and blend shapes the network doesn't animate are added to the instances that play the animation
+(see `Blend Shapes of Runtime Animations`_). It returns nullptr, with a warning, if the network isn't ready or the
+animation animates none of its bones and no blend shape. With a CAM file, the markers of the entry named like the animation are
 used; without such an entry the animation plays without markers, with a warning. A prepared animation doesn't change,
 so instances on several threads can play it at the same time. It only fits the network that prepared it, until the
 network loads another file: ``PlayRuntimeAnimation`` rejects other animations and returns false.
@@ -1179,6 +1186,27 @@ Playback follows these rules:
 ``IsRuntimeAnimationPlaying`` tells whether a node plays an animation, including one that is fading in or out or
 starts at the next update, and ``AnimationNetworkDebugView::GetRuntimeAnimationState`` returns the animation a node started last with its local
 time and weight. The instance keeps a reference to the animations it plays until they have faded out.
+
+Blend Shapes of Runtime Animations
+""""""""""""""""""""""""""""""""""
+
+A runtime animation can animate blend shapes that no animation of the network animates, for example a facial
+animation chosen by the game. Each instance that plays such an animation adds these blend shapes to its pose, after
+the blend shapes of the network; the network itself doesn't change, so preparing an animation stays free of side
+effects and instances on other threads aren't affected.
+
+* The blend shapes are added in the ``Update`` that starts the animation, in the order they are first played. They
+  keep their index from then on and are never removed: after the animation fades out, their weight is 0 again.
+  ``AnimationNetworkInstance::GetBlendShapeCount`` and ``GetBlendShapeName`` describe the blend shapes of the
+  instance; ``AnimationNetwork::GetBlendShapeCount`` and ``GetBlendShapeName`` only the ones of the network.
+* Everywhere else in the network the added blend shapes have weight 0: in the animations of other nodes, in the rest
+  pose and in the base poses of additive blend spaces. Blends and additive blends treat them like the other blend
+  shapes.
+* BoneWeights and NamedBoneWeights inputs give them the weight they give to the blend shapes they don't list: the
+  default blend shape weight of a BoneWeights node, the blend shape weight of a NamedBoneWeights node. Weights listed
+  by name for blend shapes the network doesn't animate are still ignored.
+* An animation that animates every bone and blend shape of the network hides the pose input of its node only if it
+  also animates every blend shape that was added to the instance.
 
 Marker Events
 ^^^^^^^^^^^^^
@@ -1332,15 +1360,17 @@ Memory and Threads
 * A loaded network keeps the file buffer and one entry per referenced asset. When it becomes ready, it prepares the
   evaluation data that all its instances share in a single allocation. Expressions are compiled to bytecode by the
   parser, which uses one allocation per expression.
-* An instance makes one allocation in its constructor. ``Update`` and ``Evaluate`` don't allocate memory. The memory
+* An instance allocates its memory in its constructor. ``Update`` and ``Evaluate`` don't allocate memory. The memory
   of an instance holds the parameter values, the playheads, curve evaluation caches and the intermediate poses;
   intermediate poses share memory when they are not needed at the same time.
 * Instances of networks that play animations with markers also keep an event buffer. ``Update`` grows it while it is
   too small for the events of an update and reuses it afterwards, so it stops allocating once it has seen the busiest
   update. Listeners are stored in the instance; adding them allocates.
 * The first ``Update`` that plays a runtime animation on a node allocates the curve caches and range states of the
-  animation, and reuses them for animations that need no more. ``PlayRuntimeAnimation`` and ``StopRuntimeAnimation``
-  don't allocate. ``PrepareRuntimeAnimation`` allocates the bindings of the animation.
+  animation, and reuses them for animations that need no more. An ``Update`` that adds blend shapes to the instance
+  (see `Blend Shapes of Runtime Animations`_) reallocates the blend shape weights of its poses.
+  ``PlayRuntimeAnimation`` and ``StopRuntimeAnimation`` don't allocate. ``PrepareRuntimeAnimation`` allocates the
+  bindings of the animation.
 * Instances of the same network can be used on different threads at the same time. A single instance must not be
   used by several threads at once.
 * The network must outlive its instances. Loading another file into a network invalidates its instances

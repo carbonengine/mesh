@@ -567,7 +567,6 @@ struct InstanceLayout
 	size_t opWeights = 0;
 	size_t syncGroups = 0;
 	size_t poseSlots = 0;
-	size_t blendShapeSlots = 0;
 	size_t sampleEventStates = 0;
 	size_t rangeStates = 0;
 	size_t rangeCounts = 0;
@@ -587,8 +586,6 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	* its bone transforms (see AnimationNetwork::GetBlendShapeName). */
 	std::vector<std::string> blendShapeNames;
 	uint32_t blendShapeCount = 0;
-	/** Blend shape weights of the rest pose: blendShapeCount zeros. */
-	const float* restBlendShapeWeights = nullptr;
 	const can::Parameter* parameters = nullptr;
 
 	/** Float slots: parameters, then constants, then expression results and copies, then the state time of each state
@@ -668,6 +665,9 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	/** Bone weight arrays, GetWeightStride() values each: the weights of the bones followed by the weights of the
 	* blend shapes. */
 	const float* boneWeights = nullptr;
+	/** Weight of each bone weight array for blend shapes the network doesn't animate, which runtime animations add to
+	* instances: the weight the array gives to blend shapes it doesn't list. */
+	std::vector<float> blendShapeDefaultWeights;
 
 	InstanceLayout instanceLayout;
 
@@ -703,8 +703,13 @@ struct RuntimeAnimationData
 	std::vector<CurveBinding<Vector3>> vectorCurves;
 	std::vector<CurveBinding<Vector4>> quaternionCurves;
 	std::vector<CurveBinding<float>> blendShapeCurves;
-	/** The animation animates every bone and every blend shape of the network, so it hides its pose input completely
-	* at full weight. */
+	/** Names of the blend shapes the animation animates that the network doesn't; instances that play the animation
+	* add them. The names point into the animation. */
+	std::vector<std::string_view> extraBlendShapeNames;
+	/** Curves of the blend shapes in extraBlendShapeNames; their bone is an index in extraBlendShapeNames. */
+	std::vector<CurveBinding<float>> extraBlendShapeCurves;
+	/** The animation animates every bone and every blend shape of the network. It hides its pose input completely at
+	* full weight if it also animates every blend shape that runtime animations added to the instance. */
 	bool coversPose = false;
 	/** Markers of the animation, or nullptr if it is played without markers. */
 	const cam::AnimationMarkers* markers = nullptr;
@@ -721,10 +726,18 @@ struct RuntimeAnimationData
 /** Returns the index of a blend shape in sorted blend shape names, or can::NO_INDEX. */
 uint32_t FindBlendShape( const std::vector<std::string>& blendShapeNames, std::string_view name );
 
+/** A blend shape curve of an animation that isn't bound to a blend shape, with the name of its blend shape. */
+struct UnboundBlendShapeCurve
+{
+	std::string_view name;
+	CurveBinding<float> curve;
+};
+
 /** Binds the curves of an animation to the bones of a skeleton (which may be nullptr) and to the blend shapes of the
-* sorted blend shape names, appending them to the curve arrays. Channels of bones and blend shapes that are not found
-* are ignored. */
-void BindAnimationCurves( const Animation& animation, const Skeleton* skeleton, const std::vector<std::string>& blendShapeNames, std::vector<CurveBinding<Vector3>>& vectorCurves, std::vector<CurveBinding<Vector4>>& quaternionCurves, std::vector<CurveBinding<float>>& blendShapeCurves );
+* sorted blend shape names, appending them to the curve arrays. Channels of bones that are not found are ignored, and
+* so are channels of blend shapes that are not found unless unboundBlendShapeCurves is given: they are appended to it,
+* with bone set to 0. */
+void BindAnimationCurves( const Animation& animation, const Skeleton* skeleton, const std::vector<std::string>& blendShapeNames, std::vector<CurveBinding<Vector3>>& vectorCurves, std::vector<CurveBinding<Vector4>>& quaternionCurves, std::vector<CurveBinding<float>>& blendShapeCurves, std::vector<UnboundBlendShapeCurve>* unboundBlendShapeCurves = nullptr );
 
 /** Returns true for channels animating a blend shape weight with a scalar curve. */
 bool IsBlendShapeChannel( const Animation& animation, const AnimationChannel& channel );

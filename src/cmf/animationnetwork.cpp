@@ -980,10 +980,23 @@ std::shared_ptr<const RuntimeAnimation> AnimationNetwork::PrepareRuntimeAnimatio
 	data->loadId = m_loadId;
 	data->name = name;
 	data->duration = std::max( animation.duration, 0.f );
-	detail::BindAnimationCurves( animation, compiled.skeleton, compiled.blendShapeNames, data->vectorCurves, data->quaternionCurves, data->blendShapeCurves );
-	if( data->vectorCurves.empty() && data->quaternionCurves.empty() && data->blendShapeCurves.empty() )
+	std::vector<detail::UnboundBlendShapeCurve> unbound;
+	detail::BindAnimationCurves( animation, compiled.skeleton, compiled.blendShapeNames, data->vectorCurves, data->quaternionCurves, data->blendShapeCurves, &unbound );
+	// Blend shapes the network doesn't animate are added to the instances that play the animation
+	for( const auto& [shapeName, curve] : unbound )
 	{
-		warn( "Animation '" + std::string( name ) + "' animates no bone and no blend shape of the network" );
+		const auto it = std::find( data->extraBlendShapeNames.begin(), data->extraBlendShapeNames.end(), shapeName );
+		const auto index = static_cast<uint32_t>( it - data->extraBlendShapeNames.begin() );
+		if( it == data->extraBlendShapeNames.end() )
+		{
+			data->extraBlendShapeNames.push_back( shapeName );
+		}
+		data->extraBlendShapeCurves.push_back( curve );
+		data->extraBlendShapeCurves.back().bone = index;
+	}
+	if( data->vectorCurves.empty() && data->quaternionCurves.empty() && data->blendShapeCurves.empty() && data->extraBlendShapeCurves.empty() )
+	{
+		warn( "Animation '" + std::string( name ) + "' animates no bone of the network and no blend shape" );
 		return nullptr;
 	}
 

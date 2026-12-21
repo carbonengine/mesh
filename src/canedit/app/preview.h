@@ -110,8 +110,9 @@ public:
 	void DrawEventLog();
 	/** Problems of the preview itself, such as preview meshes that failed to load. */
 	[[nodiscard]] const std::vector<std::string>& GetModelErrors() const;
-	/** Names of the blend shapes animated by the network, sorted. They are kept from the last network that could be
-	* evaluated while the network can't be. */
+	/** Names of the blend shapes of the preview instance: the ones animated by the network, sorted, followed by the
+	* ones runtime animations added. They are kept from the last network that could be evaluated while the network
+	* can't be. */
 	[[nodiscard]] const std::vector<std::string>& GetBlendShapeNames() const;
 
 	/** Preview values of the control parameters, by name. */
