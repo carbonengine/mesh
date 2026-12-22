@@ -13,10 +13,329 @@
 #include <numeric>
 #include <set>
 #include <type_traits>
+#include <utility>
 #include <variant>
 
 namespace cmf
 {
+namespace detail
+{
+/** Implementation of AnimationGraphBuilder; the public methods have the same meaning as those of
+* AnimationGraphBuilder, with the graphs and the network builder given as their implementations. The implementation
+* owns the AnimationGraphBuilder object handed out for it. */
+class AnimationGraphBuilderImpl
+{
+public:
+	static constexpr uint32_t INVALID_INDEX = AnimationGraphBuilder::INVALID_INDEX;
+
+	~AnimationGraphBuilderImpl() = default;
+	AnimationGraphBuilderImpl( const AnimationGraphBuilderImpl& ) = delete;
+	AnimationGraphBuilderImpl( AnimationGraphBuilderImpl&& ) = delete;
+	AnimationGraphBuilderImpl& operator=( const AnimationGraphBuilderImpl& ) = delete;
+	AnimationGraphBuilderImpl& operator=( AnimationGraphBuilderImpl&& ) = delete;
+
+	/** Returns the object handed out for the graph. */
+	[[nodiscard]] AnimationGraphBuilder& GetFacade();
+	[[nodiscard]] const AnimationGraphBuilder& GetFacade() const;
+
+	template <typename T>
+	[[nodiscard]] const T* GetSettings( AnimationNodeId node ) const
+	{
+		const auto* data = GetNode( node );
+		return data ? std::get_if<T>( &data->settings ) : nullptr;
+	}
+
+	AnimationNodeId AddNode( AnimationNodeType type );
+	bool RemoveNode( AnimationNodeId node );
+	[[nodiscard]] bool IsValid( AnimationNodeId node ) const;
+	[[nodiscard]] std::vector<AnimationNodeId> GetNodes() const;
+	[[nodiscard]] const AnimationNode* GetNode( AnimationNodeId node ) const;
+	[[nodiscard]] AnimationNodeId GetOutputNode() const;
+	[[nodiscard]] const std::vector<AnimationNodeId>& GetInterfaceInputs() const;
+	[[nodiscard]] const std::vector<AnimationNodeId>& GetInterfaceOutputs() const;
+	[[nodiscard]] const AnimationGraphBuilderImpl* GetParent() const;
+	[[nodiscard]] bool HasInterface() const;
+	[[nodiscard]] const AnimationNetworkBuilderImpl& GetNetwork() const;
+	ValidationResult SetNodeName( AnimationNodeId node, std::string_view name );
+	[[nodiscard]] uint32_t GetInputCount( AnimationNodeId node ) const;
+	[[nodiscard]] uint32_t GetOutputCount( AnimationNodeId node ) const;
+	[[nodiscard]] AnimationSocketType GetInputType( AnimationSocketRef input ) const;
+	[[nodiscard]] AnimationSocketType GetOutputType( AnimationSocketRef output ) const;
+	[[nodiscard]] std::string GetInputName( AnimationSocketRef input ) const;
+	[[nodiscard]] AnimationValueKind GetInputValueKind( AnimationSocketRef input ) const;
+	[[nodiscard]] std::string GetOutputName( AnimationSocketRef output ) const;
+	ValidationResult Connect( AnimationSocketRef from, AnimationSocketRef to );
+	bool Disconnect( AnimationSocketRef to );
+	[[nodiscard]] std::optional<AnimationSocketRef> GetConnection( AnimationSocketRef to ) const;
+	[[nodiscard]] const std::vector<AnimationEdge>& GetEdges() const;
+	ValidationResult SetInputConstant( AnimationSocketRef input, float value );
+	ValidationResult SetAnimation( AnimationNodeId node, std::string_view assetPath, std::string_view animationName );
+	ValidationResult SetSyncGroup( AnimationNodeId node, std::string_view syncGroup );
+	ValidationResult SetSyncRole( AnimationNodeId node, AnimationSyncRole role );
+	ValidationResult SetNetworkReference( AnimationNodeId node, std::string_view networkPath );
+	ValidationResult SetReferenceInputs( AnimationNodeId node, std::vector<AnimationReferenceInput> inputs );
+	ValidationResult RefreshReferenceInputs( AnimationNodeId node );
+	ValidationResult SetReferenceInputOverridden( AnimationSocketRef input, bool overridden );
+	[[nodiscard]] bool AreReferenceInputsOutOfDate( AnimationNodeId node ) const;
+	ValidationResult SetBlend1D( AnimationNodeId node, AnimationBlend1DSettings settings );
+	ValidationResult SetBlend2D( AnimationNodeId node, AnimationBlend2DSettings settings );
+	ValidationResult SetAdditiveBlend1D( AnimationNodeId node, AnimationAdditiveBlend1DSettings settings );
+	ValidationResult SetAdditiveBlend2D( AnimationNodeId node, AnimationAdditiveBlend2DSettings settings );
+	ValidationResult SetRuntimeAnimationName( AnimationNodeId node, std::string_view name );
+	ValidationResult SetPoseInputCount( AnimationNodeId node, uint32_t count );
+	ValidationResult SetRandomWeights( AnimationNodeId node, std::vector<float> weights );
+	ValidationResult SetRerollOnActivate( AnimationNodeId node, bool reroll );
+	ValidationResult SetBoneMask( AnimationNodeId node, std::string_view maskName );
+	ValidationResult SetMaskCurveWeight( AnimationNodeId node, float weight );
+	ValidationResult SetBoneWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight );
+	ValidationResult SetCurveWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight );
+	ValidationResult SetExpression( AnimationNodeId node, std::string_view expression, std::vector<std::string> inputNames );
+	ValidationResult SetParameter( AnimationNodeId node, uint32_t parameterIndex );
+	ValidationResult SetInterfaceSocket( AnimationNodeId node, std::string_view name, AnimationSocketType type );
+	[[nodiscard]] AnimationGraphBuilderImpl* GetSubgraph( AnimationNodeId node );
+	[[nodiscard]] const AnimationGraphBuilderImpl* GetSubgraph( AnimationNodeId node ) const;
+	uint32_t AddState( AnimationNodeId node, std::string_view name );
+	ValidationResult RemoveState( AnimationNodeId node, uint32_t state );
+	ValidationResult SetStateName( AnimationNodeId node, uint32_t state, std::string_view name );
+	ValidationResult SetStartState( AnimationNodeId node, uint32_t state );
+	ValidationResult SetResumeOnActivate( AnimationNodeId node, bool resume );
+	uint32_t AddTransition( AnimationNodeId node, const AnimationTransition& transition );
+	ValidationResult SetTransition( AnimationNodeId node, uint32_t index, const AnimationTransition& transition );
+	ValidationResult RemoveTransition( AnimationNodeId node, uint32_t index );
+	[[nodiscard]] AnimationGraphBuilderImpl* GetStateGraph( AnimationNodeId node, uint32_t state );
+	[[nodiscard]] const AnimationGraphBuilderImpl* GetStateGraph( AnimationNodeId node, uint32_t state ) const;
+	[[nodiscard]] ValidationResult ValidateTransition( AnimationNodeId node, const AnimationTransition& transition ) const;
+
+private:
+	friend class AnimationNetworkBuilderImpl;
+
+	struct Slot
+	{
+		uint32_t generation = 0;
+		bool alive = false;
+		AnimationNode node;
+		std::unique_ptr<AnimationGraphBuilderImpl> subgraph;
+		/** Graphs of the states of a StateMachine node, in state index order. */
+		std::vector<std::unique_ptr<AnimationGraphBuilderImpl>> states;
+	};
+
+	AnimationGraphBuilderImpl( AnimationNetworkBuilderImpl& network, AnimationGraphBuilderImpl* parent, AnimationNodeId ownerNode, bool hasInterface );
+
+	/** Calls visitor for each graph contained in a slot: its subgraph and its state graphs. */
+	template <typename Visitor>
+	static void ForEachChildGraph( const Slot& slot, const Visitor& visitor )
+	{
+		if( slot.subgraph )
+		{
+			visitor( *slot.subgraph );
+		}
+		for( const auto& state : slot.states )
+		{
+			visitor( *state );
+		}
+	}
+	/** Replaces the contents of this empty graph with a copy of another graph, keeping node handles, and acquires the
+	* assets and networks the copied nodes reference. */
+	void CopyFrom( const AnimationGraphBuilderImpl& source );
+	/** Checks the parts of a transition that SetTransition requires to be valid: everything except the expression. */
+	[[nodiscard]] ValidationResult CheckTransition( AnimationNodeId node, const AnimationTransition& transition ) const;
+
+	Slot* FindSlot( AnimationNodeId node );
+	[[nodiscard]] const Slot* FindSlot( AnimationNodeId node ) const;
+	Slot* FindSlot( AnimationNodeId node, AnimationNodeType type, ValidationResult& result );
+	template <typename Settings>
+	ValidationResult SetBlendSpace( AnimationNodeId node, AnimationNodeType type, Settings settings );
+	[[nodiscard]] bool IsReachable( AnimationNodeId from, AnimationNodeId to ) const;
+	[[nodiscard]] static AnimationSocketType GetSocketType( const Slot& slot, uint32_t socket, bool input );
+	void RemoveEdgesIf( const std::function<bool( const AnimationEdge& )>& predicate );
+	void OnInterfaceSocketRemoved( bool input, uint32_t socket );
+	void OnInterfaceSocketChanged( bool input, uint32_t socket );
+	void ReleaseAssets();
+	void MarkModified();
+
+	AnimationNetworkBuilderImpl* m_network = nullptr;
+	AnimationGraphBuilderImpl* m_parent = nullptr;
+	AnimationNodeId m_ownerNode;
+	/** True for subgraphs, whose SubgraphInput and Output nodes are the sockets of their Subgraph node. False for the
+	* root graph and state graphs. */
+	bool m_hasInterface = false;
+	std::vector<Slot> m_slots;
+	std::vector<AnimationEdge> m_edges;
+	std::vector<AnimationNodeId> m_interfaceInputs;
+	std::vector<AnimationNodeId> m_interfaceOutputs;
+	AnimationGraphBuilder m_facade;
+};
+
+/** Implementation of AnimationNetworkBuilder; the public methods have the same meaning as those of
+* AnimationNetworkBuilder. */
+class AnimationNetworkBuilderImpl
+{
+public:
+	static constexpr uint32_t INVALID_PARAMETER = AnimationNetworkBuilder::INVALID_PARAMETER;
+	static constexpr uint32_t INVALID_SIGNAL = AnimationNetworkBuilder::INVALID_SIGNAL;
+
+	AnimationNetworkBuilderImpl( AnimationNetworkBuilder& owner, AnimationAssetLoader& loader );
+	~AnimationNetworkBuilderImpl();
+	AnimationNetworkBuilderImpl( const AnimationNetworkBuilderImpl& ) = delete;
+	AnimationNetworkBuilderImpl( AnimationNetworkBuilderImpl&& ) = delete;
+	AnimationNetworkBuilderImpl& operator=( const AnimationNetworkBuilderImpl& ) = delete;
+	AnimationNetworkBuilderImpl& operator=( AnimationNetworkBuilderImpl&& ) = delete;
+
+	/** Returns the network builder this implements. */
+	[[nodiscard]] const AnimationNetworkBuilder& GetFacade() const;
+
+	void SetSkeleton( std::string_view assetPath, std::string_view skeletonName );
+	[[nodiscard]] const std::string& GetSkeletonPath() const;
+	[[nodiscard]] const std::string& GetSkeletonName() const;
+	[[nodiscard]] const Skeleton* GetSkeleton() const;
+	ValidationResult EmbedAsset( std::string_view assetPath, std::vector<uint8_t> file );
+	bool RemoveEmbeddedAsset( std::string_view assetPath );
+	[[nodiscard]] std::vector<std::string> GetEmbeddedAssetPaths() const;
+	[[nodiscard]] const std::vector<uint8_t>* GetEmbeddedAsset( std::string_view assetPath ) const;
+	void SetOwnPath( std::string_view assetPath );
+	[[nodiscard]] const std::string& GetOwnPath() const;
+	uint32_t AddParameter( const AnimationParameter& parameter );
+	ValidationResult SetParameter( uint32_t index, const AnimationParameter& parameter );
+	ValidationResult RemoveParameter( uint32_t index );
+	[[nodiscard]] uint32_t FindParameter( std::string_view name ) const;
+	[[nodiscard]] const std::vector<AnimationParameter>& GetParameters() const;
+	uint32_t AddSignal( const AnimationSignal& signal );
+	ValidationResult SetSignal( uint32_t index, const AnimationSignal& signal );
+	ValidationResult RemoveSignal( uint32_t index );
+	[[nodiscard]] uint32_t FindSignal( std::string_view name ) const;
+	[[nodiscard]] const std::vector<AnimationSignal>& GetSignals() const;
+	[[nodiscard]] ValidationResult ValidateSignalExpression( const std::vector<std::string>& argumentNames, std::string_view expression ) const;
+	bool SetMetadata( std::string_view key, std::string_view value );
+	bool RemoveMetadata( std::string_view key );
+	[[nodiscard]] const std::map<std::string, std::string, std::less<>>& GetMetadata() const;
+	[[nodiscard]] AnimationGraphBuilderImpl& GetRootGraph();
+	[[nodiscard]] const AnimationGraphBuilderImpl& GetRootGraph() const;
+	[[nodiscard]] bool HasPendingAssets() const;
+	[[nodiscard]] std::vector<std::string> GetErrors() const;
+	[[nodiscard]] std::vector<std::string> GetWarnings() const;
+	[[nodiscard]] bool IsReady() const;
+	[[nodiscard]] const cmf::Data* GetAssetData( std::string_view assetPath ) const;
+	[[nodiscard]] const cam::MarkerFile* GetAssetMarkers( std::string_view assetPath ) const;
+	[[nodiscard]] const Animation* GetAnimation( std::string_view assetPath, std::string_view animationName ) const;
+	[[nodiscard]] const can::NetworkData* GetReferencedNetwork( std::string_view networkPath ) const;
+	[[nodiscard]] ValidationResult Save( std::vector<uint8_t>& file ) const;
+	[[nodiscard]] std::vector<AnimationGraphLayout> GetSaveLayout() const;
+	[[nodiscard]] std::vector<AnimationGraphLayout> GetLayout() const;
+	void Clear();
+	void CopyFrom( const AnimationNetworkBuilderImpl& source );
+	[[nodiscard]] uint64_t GetGeneration() const;
+
+private:
+	friend class AnimationGraphBuilderImpl;
+	class Serializer;
+
+	enum class AssetState : uint8_t
+	{
+		Pending,
+		Loaded,
+		Failed,
+	};
+
+	struct AssetEntry
+	{
+		AssetState state = AssetState::Pending;
+		const cmf::Data* data = nullptr;
+		/** Contents of a loaded CAM file, or nullptr. Once it is set, the CMF file it references is requested too. */
+		const cam::MarkerFile* markers = nullptr;
+		uint32_t referenceCount = 0;
+		uint32_t requestId = 0;
+		bool embedded = false;
+	};
+
+	struct EmbeddedAsset
+	{
+		/** Original file contents, returned by GetEmbeddedAsset. */
+		std::vector<uint8_t> file;
+		/** Copy of the file with offsets converted to pointers; data or networks points into it. */
+		std::vector<uint8_t> loaded;
+		/** Contents of a CMF file, or nullptr. */
+		const cmf::Data* data = nullptr;
+		/** Contents of a CAN file, or nullptr. */
+		const can::Networks* networks = nullptr;
+	};
+
+	/** A CAN file referenced by a NetworkReference node, or by a network referenced by one. */
+	struct NetworkEntry
+	{
+		AssetState state = AssetState::Pending;
+		const can::Networks* networks = nullptr;
+		/** Why loading failed, if the builder knows it; the loader reports why it couldn't load a file. */
+		std::string error;
+		/** Number of NetworkReference nodes of this network referencing the file. */
+		uint32_t referenceCount = 0;
+		uint32_t requestId = 0;
+		bool embedded = false;
+		/** The file was requested from the loader and must be released. */
+		bool requested = false;
+	};
+
+	void AcquireAsset( const std::string& assetPath );
+	void ReleaseAsset( const std::string& assetPath );
+	void RequestFromLoader( const std::string& assetPath, AssetEntry& entry );
+	void ReleaseFromLoader( const std::string& assetPath, const AssetEntry& entry );
+	void RequestCmf( std::string_view path, uint32_t requestId );
+	[[nodiscard]] AssetEntry* FindRequest( uint32_t requestId );
+	void OnMarkersLoaded( uint32_t requestId, const cam::MarkerFile* markers );
+	void OnAssetLoaded( uint32_t requestId, const cmf::Data* data );
+	ValidationResult EmbedNetwork( const std::string& assetPath, std::vector<uint8_t> file );
+	void AcquireNetwork( const std::string& networkPath );
+	void ReleaseNetwork( const std::string& networkPath );
+	void LoadNetwork( const std::string& networkPath, NetworkEntry& entry );
+	void OnNetworkLoaded( uint32_t requestId, const can::Networks* networks );
+	void UpdateReferencedNetworks();
+	[[nodiscard]] std::vector<std::string> FindReferenceCycle( const std::string& networkPath ) const;
+	void ValidateNetworkReference( const AnimationGraphBuilderImpl& graph, AnimationNodeId id, const AnimationNetworkReferenceSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
+	void CollectProblems( std::vector<std::string>* errors, std::vector<std::string>* warnings ) const;
+	void ValidateNode( const AnimationGraphBuilderImpl& graph, AnimationNodeId id, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
+	void ValidateStateMachine( const AnimationGraphBuilderImpl& graph, AnimationNodeId id, const AnimationStateMachineSettings& settings, const std::string& prefix, std::vector<std::string>& errors ) const;
+	[[nodiscard]] ValidationResult ParseTransitionExpression( const std::string& expression, const std::vector<std::string>* argumentNames ) const;
+	[[nodiscard]] ValidationResult CheckSignal( uint32_t index, const AnimationSignal& signal ) const;
+	void ValidateSignals( std::vector<std::string>& errors ) const;
+	void ValidateAnimationAsset( const std::string& assetPath, const std::string& animationName, const std::string& prefix, std::vector<std::string>& warnings ) const;
+	template <typename Entry>
+	void ValidateBlendEntries( const std::vector<Entry>& entries, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
+	template <typename Entry>
+	void ValidateBlend1D( const AnimationBlend1DSettingsOf<Entry>& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
+	template <typename Entry>
+	void ValidateBlend2D( const AnimationBlend2DSettingsOf<Entry>& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
+	/** Adds the sync group members of a node: an AnimationSample node with a sync group, or the members in the loaded
+	* network played by a NetworkReference node. */
+	void CollectSyncGroupMembers( const AnimationGraphBuilderImpl& graph, AnimationNodeId id, const std::string& prefix, std::vector<detail::SyncGroupMember>& members ) const;
+	[[nodiscard]] bool IsParameterReferenced( uint32_t index ) const;
+	void ShiftParameterReferences( uint32_t removedIndex );
+	void ShiftSignalReferences( uint32_t removedIndex );
+	void MarkModified();
+
+	AnimationAssetLoader* m_loader = nullptr;
+	std::shared_ptr<bool> m_aliveToken;
+	std::map<std::string, AssetEntry, std::less<>> m_assets;
+	std::map<std::string, EmbeddedAsset, std::less<>> m_embeddedAssets;
+	/** CAN files referenced directly by NetworkReference nodes, or indirectly by the networks they reference. */
+	std::map<std::string, NetworkEntry, std::less<>> m_networks;
+	/** True while UpdateReferencedNetworks runs, so that loader callbacks don't start it again. */
+	bool m_updatingNetworks = false;
+	std::string m_ownPath;
+	uint32_t m_nextRequestId = 1;
+	std::string m_skeletonPath;
+	std::string m_skeletonName;
+	std::vector<AnimationParameter> m_parameters;
+	std::vector<AnimationSignal> m_signals;
+	std::map<std::string, std::string, std::less<>> m_metadata;
+	uint64_t m_generation = 1;
+	std::unique_ptr<AnimationGraphBuilderImpl> m_rootGraph;
+	/** The network builder this implements. */
+	AnimationNetworkBuilder* m_owner = nullptr;
+};
+}
+
+using GraphImpl = detail::AnimationGraphBuilderImpl;
+using NetworkImpl = detail::AnimationNetworkBuilderImpl;
+
 namespace
 {
 
@@ -82,7 +401,7 @@ void CollectReferencedSyncGroupMembers( const can::Networks& file, uint32_t netw
 	stack.pop_back();
 }
 
-detail::NodeShape GetShape( const AnimationNode& node )
+detail::NodeShape GetNodeShape( const AnimationNode& node )
 {
 	detail::NodeShape shape;
 	shape.type = node.type;
@@ -367,7 +686,7 @@ std::string GetStateLabel( const AnimationStateMachineSettings& settings, uint32
 
 /** Adds the graphs nested in a node, the graph of a Subgraph node or the state graphs of a StateMachine node, with their
 * names for problem reports. */
-void AddNestedGraphs( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& graphName, std::vector<std::pair<const AnimationGraphBuilder*, std::string>>& graphs )
+void AddNestedGraphs( const GraphImpl& graph, AnimationNodeId id, const std::string& graphName, std::vector<std::pair<const GraphImpl*, std::string>>& graphs )
 {
 	const auto nodeName = graphName + "/" + GetNodeLabel( *graph.GetNode( id ), id );
 	if( const auto* subgraph = graph.GetSubgraph( id ) )
@@ -456,9 +775,9 @@ void ForEachGraph( Graph& root, const Visitor& visitor )
 class UsedNodes
 {
 public:
-	explicit UsedNodes( const AnimationGraphBuilder& root )
+	explicit UsedNodes( const GraphImpl& root )
 	{
-		std::vector<std::pair<const AnimationGraphBuilder*, std::vector<AnimationNodeId>>> pending;
+		std::vector<std::pair<const GraphImpl*, std::vector<AnimationNodeId>>> pending;
 		pending.emplace_back( &root, GetOutputs( root ) );
 		while( !pending.empty() )
 		{
@@ -499,7 +818,7 @@ public:
 		}
 	}
 
-	[[nodiscard]] bool IsUsed( const AnimationGraphBuilder& graph, AnimationNodeId node ) const
+	[[nodiscard]] bool IsUsed( const GraphImpl& graph, AnimationNodeId node ) const
 	{
 		const auto it = m_nodes.find( &graph );
 		return it != m_nodes.end() && it->second.count( node.index ) != 0;
@@ -507,9 +826,9 @@ public:
 
 private:
 	/** Slot indices of the used nodes of each used graph. */
-	std::map<const AnimationGraphBuilder*, std::set<uint32_t>> m_nodes;
+	std::map<const GraphImpl*, std::set<uint32_t>> m_nodes;
 
-	static std::vector<AnimationNodeId> GetOutputs( const AnimationGraphBuilder& graph )
+	static std::vector<AnimationNodeId> GetOutputs( const GraphImpl& graph )
 	{
 		const auto output = graph.GetOutputNode();
 		return output.IsSet() ? std::vector<AnimationNodeId>{ output } : std::vector<AnimationNodeId>{};
@@ -519,17 +838,26 @@ private:
 
 // AnimationGraphBuilder
 
-AnimationGraphBuilder::AnimationGraphBuilder( AnimationNetworkBuilder& network, AnimationGraphBuilder* parent, AnimationNodeId ownerNode, bool hasInterface ) :
+GraphImpl::AnimationGraphBuilderImpl( NetworkImpl& network, GraphImpl* parent, AnimationNodeId ownerNode, bool hasInterface ) :
 	m_network( &network ),
 	m_parent( parent ),
 	m_ownerNode( ownerNode ),
-	m_hasInterface( hasInterface )
+	m_hasInterface( hasInterface ),
+	m_facade( *this )
 {
 }
 
-AnimationGraphBuilder::~AnimationGraphBuilder() = default;
+AnimationGraphBuilder& GraphImpl::GetFacade()
+{
+	return m_facade;
+}
 
-AnimationGraphBuilder::Slot* AnimationGraphBuilder::FindSlot( AnimationNodeId node )
+const AnimationGraphBuilder& GraphImpl::GetFacade() const
+{
+	return m_facade;
+}
+
+GraphImpl::Slot* GraphImpl::FindSlot( AnimationNodeId node )
 {
 	if( node.index >= m_slots.size() )
 	{
@@ -539,12 +867,12 @@ AnimationGraphBuilder::Slot* AnimationGraphBuilder::FindSlot( AnimationNodeId no
 	return slot.alive && slot.generation == node.generation ? &slot : nullptr;
 }
 
-const AnimationGraphBuilder::Slot* AnimationGraphBuilder::FindSlot( AnimationNodeId node ) const
+const GraphImpl::Slot* GraphImpl::FindSlot( AnimationNodeId node ) const
 {
-	return const_cast<AnimationGraphBuilder*>( this )->FindSlot( node ); // NOLINT(cppcoreguidelines-pro-type-const-cast): shares the non-const lookup; the result is returned as const
+	return const_cast<GraphImpl*>( this )->FindSlot( node ); // NOLINT(cppcoreguidelines-pro-type-const-cast): shares the non-const lookup; the result is returned as const
 }
 
-AnimationGraphBuilder::Slot* AnimationGraphBuilder::FindSlot( AnimationNodeId node, AnimationNodeType type, ValidationResult& result )
+GraphImpl::Slot* GraphImpl::FindSlot( AnimationNodeId node, AnimationNodeType type, ValidationResult& result )
 {
 	auto* slot = FindSlot( node );
 	if( !slot )
@@ -561,7 +889,7 @@ AnimationGraphBuilder::Slot* AnimationGraphBuilder::FindSlot( AnimationNodeId no
 	return slot;
 }
 
-AnimationNodeId AnimationGraphBuilder::AddNode( AnimationNodeType type )
+AnimationNodeId GraphImpl::AddNode( AnimationNodeType type )
 {
 	if( type == AnimationNodeType::SubgraphInput && !m_hasInterface )
 	{
@@ -580,7 +908,7 @@ AnimationNodeId AnimationGraphBuilder::AddNode( AnimationNodeType type )
 
 	if( type == AnimationNodeType::Subgraph )
 	{
-		slot.subgraph = std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *m_network, this, id, true ) );
+		slot.subgraph = std::unique_ptr<GraphImpl>( new GraphImpl( *m_network, this, id, true ) );
 	}
 	else if( type == AnimationNodeType::SubgraphInput )
 	{
@@ -606,7 +934,7 @@ AnimationNodeId AnimationGraphBuilder::AddNode( AnimationNodeType type )
 	return id;
 }
 
-bool AnimationGraphBuilder::RemoveNode( AnimationNodeId node )
+bool GraphImpl::RemoveNode( AnimationNodeId node )
 {
 	auto* slot = FindSlot( node );
 	if( !slot )
@@ -621,7 +949,7 @@ bool AnimationGraphBuilder::RemoveNode( AnimationNodeId node )
 	{
 		m_network->ReleaseNetwork( *networkPath );
 	}
-	ForEachChildGraph( *slot, []( AnimationGraphBuilder& graph ) { graph.ReleaseAssets(); } );
+	ForEachChildGraph( *slot, []( GraphImpl& graph ) { graph.ReleaseAssets(); } );
 
 	for( const bool input : { true, false } )
 	{
@@ -647,12 +975,12 @@ bool AnimationGraphBuilder::RemoveNode( AnimationNodeId node )
 	return true;
 }
 
-bool AnimationGraphBuilder::IsValid( AnimationNodeId node ) const
+bool GraphImpl::IsValid( AnimationNodeId node ) const
 {
 	return FindSlot( node ) != nullptr;
 }
 
-std::vector<AnimationNodeId> AnimationGraphBuilder::GetNodes() const
+std::vector<AnimationNodeId> GraphImpl::GetNodes() const
 {
 	std::vector<AnimationNodeId> result;
 	for( uint32_t i = 0; i < m_slots.size(); ++i )
@@ -665,43 +993,43 @@ std::vector<AnimationNodeId> AnimationGraphBuilder::GetNodes() const
 	return result;
 }
 
-const AnimationNode* AnimationGraphBuilder::GetNode( AnimationNodeId node ) const
+const AnimationNode* GraphImpl::GetNode( AnimationNodeId node ) const
 {
 	const auto* slot = FindSlot( node );
 	return slot ? &slot->node : nullptr;
 }
 
-AnimationNodeId AnimationGraphBuilder::GetOutputNode() const
+AnimationNodeId GraphImpl::GetOutputNode() const
 {
 	return m_interfaceOutputs.empty() ? AnimationNodeId{} : m_interfaceOutputs.front();
 }
 
-const std::vector<AnimationNodeId>& AnimationGraphBuilder::GetInterfaceInputs() const
+const std::vector<AnimationNodeId>& GraphImpl::GetInterfaceInputs() const
 {
 	return m_interfaceInputs;
 }
 
-const std::vector<AnimationNodeId>& AnimationGraphBuilder::GetInterfaceOutputs() const
+const std::vector<AnimationNodeId>& GraphImpl::GetInterfaceOutputs() const
 {
 	return m_interfaceOutputs;
 }
 
-const AnimationGraphBuilder* AnimationGraphBuilder::GetParent() const
+const GraphImpl* GraphImpl::GetParent() const
 {
 	return m_parent;
 }
 
-bool AnimationGraphBuilder::HasInterface() const
+bool GraphImpl::HasInterface() const
 {
 	return m_hasInterface;
 }
 
-const AnimationNetworkBuilder& AnimationGraphBuilder::GetNetwork() const
+const NetworkImpl& GraphImpl::GetNetwork() const
 {
 	return *m_network;
 }
 
-ValidationResult AnimationGraphBuilder::SetNodeName( AnimationNodeId node, std::string_view name )
+ValidationResult GraphImpl::SetNodeName( AnimationNodeId node, std::string_view name )
 {
 	auto* slot = FindSlot( node );
 	if( !slot )
@@ -713,7 +1041,7 @@ ValidationResult AnimationGraphBuilder::SetNodeName( AnimationNodeId node, std::
 	return Ok();
 }
 
-uint32_t AnimationGraphBuilder::GetInputCount( AnimationNodeId node ) const
+uint32_t GraphImpl::GetInputCount( AnimationNodeId node ) const
 {
 	const auto* slot = FindSlot( node );
 	if( !slot )
@@ -724,10 +1052,10 @@ uint32_t AnimationGraphBuilder::GetInputCount( AnimationNodeId node ) const
 	{
 		return static_cast<uint32_t>( slot->subgraph->m_interfaceInputs.size() );
 	}
-	return detail::GetInputCount( GetShape( slot->node ) );
+	return detail::GetInputCount( GetNodeShape( slot->node ) );
 }
 
-uint32_t AnimationGraphBuilder::GetOutputCount( AnimationNodeId node ) const
+uint32_t GraphImpl::GetOutputCount( AnimationNodeId node ) const
 {
 	const auto* slot = FindSlot( node );
 	if( !slot )
@@ -741,7 +1069,7 @@ uint32_t AnimationGraphBuilder::GetOutputCount( AnimationNodeId node ) const
 	return detail::GetOutputCount( slot->node.type );
 }
 
-AnimationSocketType AnimationGraphBuilder::GetSocketType( const Slot& slot, uint32_t socket, bool input )
+AnimationSocketType GraphImpl::GetSocketType( const Slot& slot, uint32_t socket, bool input )
 {
 	if( slot.node.type == AnimationNodeType::Subgraph )
 	{
@@ -749,20 +1077,20 @@ AnimationSocketType AnimationGraphBuilder::GetSocketType( const Slot& slot, uint
 		const auto& interfaceNode = input ? graph.m_interfaceInputs[socket] : graph.m_interfaceOutputs[socket];
 		return GetInterface( graph.FindSlot( interfaceNode )->node ).type;
 	}
-	return input ? detail::GetInputType( GetShape( slot.node ), socket ) : detail::GetOutputType( GetShape( slot.node ) );
+	return input ? detail::GetInputType( GetNodeShape( slot.node ), socket ) : detail::GetOutputType( GetNodeShape( slot.node ) );
 }
 
-AnimationSocketType AnimationGraphBuilder::GetInputType( AnimationSocketRef input ) const
+AnimationSocketType GraphImpl::GetInputType( AnimationSocketRef input ) const
 {
 	return GetSocketType( *FindSlot( input.node ), input.socket, true );
 }
 
-AnimationSocketType AnimationGraphBuilder::GetOutputType( AnimationSocketRef output ) const
+AnimationSocketType GraphImpl::GetOutputType( AnimationSocketRef output ) const
 {
 	return GetSocketType( *FindSlot( output.node ), output.socket, false );
 }
 
-std::string AnimationGraphBuilder::GetInputName( AnimationSocketRef input ) const
+std::string GraphImpl::GetInputName( AnimationSocketRef input ) const
 {
 	const auto* slot = FindSlot( input.node );
 	if( !slot || input.socket >= GetInputCount( input.node ) )
@@ -774,7 +1102,7 @@ std::string AnimationGraphBuilder::GetInputName( AnimationSocketRef input ) cons
 	{
 	case detail::SocketLayout::Interface:
 		// Only Output nodes have an input; the ones of the root graph and state graphs keep their fixed name
-		return m_hasInterface ? GetInterface( node ).name : detail::GetInputName( GetShape( node ), input.socket );
+		return m_hasInterface ? GetInterface( node ).name : detail::GetInputName( GetNodeShape( node ), input.socket );
 	case detail::SocketLayout::Subgraph: {
 		const auto& graph = *slot->subgraph;
 		return GetInterface( graph.FindSlot( graph.m_interfaceInputs[input.socket] )->node ).name;
@@ -799,24 +1127,24 @@ std::string AnimationGraphBuilder::GetInputName( AnimationSocketRef input ) cons
 				},
 				node.settings );
 		}
-		return detail::GetInputName( GetShape( node ), input.socket );
+		return detail::GetInputName( GetNodeShape( node ), input.socket );
 	case detail::SocketLayout::Switch:
-		return detail::GetInputName( GetShape( node ), input.socket );
+		return detail::GetInputName( GetNodeShape( node ), input.socket );
 	}
 	return {};
 }
 
-AnimationValueKind AnimationGraphBuilder::GetInputValueKind( AnimationSocketRef input ) const
+AnimationValueKind GraphImpl::GetInputValueKind( AnimationSocketRef input ) const
 {
 	const auto* slot = FindSlot( input.node );
 	if( !slot || input.socket >= GetInputCount( input.node ) || slot->node.type == AnimationNodeType::Subgraph )
 	{
 		return AnimationValueKind::Number;
 	}
-	return static_cast<AnimationValueKind>( detail::GetInputValueKind( GetShape( slot->node ), input.socket ) );
+	return static_cast<AnimationValueKind>( detail::GetInputValueKind( GetNodeShape( slot->node ), input.socket ) );
 }
 
-std::string AnimationGraphBuilder::GetOutputName( AnimationSocketRef output ) const
+std::string GraphImpl::GetOutputName( AnimationSocketRef output ) const
 {
 	const auto* slot = FindSlot( output.node );
 	if( !slot || output.socket >= GetOutputCount( output.node ) )
@@ -841,7 +1169,7 @@ std::string AnimationGraphBuilder::GetOutputName( AnimationSocketRef output ) co
 	return {};
 }
 
-bool AnimationGraphBuilder::IsReachable( AnimationNodeId from, AnimationNodeId to ) const
+bool GraphImpl::IsReachable( AnimationNodeId from, AnimationNodeId to ) const
 {
 	std::vector<AnimationNodeId> stack = { from };
 	std::set<uint32_t> visited;
@@ -868,7 +1196,7 @@ bool AnimationGraphBuilder::IsReachable( AnimationNodeId from, AnimationNodeId t
 	return false;
 }
 
-ValidationResult AnimationGraphBuilder::Connect( AnimationSocketRef from, AnimationSocketRef to )
+ValidationResult GraphImpl::Connect( AnimationSocketRef from, AnimationSocketRef to )
 {
 	if( !IsValid( from.node ) || !IsValid( to.node ) )
 	{
@@ -899,7 +1227,7 @@ ValidationResult AnimationGraphBuilder::Connect( AnimationSocketRef from, Animat
 	return Ok();
 }
 
-bool AnimationGraphBuilder::Disconnect( AnimationSocketRef to )
+bool GraphImpl::Disconnect( AnimationSocketRef to )
 {
 	auto it = std::find_if( m_edges.begin(), m_edges.end(), [to]( const AnimationEdge& edge ) { return edge.to == to; } );
 	if( it == m_edges.end() )
@@ -911,7 +1239,7 @@ bool AnimationGraphBuilder::Disconnect( AnimationSocketRef to )
 	return true;
 }
 
-std::optional<AnimationSocketRef> AnimationGraphBuilder::GetConnection( AnimationSocketRef to ) const
+std::optional<AnimationSocketRef> GraphImpl::GetConnection( AnimationSocketRef to ) const
 {
 	auto it = std::find_if( m_edges.begin(), m_edges.end(), [to]( const AnimationEdge& edge ) { return edge.to == to; } );
 	if( it == m_edges.end() )
@@ -921,12 +1249,12 @@ std::optional<AnimationSocketRef> AnimationGraphBuilder::GetConnection( Animatio
 	return it->from;
 }
 
-const std::vector<AnimationEdge>& AnimationGraphBuilder::GetEdges() const
+const std::vector<AnimationEdge>& GraphImpl::GetEdges() const
 {
 	return m_edges;
 }
 
-ValidationResult AnimationGraphBuilder::SetInputConstant( AnimationSocketRef input, float value )
+ValidationResult GraphImpl::SetInputConstant( AnimationSocketRef input, float value )
 {
 	auto* slot = FindSlot( input.node );
 	if( !slot )
@@ -946,7 +1274,7 @@ ValidationResult AnimationGraphBuilder::SetInputConstant( AnimationSocketRef inp
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetAnimation( AnimationNodeId node, std::string_view assetPath, std::string_view animationName )
+ValidationResult GraphImpl::SetAnimation( AnimationNodeId node, std::string_view assetPath, std::string_view animationName )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::AnimationSample, result );
@@ -974,7 +1302,7 @@ ValidationResult AnimationGraphBuilder::SetAnimation( AnimationNodeId node, std:
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetSyncGroup( AnimationNodeId node, std::string_view syncGroup )
+ValidationResult GraphImpl::SetSyncGroup( AnimationNodeId node, std::string_view syncGroup )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::AnimationSample, result );
@@ -987,7 +1315,7 @@ ValidationResult AnimationGraphBuilder::SetSyncGroup( AnimationNodeId node, std:
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetSyncRole( AnimationNodeId node, AnimationSyncRole role )
+ValidationResult GraphImpl::SetSyncRole( AnimationNodeId node, AnimationSyncRole role )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::AnimationSample, result );
@@ -1004,7 +1332,7 @@ ValidationResult AnimationGraphBuilder::SetSyncRole( AnimationNodeId node, Anima
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetNetworkReference( AnimationNodeId node, std::string_view networkPath )
+ValidationResult GraphImpl::SetNetworkReference( AnimationNodeId node, std::string_view networkPath )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::NetworkReference, result );
@@ -1031,7 +1359,7 @@ ValidationResult AnimationGraphBuilder::SetNetworkReference( AnimationNodeId nod
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetReferenceInputs( AnimationNodeId node, std::vector<AnimationReferenceInput> inputs )
+ValidationResult GraphImpl::SetReferenceInputs( AnimationNodeId node, std::vector<AnimationReferenceInput> inputs )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::NetworkReference, result );
@@ -1082,7 +1410,7 @@ ValidationResult AnimationGraphBuilder::SetReferenceInputs( AnimationNodeId node
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::RefreshReferenceInputs( AnimationNodeId node )
+ValidationResult GraphImpl::RefreshReferenceInputs( AnimationNodeId node )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::NetworkReference, result );
@@ -1108,7 +1436,7 @@ ValidationResult AnimationGraphBuilder::RefreshReferenceInputs( AnimationNodeId 
 	return SetReferenceInputs( node, std::move( inputs ) );
 }
 
-ValidationResult AnimationGraphBuilder::SetReferenceInputOverridden( AnimationSocketRef input, bool overridden )
+ValidationResult GraphImpl::SetReferenceInputOverridden( AnimationSocketRef input, bool overridden )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( input.node, AnimationNodeType::NetworkReference, result );
@@ -1126,7 +1454,7 @@ ValidationResult AnimationGraphBuilder::SetReferenceInputOverridden( AnimationSo
 	return Ok();
 }
 
-bool AnimationGraphBuilder::AreReferenceInputsOutOfDate( AnimationNodeId node ) const
+bool GraphImpl::AreReferenceInputsOutOfDate( AnimationNodeId node ) const
 {
 	const auto* settings = GetSettings<AnimationNetworkReferenceSettings>( node );
 	const auto* network = settings ? m_network->GetReferencedNetwork( settings->networkPath ) : nullptr;
@@ -1149,28 +1477,28 @@ bool AnimationGraphBuilder::AreReferenceInputsOutOfDate( AnimationNodeId node ) 
 	return false;
 }
 
-ValidationResult AnimationGraphBuilder::SetBlend1D( AnimationNodeId node, AnimationBlend1DSettings settings )
+ValidationResult GraphImpl::SetBlend1D( AnimationNodeId node, AnimationBlend1DSettings settings )
 {
 	return SetBlendSpace( node, AnimationNodeType::Blend1D, std::move( settings ) );
 }
 
-ValidationResult AnimationGraphBuilder::SetBlend2D( AnimationNodeId node, AnimationBlend2DSettings settings )
+ValidationResult GraphImpl::SetBlend2D( AnimationNodeId node, AnimationBlend2DSettings settings )
 {
 	return SetBlendSpace( node, AnimationNodeType::Blend2D, std::move( settings ) );
 }
 
-ValidationResult AnimationGraphBuilder::SetAdditiveBlend1D( AnimationNodeId node, AnimationAdditiveBlend1DSettings settings )
+ValidationResult GraphImpl::SetAdditiveBlend1D( AnimationNodeId node, AnimationAdditiveBlend1DSettings settings )
 {
 	return SetBlendSpace( node, AnimationNodeType::AdditiveBlend1D, std::move( settings ) );
 }
 
-ValidationResult AnimationGraphBuilder::SetAdditiveBlend2D( AnimationNodeId node, AnimationAdditiveBlend2DSettings settings )
+ValidationResult GraphImpl::SetAdditiveBlend2D( AnimationNodeId node, AnimationAdditiveBlend2DSettings settings )
 {
 	return SetBlendSpace( node, AnimationNodeType::AdditiveBlend2D, std::move( settings ) );
 }
 
 template <typename Settings>
-ValidationResult AnimationGraphBuilder::SetBlendSpace( AnimationNodeId node, AnimationNodeType type, Settings settings )
+ValidationResult GraphImpl::SetBlendSpace( AnimationNodeId node, AnimationNodeType type, Settings settings )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, type, result );
@@ -1191,7 +1519,7 @@ ValidationResult AnimationGraphBuilder::SetBlendSpace( AnimationNodeId node, Ani
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetPoseInputCount( AnimationNodeId node, uint32_t count )
+ValidationResult GraphImpl::SetPoseInputCount( AnimationNodeId node, uint32_t count )
 {
 	auto* slot = FindSlot( node );
 	if( !slot || ( slot->node.type != AnimationNodeType::Switch && slot->node.type != AnimationNodeType::RandomSwitch ) )
@@ -1217,7 +1545,7 @@ ValidationResult AnimationGraphBuilder::SetPoseInputCount( AnimationNodeId node,
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetRandomWeights( AnimationNodeId node, std::vector<float> weights )
+ValidationResult GraphImpl::SetRandomWeights( AnimationNodeId node, std::vector<float> weights )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::RandomSwitch, result );
@@ -1234,7 +1562,7 @@ ValidationResult AnimationGraphBuilder::SetRandomWeights( AnimationNodeId node, 
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetRerollOnActivate( AnimationNodeId node, bool reroll )
+ValidationResult GraphImpl::SetRerollOnActivate( AnimationNodeId node, bool reroll )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::RandomSwitch, result );
@@ -1247,7 +1575,7 @@ ValidationResult AnimationGraphBuilder::SetRerollOnActivate( AnimationNodeId nod
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetBoneMask( AnimationNodeId node, std::string_view maskName )
+ValidationResult GraphImpl::SetBoneMask( AnimationNodeId node, std::string_view maskName )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::NamedBoneWeights, result );
@@ -1260,7 +1588,7 @@ ValidationResult AnimationGraphBuilder::SetBoneMask( AnimationNodeId node, std::
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetRuntimeAnimationName( AnimationNodeId node, std::string_view name )
+ValidationResult GraphImpl::SetRuntimeAnimationName( AnimationNodeId node, std::string_view name )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::RuntimeAnimation, result );
@@ -1273,7 +1601,7 @@ ValidationResult AnimationGraphBuilder::SetRuntimeAnimationName( AnimationNodeId
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetMaskCurveWeight( AnimationNodeId node, float weight )
+ValidationResult GraphImpl::SetMaskCurveWeight( AnimationNodeId node, float weight )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::NamedBoneWeights, result );
@@ -1286,7 +1614,7 @@ ValidationResult AnimationGraphBuilder::SetMaskCurveWeight( AnimationNodeId node
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetBoneWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight )
+ValidationResult GraphImpl::SetBoneWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::BoneWeights, result );
@@ -1301,7 +1629,7 @@ ValidationResult AnimationGraphBuilder::SetBoneWeights( AnimationNodeId node, st
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetCurveWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight )
+ValidationResult GraphImpl::SetCurveWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::BoneWeights, result );
@@ -1316,7 +1644,7 @@ ValidationResult AnimationGraphBuilder::SetCurveWeights( AnimationNodeId node, s
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetExpression( AnimationNodeId node, std::string_view expression, std::vector<std::string> inputNames )
+ValidationResult GraphImpl::SetExpression( AnimationNodeId node, std::string_view expression, std::vector<std::string> inputNames )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::Expression, result );
@@ -1351,7 +1679,7 @@ ValidationResult AnimationGraphBuilder::SetExpression( AnimationNodeId node, std
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetParameter( AnimationNodeId node, uint32_t parameterIndex )
+ValidationResult GraphImpl::SetParameter( AnimationNodeId node, uint32_t parameterIndex )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::Parameter, result );
@@ -1368,7 +1696,7 @@ ValidationResult AnimationGraphBuilder::SetParameter( AnimationNodeId node, uint
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetInterfaceSocket( AnimationNodeId node, std::string_view name, AnimationSocketType type )
+ValidationResult GraphImpl::SetInterfaceSocket( AnimationNodeId node, std::string_view name, AnimationSocketType type )
 {
 	auto* slot = FindSlot( node );
 	if( !slot || ( slot->node.type != AnimationNodeType::SubgraphInput && slot->node.type != AnimationNodeType::Output ) )
@@ -1398,19 +1726,19 @@ ValidationResult AnimationGraphBuilder::SetInterfaceSocket( AnimationNodeId node
 	return Ok();
 }
 
-AnimationGraphBuilder* AnimationGraphBuilder::GetSubgraph( AnimationNodeId node )
+GraphImpl* GraphImpl::GetSubgraph( AnimationNodeId node )
 {
 	auto* slot = FindSlot( node );
 	return slot ? slot->subgraph.get() : nullptr;
 }
 
-const AnimationGraphBuilder* AnimationGraphBuilder::GetSubgraph( AnimationNodeId node ) const
+const GraphImpl* GraphImpl::GetSubgraph( AnimationNodeId node ) const
 {
 	const auto* slot = FindSlot( node );
 	return slot ? slot->subgraph.get() : nullptr;
 }
 
-uint32_t AnimationGraphBuilder::AddState( AnimationNodeId node, std::string_view name )
+uint32_t GraphImpl::AddState( AnimationNodeId node, std::string_view name )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::StateMachine, result );
@@ -1420,12 +1748,12 @@ uint32_t AnimationGraphBuilder::AddState( AnimationNodeId node, std::string_view
 	}
 	auto& settings = std::get<AnimationStateMachineSettings>( slot->node.settings );
 	settings.stateNames.emplace_back( name );
-	slot->states.push_back( std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *m_network, this, node, false ) ) );
+	slot->states.push_back( std::unique_ptr<GraphImpl>( new GraphImpl( *m_network, this, node, false ) ) );
 	MarkModified();
 	return static_cast<uint32_t>( settings.stateNames.size() - 1 );
 }
 
-ValidationResult AnimationGraphBuilder::RemoveState( AnimationNodeId node, uint32_t state )
+ValidationResult GraphImpl::RemoveState( AnimationNodeId node, uint32_t state )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::StateMachine, result );
@@ -1460,7 +1788,7 @@ ValidationResult AnimationGraphBuilder::RemoveState( AnimationNodeId node, uint3
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetStateName( AnimationNodeId node, uint32_t state, std::string_view name )
+ValidationResult GraphImpl::SetStateName( AnimationNodeId node, uint32_t state, std::string_view name )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::StateMachine, result );
@@ -1478,7 +1806,7 @@ ValidationResult AnimationGraphBuilder::SetStateName( AnimationNodeId node, uint
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetStartState( AnimationNodeId node, uint32_t state )
+ValidationResult GraphImpl::SetStartState( AnimationNodeId node, uint32_t state )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::StateMachine, result );
@@ -1496,7 +1824,7 @@ ValidationResult AnimationGraphBuilder::SetStartState( AnimationNodeId node, uin
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::SetResumeOnActivate( AnimationNodeId node, bool resume )
+ValidationResult GraphImpl::SetResumeOnActivate( AnimationNodeId node, bool resume )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::StateMachine, result );
@@ -1509,7 +1837,7 @@ ValidationResult AnimationGraphBuilder::SetResumeOnActivate( AnimationNodeId nod
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::ValidateTransition( AnimationNodeId node, const AnimationTransition& transition ) const
+ValidationResult GraphImpl::ValidateTransition( AnimationNodeId node, const AnimationTransition& transition ) const
 {
 	auto result = CheckTransition( node, transition );
 	if( result && transition.condition == AnimationTransitionCondition::Expression && !transition.expression.empty() )
@@ -1525,7 +1853,7 @@ ValidationResult AnimationGraphBuilder::ValidateTransition( AnimationNodeId node
 	return result;
 }
 
-ValidationResult AnimationGraphBuilder::CheckTransition( AnimationNodeId node, const AnimationTransition& transition ) const
+ValidationResult GraphImpl::CheckTransition( AnimationNodeId node, const AnimationTransition& transition ) const
 {
 	const auto* settings = GetSettings<AnimationStateMachineSettings>( node );
 	if( !settings )
@@ -1556,7 +1884,7 @@ ValidationResult AnimationGraphBuilder::CheckTransition( AnimationNodeId node, c
 	return Ok();
 }
 
-uint32_t AnimationGraphBuilder::AddTransition( AnimationNodeId node, const AnimationTransition& transition )
+uint32_t GraphImpl::AddTransition( AnimationNodeId node, const AnimationTransition& transition )
 {
 	auto* slot = FindSlot( node );
 	if( !slot || !CheckTransition( node, transition ) )
@@ -1569,7 +1897,7 @@ uint32_t AnimationGraphBuilder::AddTransition( AnimationNodeId node, const Anima
 	return static_cast<uint32_t>( transitions.size() - 1 );
 }
 
-ValidationResult AnimationGraphBuilder::SetTransition( AnimationNodeId node, uint32_t index, const AnimationTransition& transition )
+ValidationResult GraphImpl::SetTransition( AnimationNodeId node, uint32_t index, const AnimationTransition& transition )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::StateMachine, result );
@@ -1592,7 +1920,7 @@ ValidationResult AnimationGraphBuilder::SetTransition( AnimationNodeId node, uin
 	return Ok();
 }
 
-ValidationResult AnimationGraphBuilder::RemoveTransition( AnimationNodeId node, uint32_t index )
+ValidationResult GraphImpl::RemoveTransition( AnimationNodeId node, uint32_t index )
 {
 	ValidationResult result;
 	auto* slot = FindSlot( node, AnimationNodeType::StateMachine, result );
@@ -1610,24 +1938,24 @@ ValidationResult AnimationGraphBuilder::RemoveTransition( AnimationNodeId node, 
 	return Ok();
 }
 
-AnimationGraphBuilder* AnimationGraphBuilder::GetStateGraph( AnimationNodeId node, uint32_t state )
+GraphImpl* GraphImpl::GetStateGraph( AnimationNodeId node, uint32_t state )
 {
 	auto* slot = FindSlot( node );
 	return slot && state < slot->states.size() ? slot->states[state].get() : nullptr;
 }
 
-const AnimationGraphBuilder* AnimationGraphBuilder::GetStateGraph( AnimationNodeId node, uint32_t state ) const
+const GraphImpl* GraphImpl::GetStateGraph( AnimationNodeId node, uint32_t state ) const
 {
 	const auto* slot = FindSlot( node );
 	return slot && state < slot->states.size() ? slot->states[state].get() : nullptr;
 }
 
-void AnimationGraphBuilder::RemoveEdgesIf( const std::function<bool( const AnimationEdge& )>& predicate )
+void GraphImpl::RemoveEdgesIf( const std::function<bool( const AnimationEdge& )>& predicate )
 {
 	m_edges.erase( std::remove_if( m_edges.begin(), m_edges.end(), predicate ), m_edges.end() );
 }
 
-void AnimationGraphBuilder::OnInterfaceSocketRemoved( bool input, uint32_t socket )
+void GraphImpl::OnInterfaceSocketRemoved( bool input, uint32_t socket )
 {
 	auto& parent = *m_parent;
 	const auto owner = m_ownerNode;
@@ -1650,7 +1978,7 @@ void AnimationGraphBuilder::OnInterfaceSocketRemoved( bool input, uint32_t socke
 	}
 }
 
-void AnimationGraphBuilder::OnInterfaceSocketChanged( bool input, uint32_t socket )
+void GraphImpl::OnInterfaceSocketChanged( bool input, uint32_t socket )
 {
 	const auto owner = m_ownerNode;
 	m_parent->RemoveEdgesIf( [owner, input, socket]( const AnimationEdge& edge ) {
@@ -1659,9 +1987,9 @@ void AnimationGraphBuilder::OnInterfaceSocketChanged( bool input, uint32_t socke
 	} );
 }
 
-void AnimationGraphBuilder::ReleaseAssets()
+void GraphImpl::ReleaseAssets()
 {
-	ForEachGraph( *this, [this]( const AnimationGraphBuilder& graph ) {
+	ForEachGraph( *this, [this]( const GraphImpl& graph ) {
 		for( const auto id : graph.GetNodes() )
 		{
 			const auto& node = *graph.GetNode( id );
@@ -1674,7 +2002,7 @@ void AnimationGraphBuilder::ReleaseAssets()
 	} );
 }
 
-void AnimationGraphBuilder::CopyFrom( const AnimationGraphBuilder& source ) // NOLINT(misc-no-recursion): recursion follows the finite nesting of graphs
+void GraphImpl::CopyFrom( const GraphImpl& source ) // NOLINT(misc-no-recursion): recursion follows the finite nesting of graphs
 {
 	m_hasInterface = source.m_hasInterface;
 	m_slots.clear();
@@ -1694,12 +2022,12 @@ void AnimationGraphBuilder::CopyFrom( const AnimationGraphBuilder& source ) // N
 		const AnimationNodeId id = { i, from.generation };
 		if( from.subgraph )
 		{
-			to.subgraph = std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *m_network, this, id, true ) );
+			to.subgraph = std::unique_ptr<GraphImpl>( new GraphImpl( *m_network, this, id, true ) );
 			to.subgraph->CopyFrom( *from.subgraph );
 		}
 		for( const auto& state : from.states )
 		{
-			to.states.push_back( std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *m_network, this, id, false ) ) );
+			to.states.push_back( std::unique_ptr<GraphImpl>( new GraphImpl( *m_network, this, id, false ) ) );
 			to.states.back()->CopyFrom( *state );
 		}
 		ForEachAnimationAsset( to.node, [this]( const std::string& assetPath ) { m_network->AcquireAsset( assetPath ); } );
@@ -1713,21 +2041,27 @@ void AnimationGraphBuilder::CopyFrom( const AnimationGraphBuilder& source ) // N
 	m_interfaceOutputs = source.m_interfaceOutputs;
 }
 
-void AnimationGraphBuilder::MarkModified()
+void GraphImpl::MarkModified()
 {
 	m_network->MarkModified();
 }
 
 // AnimationNetworkBuilder
 
-AnimationNetworkBuilder::AnimationNetworkBuilder( AnimationAssetLoader& loader ) :
+NetworkImpl::AnimationNetworkBuilderImpl( AnimationNetworkBuilder& owner, AnimationAssetLoader& loader ) :
 	m_loader( &loader ),
 	m_aliveToken( std::make_shared<bool>( true ) ),
-	m_rootGraph( new AnimationGraphBuilder( *this, nullptr, {}, false ) )
+	m_rootGraph( new GraphImpl( *this, nullptr, {}, false ) ),
+	m_owner( &owner )
 {
 }
 
-AnimationNetworkBuilder::~AnimationNetworkBuilder()
+const AnimationNetworkBuilder& NetworkImpl::GetFacade() const
+{
+	return *m_owner;
+}
+
+NetworkImpl::~AnimationNetworkBuilderImpl()
 {
 	// Ignore callbacks of requests that are still in flight
 	m_aliveToken.reset();
@@ -1748,7 +2082,7 @@ AnimationNetworkBuilder::~AnimationNetworkBuilder()
 	}
 }
 
-void AnimationNetworkBuilder::SetSkeleton( std::string_view assetPath, std::string_view skeletonName )
+void NetworkImpl::SetSkeleton( std::string_view assetPath, std::string_view skeletonName )
 {
 	if( m_skeletonPath != assetPath )
 	{
@@ -1767,17 +2101,17 @@ void AnimationNetworkBuilder::SetSkeleton( std::string_view assetPath, std::stri
 	MarkModified();
 }
 
-const std::string& AnimationNetworkBuilder::GetSkeletonPath() const
+const std::string& NetworkImpl::GetSkeletonPath() const
 {
 	return m_skeletonPath;
 }
 
-const std::string& AnimationNetworkBuilder::GetSkeletonName() const
+const std::string& NetworkImpl::GetSkeletonName() const
 {
 	return m_skeletonName;
 }
 
-const Skeleton* AnimationNetworkBuilder::GetSkeleton() const
+const Skeleton* NetworkImpl::GetSkeleton() const
 {
 	if( detail::IsCamPath( m_skeletonPath ) )
 	{
@@ -1787,7 +2121,7 @@ const Skeleton* AnimationNetworkBuilder::GetSkeleton() const
 	return data ? detail::FindSkeleton( *data, m_skeletonName ) : nullptr;
 }
 
-ValidationResult AnimationNetworkBuilder::EmbedAsset( std::string_view assetPath, std::vector<uint8_t> cmfFile )
+ValidationResult NetworkImpl::EmbedAsset( std::string_view assetPath, std::vector<uint8_t> cmfFile )
 {
 	if( assetPath.empty() )
 	{
@@ -1853,7 +2187,7 @@ ValidationResult AnimationNetworkBuilder::EmbedAsset( std::string_view assetPath
 	return Ok();
 }
 
-ValidationResult AnimationNetworkBuilder::EmbedNetwork( const std::string& assetPath, std::vector<uint8_t> file )
+ValidationResult NetworkImpl::EmbedNetwork( const std::string& assetPath, std::vector<uint8_t> file )
 {
 	auto result = detail::ValidateCanFile( file.data(), file.size() );
 	if( !result )
@@ -1899,7 +2233,7 @@ ValidationResult AnimationNetworkBuilder::EmbedNetwork( const std::string& asset
 	return Ok();
 }
 
-bool AnimationNetworkBuilder::RemoveEmbeddedAsset( std::string_view assetPath )
+bool NetworkImpl::RemoveEmbeddedAsset( std::string_view assetPath )
 {
 	auto embedded = m_embeddedAssets.find( assetPath );
 	if( embedded == m_embeddedAssets.end() )
@@ -1925,7 +2259,7 @@ bool AnimationNetworkBuilder::RemoveEmbeddedAsset( std::string_view assetPath )
 	return true;
 }
 
-std::vector<std::string> AnimationNetworkBuilder::GetEmbeddedAssetPaths() const
+std::vector<std::string> NetworkImpl::GetEmbeddedAssetPaths() const
 {
 	std::vector<std::string> result;
 	result.reserve( m_embeddedAssets.size() );
@@ -1936,13 +2270,13 @@ std::vector<std::string> AnimationNetworkBuilder::GetEmbeddedAssetPaths() const
 	return result;
 }
 
-const std::vector<uint8_t>* AnimationNetworkBuilder::GetEmbeddedAsset( std::string_view assetPath ) const
+const std::vector<uint8_t>* NetworkImpl::GetEmbeddedAsset( std::string_view assetPath ) const
 {
 	auto it = m_embeddedAssets.find( assetPath );
 	return it == m_embeddedAssets.end() ? nullptr : &it->second.file;
 }
 
-void AnimationNetworkBuilder::SetOwnPath( std::string_view assetPath )
+void NetworkImpl::SetOwnPath( std::string_view assetPath )
 {
 	if( m_ownPath != assetPath )
 	{
@@ -1951,12 +2285,12 @@ void AnimationNetworkBuilder::SetOwnPath( std::string_view assetPath )
 	}
 }
 
-const std::string& AnimationNetworkBuilder::GetOwnPath() const
+const std::string& NetworkImpl::GetOwnPath() const
 {
 	return m_ownPath;
 }
 
-uint32_t AnimationNetworkBuilder::AddParameter( const AnimationParameter& parameter )
+uint32_t NetworkImpl::AddParameter( const AnimationParameter& parameter )
 {
 	if( parameter.name.empty() || FindParameter( parameter.name ) != INVALID_PARAMETER || parameter.minValue > parameter.maxValue )
 	{
@@ -1967,7 +2301,7 @@ uint32_t AnimationNetworkBuilder::AddParameter( const AnimationParameter& parame
 	return static_cast<uint32_t>( m_parameters.size() - 1 );
 }
 
-ValidationResult AnimationNetworkBuilder::SetParameter( uint32_t index, const AnimationParameter& parameter )
+ValidationResult NetworkImpl::SetParameter( uint32_t index, const AnimationParameter& parameter )
 {
 	if( index >= m_parameters.size() )
 	{
@@ -1991,7 +2325,7 @@ ValidationResult AnimationNetworkBuilder::SetParameter( uint32_t index, const An
 	return Ok();
 }
 
-ValidationResult AnimationNetworkBuilder::RemoveParameter( uint32_t index )
+ValidationResult NetworkImpl::RemoveParameter( uint32_t index )
 {
 	if( index >= m_parameters.size() )
 	{
@@ -2007,7 +2341,7 @@ ValidationResult AnimationNetworkBuilder::RemoveParameter( uint32_t index )
 	return Ok();
 }
 
-uint32_t AnimationNetworkBuilder::AddSignal( const AnimationSignal& signal )
+uint32_t NetworkImpl::AddSignal( const AnimationSignal& signal )
 {
 	if( !CheckSignal( INVALID_SIGNAL, signal ) )
 	{
@@ -2018,7 +2352,7 @@ uint32_t AnimationNetworkBuilder::AddSignal( const AnimationSignal& signal )
 	return static_cast<uint32_t>( m_signals.size() - 1 );
 }
 
-ValidationResult AnimationNetworkBuilder::SetSignal( uint32_t index, const AnimationSignal& signal )
+ValidationResult NetworkImpl::SetSignal( uint32_t index, const AnimationSignal& signal )
 {
 	if( index >= m_signals.size() )
 	{
@@ -2034,7 +2368,7 @@ ValidationResult AnimationNetworkBuilder::SetSignal( uint32_t index, const Anima
 	return Ok();
 }
 
-ValidationResult AnimationNetworkBuilder::RemoveSignal( uint32_t index )
+ValidationResult NetworkImpl::RemoveSignal( uint32_t index )
 {
 	if( index >= m_signals.size() )
 	{
@@ -2046,23 +2380,23 @@ ValidationResult AnimationNetworkBuilder::RemoveSignal( uint32_t index )
 	return Ok();
 }
 
-uint32_t AnimationNetworkBuilder::FindSignal( std::string_view name ) const
+uint32_t NetworkImpl::FindSignal( std::string_view name ) const
 {
 	auto it = std::find_if( m_signals.begin(), m_signals.end(), [name]( const AnimationSignal& signal ) { return signal.name == name; } );
 	return it == m_signals.end() ? INVALID_SIGNAL : static_cast<uint32_t>( it - m_signals.begin() );
 }
 
-const std::vector<AnimationSignal>& AnimationNetworkBuilder::GetSignals() const
+const std::vector<AnimationSignal>& NetworkImpl::GetSignals() const
 {
 	return m_signals;
 }
 
-ValidationResult AnimationNetworkBuilder::ValidateSignalExpression( const std::vector<std::string>& argumentNames, std::string_view expression ) const
+ValidationResult NetworkImpl::ValidateSignalExpression( const std::vector<std::string>& argumentNames, std::string_view expression ) const
 {
 	return ParseExpression( std::string( expression ), detail::GetExpressionVariableNames( argumentNames, GetParameterNames( m_parameters ), false ) );
 }
 
-ValidationResult AnimationNetworkBuilder::CheckSignal( uint32_t index, const AnimationSignal& signal ) const
+ValidationResult NetworkImpl::CheckSignal( uint32_t index, const AnimationSignal& signal ) const
 {
 	if( signal.name.empty() )
 	{
@@ -2099,7 +2433,7 @@ ValidationResult AnimationNetworkBuilder::CheckSignal( uint32_t index, const Ani
 	return Ok();
 }
 
-void AnimationNetworkBuilder::ValidateSignals( std::vector<std::string>& errors ) const
+void NetworkImpl::ValidateSignals( std::vector<std::string>& errors ) const
 {
 	for( const auto& signal : m_signals )
 	{
@@ -2126,18 +2460,18 @@ void AnimationNetworkBuilder::ValidateSignals( std::vector<std::string>& errors 
 	}
 }
 
-uint32_t AnimationNetworkBuilder::FindParameter( std::string_view name ) const
+uint32_t NetworkImpl::FindParameter( std::string_view name ) const
 {
 	auto it = std::find_if( m_parameters.begin(), m_parameters.end(), [name]( const AnimationParameter& parameter ) { return parameter.name == name; } );
 	return it == m_parameters.end() ? INVALID_PARAMETER : static_cast<uint32_t>( it - m_parameters.begin() );
 }
 
-const std::vector<AnimationParameter>& AnimationNetworkBuilder::GetParameters() const
+const std::vector<AnimationParameter>& NetworkImpl::GetParameters() const
 {
 	return m_parameters;
 }
 
-bool AnimationNetworkBuilder::SetMetadata( std::string_view key, std::string_view value )
+bool NetworkImpl::SetMetadata( std::string_view key, std::string_view value )
 {
 	if( key.empty() )
 	{
@@ -2160,7 +2494,7 @@ bool AnimationNetworkBuilder::SetMetadata( std::string_view key, std::string_vie
 	return true;
 }
 
-bool AnimationNetworkBuilder::RemoveMetadata( std::string_view key )
+bool NetworkImpl::RemoveMetadata( std::string_view key )
 {
 	auto it = m_metadata.find( key );
 	if( it == m_metadata.end() )
@@ -2172,42 +2506,42 @@ bool AnimationNetworkBuilder::RemoveMetadata( std::string_view key )
 	return true;
 }
 
-const std::map<std::string, std::string, std::less<>>& AnimationNetworkBuilder::GetMetadata() const
+const std::map<std::string, std::string, std::less<>>& NetworkImpl::GetMetadata() const
 {
 	return m_metadata;
 }
 
-AnimationGraphBuilder& AnimationNetworkBuilder::GetRootGraph()
+GraphImpl& NetworkImpl::GetRootGraph()
 {
 	return *m_rootGraph;
 }
 
-const AnimationGraphBuilder& AnimationNetworkBuilder::GetRootGraph() const
+const GraphImpl& NetworkImpl::GetRootGraph() const
 {
 	return *m_rootGraph;
 }
 
-bool AnimationNetworkBuilder::HasPendingAssets() const
+bool NetworkImpl::HasPendingAssets() const
 {
 	const auto pending = []( const auto& asset ) { return asset.second.state == AssetState::Pending; };
 	return std::any_of( m_assets.begin(), m_assets.end(), pending ) || std::any_of( m_networks.begin(), m_networks.end(), pending );
 }
 
-std::vector<std::string> AnimationNetworkBuilder::GetErrors() const
+std::vector<std::string> NetworkImpl::GetErrors() const
 {
 	std::vector<std::string> errors;
 	CollectProblems( &errors, nullptr );
 	return errors;
 }
 
-std::vector<std::string> AnimationNetworkBuilder::GetWarnings() const
+std::vector<std::string> NetworkImpl::GetWarnings() const
 {
 	std::vector<std::string> warnings;
 	CollectProblems( nullptr, &warnings );
 	return warnings;
 }
 
-void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsOut, std::vector<std::string>* warningsOut ) const
+void NetworkImpl::CollectProblems( std::vector<std::string>* errorsOut, std::vector<std::string>* warningsOut ) const
 {
 	std::vector<std::string> errors;
 	std::vector<std::string> warnings;
@@ -2237,7 +2571,7 @@ void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsO
 	std::vector<detail::SyncGroupMember> syncMembers;
 	// Number of used RuntimeAnimation nodes with each name
 	std::map<std::string, uint32_t, std::less<>> runtimeNames;
-	std::vector<std::pair<const AnimationGraphBuilder*, std::string>> graphs = { { m_rootGraph.get(), "root" } };
+	std::vector<std::pair<const GraphImpl*, std::string>> graphs = { { m_rootGraph.get(), "root" } };
 	while( !graphs.empty() )
 	{
 		const auto [graph, graphName] = graphs.back();
@@ -2277,7 +2611,7 @@ void AnimationNetworkBuilder::CollectProblems( std::vector<std::string>* errorsO
 	}
 }
 
-void AnimationNetworkBuilder::CollectSyncGroupMembers( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<detail::SyncGroupMember>& members ) const
+void NetworkImpl::CollectSyncGroupMembers( const GraphImpl& graph, AnimationNodeId id, const std::string& prefix, std::vector<detail::SyncGroupMember>& members ) const
 {
 	if( const auto* sample = graph.GetSettings<AnimationSampleSettings>( id ) )
 	{
@@ -2300,12 +2634,12 @@ void AnimationNetworkBuilder::CollectSyncGroupMembers( const AnimationGraphBuild
 	}
 }
 
-bool AnimationNetworkBuilder::IsReady() const
+bool NetworkImpl::IsReady() const
 {
 	return !HasPendingAssets() && GetErrors().empty();
 }
 
-const cmf::Data* AnimationNetworkBuilder::GetAssetData( std::string_view assetPath ) const
+const cmf::Data* NetworkImpl::GetAssetData( std::string_view assetPath ) const
 {
 	auto it = m_assets.find( assetPath );
 	if( it == m_assets.end() || it->second.state != AssetState::Loaded )
@@ -2315,7 +2649,7 @@ const cmf::Data* AnimationNetworkBuilder::GetAssetData( std::string_view assetPa
 	return it->second.data;
 }
 
-const cam::MarkerFile* AnimationNetworkBuilder::GetAssetMarkers( std::string_view assetPath ) const
+const cam::MarkerFile* NetworkImpl::GetAssetMarkers( std::string_view assetPath ) const
 {
 	auto it = m_assets.find( assetPath );
 	if( it == m_assets.end() || it->second.state != AssetState::Loaded )
@@ -2325,7 +2659,7 @@ const cam::MarkerFile* AnimationNetworkBuilder::GetAssetMarkers( std::string_vie
 	return it->second.markers;
 }
 
-const Animation* AnimationNetworkBuilder::GetAnimation( std::string_view assetPath, std::string_view animationName ) const
+const Animation* NetworkImpl::GetAnimation( std::string_view assetPath, std::string_view animationName ) const
 {
 	const auto* data = GetAssetData( assetPath );
 	if( data == nullptr )
@@ -2335,7 +2669,7 @@ const Animation* AnimationNetworkBuilder::GetAnimation( std::string_view assetPa
 	return detail::FindAnimation( *data, animationName );
 }
 
-const can::NetworkData* AnimationNetworkBuilder::GetReferencedNetwork( std::string_view networkPath ) const
+const can::NetworkData* NetworkImpl::GetReferencedNetwork( std::string_view networkPath ) const
 {
 	auto it = m_networks.find( networkPath );
 	if( it == m_networks.end() || it->second.state != AssetState::Loaded )
@@ -2345,12 +2679,12 @@ const can::NetworkData* AnimationNetworkBuilder::GetReferencedNetwork( std::stri
 	return it->second.networks->networks.data();
 }
 
-uint64_t AnimationNetworkBuilder::GetGeneration() const
+uint64_t NetworkImpl::GetGeneration() const
 {
 	return m_generation;
 }
 
-void AnimationNetworkBuilder::AcquireAsset( const std::string& assetPath )
+void NetworkImpl::AcquireAsset( const std::string& assetPath )
 {
 	auto it = m_assets.find( assetPath );
 	if( it != m_assets.end() )
@@ -2372,7 +2706,7 @@ void AnimationNetworkBuilder::AcquireAsset( const std::string& assetPath )
 	RequestFromLoader( assetPath, entry );
 }
 
-void AnimationNetworkBuilder::AcquireNetwork( const std::string& networkPath )
+void NetworkImpl::AcquireNetwork( const std::string& networkPath )
 {
 	auto [it, added] = m_networks.try_emplace( networkPath );
 	// The reference is counted before loading, so that a callback invoked during the request keeps the entry
@@ -2384,7 +2718,7 @@ void AnimationNetworkBuilder::AcquireNetwork( const std::string& networkPath )
 	UpdateReferencedNetworks();
 }
 
-void AnimationNetworkBuilder::ReleaseNetwork( const std::string& networkPath )
+void NetworkImpl::ReleaseNetwork( const std::string& networkPath )
 {
 	auto it = m_networks.find( networkPath );
 	if( it == m_networks.end() || it->second.referenceCount == 0 )
@@ -2395,7 +2729,7 @@ void AnimationNetworkBuilder::ReleaseNetwork( const std::string& networkPath )
 	UpdateReferencedNetworks();
 }
 
-void AnimationNetworkBuilder::LoadNetwork( const std::string& networkPath, NetworkEntry& entry )
+void NetworkImpl::LoadNetwork( const std::string& networkPath, NetworkEntry& entry )
 {
 	entry.error.clear();
 	entry.networks = nullptr;
@@ -2426,7 +2760,7 @@ void AnimationNetworkBuilder::LoadNetwork( const std::string& networkPath, Netwo
 	} );
 }
 
-void AnimationNetworkBuilder::OnNetworkLoaded( uint32_t requestId, const can::Networks* networks )
+void NetworkImpl::OnNetworkLoaded( uint32_t requestId, const can::Networks* networks )
 {
 	auto it = std::find_if( m_networks.begin(), m_networks.end(), [requestId]( const auto& network ) { return network.second.requestId == requestId; } );
 	if( it == m_networks.end() || it->second.embedded )
@@ -2442,7 +2776,7 @@ void AnimationNetworkBuilder::OnNetworkLoaded( uint32_t requestId, const can::Ne
 	MarkModified();
 }
 
-void AnimationNetworkBuilder::UpdateReferencedNetworks()
+void NetworkImpl::UpdateReferencedNetworks()
 {
 	if( m_updatingNetworks )
 	{
@@ -2504,7 +2838,7 @@ void AnimationNetworkBuilder::UpdateReferencedNetworks()
 	m_updatingNetworks = false;
 }
 
-std::vector<std::string> AnimationNetworkBuilder::FindReferenceCycle( const std::string& networkPath ) const
+std::vector<std::string> NetworkImpl::FindReferenceCycle( const std::string& networkPath ) const
 {
 	// Depth-first search through the loaded files; the chain is the path from networkPath to the current file
 	struct Frame
@@ -2555,7 +2889,7 @@ std::vector<std::string> AnimationNetworkBuilder::FindReferenceCycle( const std:
 	return {};
 }
 
-void AnimationNetworkBuilder::ReleaseAsset( const std::string& assetPath )
+void NetworkImpl::ReleaseAsset( const std::string& assetPath )
 {
 	auto it = m_assets.find( assetPath );
 	if( it == m_assets.end() || --it->second.referenceCount > 0 )
@@ -2569,7 +2903,7 @@ void AnimationNetworkBuilder::ReleaseAsset( const std::string& assetPath )
 	m_assets.erase( it );
 }
 
-void AnimationNetworkBuilder::ReleaseFromLoader( const std::string& assetPath, const AssetEntry& entry )
+void NetworkImpl::ReleaseFromLoader( const std::string& assetPath, const AssetEntry& entry )
 {
 	if( !detail::IsCamPath( assetPath ) )
 	{
@@ -2584,7 +2918,7 @@ void AnimationNetworkBuilder::ReleaseFromLoader( const std::string& assetPath, c
 	m_loader->ReleaseCam( assetPath );
 }
 
-void AnimationNetworkBuilder::RequestFromLoader( const std::string& assetPath, AssetEntry& entry )
+void NetworkImpl::RequestFromLoader( const std::string& assetPath, AssetEntry& entry )
 {
 	entry.state = AssetState::Pending;
 	entry.data = nullptr;
@@ -2606,7 +2940,7 @@ void AnimationNetworkBuilder::RequestFromLoader( const std::string& assetPath, A
 	} );
 }
 
-void AnimationNetworkBuilder::RequestCmf( std::string_view path, uint32_t requestId )
+void NetworkImpl::RequestCmf( std::string_view path, uint32_t requestId )
 {
 	std::weak_ptr<bool> alive = m_aliveToken;
 	// The callback may run before RequestLoadCmf returns
@@ -2618,14 +2952,14 @@ void AnimationNetworkBuilder::RequestCmf( std::string_view path, uint32_t reques
 	} );
 }
 
-AnimationNetworkBuilder::AssetEntry* AnimationNetworkBuilder::FindRequest( uint32_t requestId )
+NetworkImpl::AssetEntry* NetworkImpl::FindRequest( uint32_t requestId )
 {
 	auto it = std::find_if( m_assets.begin(), m_assets.end(), [requestId]( const auto& asset ) { return asset.second.requestId == requestId; } );
 	// Requests of released, superseded or embedded assets are ignored
 	return it == m_assets.end() || it->second.embedded ? nullptr : &it->second;
 }
 
-void AnimationNetworkBuilder::OnMarkersLoaded( uint32_t requestId, const cam::MarkerFile* markers )
+void NetworkImpl::OnMarkersLoaded( uint32_t requestId, const cam::MarkerFile* markers )
 {
 	auto* entry = FindRequest( requestId );
 	if( entry == nullptr )
@@ -2643,7 +2977,7 @@ void AnimationNetworkBuilder::OnMarkersLoaded( uint32_t requestId, const cam::Ma
 	RequestCmf( ToStdStringView( markers->cmfPath ), requestId );
 }
 
-void AnimationNetworkBuilder::OnAssetLoaded( uint32_t requestId, const cmf::Data* data )
+void NetworkImpl::OnAssetLoaded( uint32_t requestId, const cmf::Data* data )
 {
 	auto* entry = FindRequest( requestId );
 	if( entry == nullptr )
@@ -2655,7 +2989,7 @@ void AnimationNetworkBuilder::OnAssetLoaded( uint32_t requestId, const cmf::Data
 	MarkModified();
 }
 
-void AnimationNetworkBuilder::ValidateNode( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
+void NetworkImpl::ValidateNode( const GraphImpl& graph, AnimationNodeId id, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
 {
 	const auto& node = *graph.GetNode( id );
 	for( uint32_t socket = 0; socket < graph.GetInputCount( id ); ++socket )
@@ -2728,7 +3062,7 @@ void AnimationNetworkBuilder::ValidateNode( const AnimationGraphBuilder& graph, 
 	}
 }
 
-void AnimationNetworkBuilder::ValidateNetworkReference( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationNetworkReferenceSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
+void NetworkImpl::ValidateNetworkReference( const GraphImpl& graph, AnimationNodeId id, const AnimationNetworkReferenceSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
 {
 	const auto& path = settings.networkPath;
 	if( path.empty() )
@@ -2783,7 +3117,7 @@ void AnimationNetworkBuilder::ValidateNetworkReference( const AnimationGraphBuil
 	}
 }
 
-void AnimationNetworkBuilder::ValidateStateMachine( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationStateMachineSettings& settings, const std::string& prefix, std::vector<std::string>& errors ) const
+void NetworkImpl::ValidateStateMachine( const GraphImpl& graph, AnimationNodeId id, const AnimationStateMachineSettings& settings, const std::string& prefix, std::vector<std::string>& errors ) const
 {
 	if( settings.stateNames.empty() )
 	{
@@ -2833,13 +3167,13 @@ void AnimationNetworkBuilder::ValidateStateMachine( const AnimationGraphBuilder&
 	}
 }
 
-ValidationResult AnimationNetworkBuilder::ParseTransitionExpression( const std::string& expression, const std::vector<std::string>* argumentNames ) const
+ValidationResult NetworkImpl::ParseTransitionExpression( const std::string& expression, const std::vector<std::string>* argumentNames ) const
 {
 	static const std::vector<std::string> noArguments;
 	return ParseExpression( expression, detail::GetExpressionVariableNames( argumentNames ? *argumentNames : noArguments, GetParameterNames( m_parameters ), true ) );
 }
 
-void AnimationNetworkBuilder::ValidateAnimationAsset( const std::string& assetPath, const std::string& animationName, const std::string& prefix, std::vector<std::string>& warnings ) const
+void NetworkImpl::ValidateAnimationAsset( const std::string& assetPath, const std::string& animationName, const std::string& prefix, std::vector<std::string>& warnings ) const
 {
 	if( assetPath.empty() )
 	{
@@ -2866,7 +3200,7 @@ void AnimationNetworkBuilder::ValidateAnimationAsset( const std::string& assetPa
 }
 
 template <typename Entry>
-void AnimationNetworkBuilder::ValidateBlendEntries( const std::vector<Entry>& entries, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
+void NetworkImpl::ValidateBlendEntries( const std::vector<Entry>& entries, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
 {
 	for( size_t i = 0; i < entries.size(); ++i )
 	{
@@ -2882,7 +3216,7 @@ void AnimationNetworkBuilder::ValidateBlendEntries( const std::vector<Entry>& en
 }
 
 template <typename Entry>
-void AnimationNetworkBuilder::ValidateBlend1D( const AnimationBlend1DSettingsOf<Entry>& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
+void NetworkImpl::ValidateBlend1D( const AnimationBlend1DSettingsOf<Entry>& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
 {
 	detail::Blend1DValues values;
 	values.minX = settings.minX;
@@ -2898,7 +3232,7 @@ void AnimationNetworkBuilder::ValidateBlend1D( const AnimationBlend1DSettingsOf<
 }
 
 template <typename Entry>
-void AnimationNetworkBuilder::ValidateBlend2D( const AnimationBlend2DSettingsOf<Entry>& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
+void NetworkImpl::ValidateBlend2D( const AnimationBlend2DSettingsOf<Entry>& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const
 {
 	detail::Blend2DValues values;
 	values.minX = settings.minX;
@@ -2916,10 +3250,10 @@ void AnimationNetworkBuilder::ValidateBlend2D( const AnimationBlend2DSettingsOf<
 	detail::ValidateBlend2DSettings( values, prefix, errors, warnings );
 }
 
-bool AnimationNetworkBuilder::IsParameterReferenced( uint32_t index ) const
+bool NetworkImpl::IsParameterReferenced( uint32_t index ) const
 {
 	bool referenced = false;
-	ForEachGraph( *m_rootGraph, [index, &referenced]( const AnimationGraphBuilder& graph ) {
+	ForEachGraph( *m_rootGraph, [index, &referenced]( const GraphImpl& graph ) {
 		for( const auto id : graph.GetNodes() )
 		{
 			const auto* parameter = graph.GetSettings<AnimationParameterSettings>( id );
@@ -2929,9 +3263,9 @@ bool AnimationNetworkBuilder::IsParameterReferenced( uint32_t index ) const
 	return referenced;
 }
 
-void AnimationNetworkBuilder::ShiftParameterReferences( uint32_t removedIndex )
+void NetworkImpl::ShiftParameterReferences( uint32_t removedIndex )
 {
-	ForEachGraph( *m_rootGraph, [removedIndex]( AnimationGraphBuilder& graph ) {
+	ForEachGraph( *m_rootGraph, [removedIndex]( GraphImpl& graph ) {
 		for( auto& slot : graph.m_slots )
 		{
 			auto* parameter = std::get_if<AnimationParameterSettings>( &slot.node.settings );
@@ -2957,9 +3291,9 @@ void AnimationNetworkBuilder::ShiftParameterReferences( uint32_t removedIndex )
 	}
 }
 
-void AnimationNetworkBuilder::ShiftSignalReferences( uint32_t removedIndex )
+void NetworkImpl::ShiftSignalReferences( uint32_t removedIndex )
 {
-	ForEachGraph( *m_rootGraph, [removedIndex]( AnimationGraphBuilder& graph ) {
+	ForEachGraph( *m_rootGraph, [removedIndex]( GraphImpl& graph ) {
 		for( auto& slot : graph.m_slots )
 		{
 			auto* settings = std::get_if<AnimationStateMachineSettings>( &slot.node.settings );
@@ -2982,17 +3316,17 @@ void AnimationNetworkBuilder::ShiftSignalReferences( uint32_t removedIndex )
 	} );
 }
 
-void AnimationNetworkBuilder::MarkModified()
+void NetworkImpl::MarkModified()
 {
 	++m_generation;
 }
 
 // Serialization
 
-class AnimationNetworkBuilder::Serializer
+class NetworkImpl::Serializer
 {
 public:
-	static ValidationResult Save( const AnimationNetworkBuilder& builder, std::vector<uint8_t>& file )
+	static ValidationResult Save( const NetworkImpl& builder, std::vector<uint8_t>& file )
 	{
 		Serializer serializer( builder );
 		return serializer.Write( file );
@@ -3001,7 +3335,7 @@ public:
 	/** A graph in save order with the indices assigned to its subgraphs and state graphs. */
 	struct OrderedGraph
 	{
-		const AnimationGraphBuilder* graph = nullptr;
+		const GraphImpl* graph = nullptr;
 		/** Graph index of the subgraph of each slot, NO_INDEX for slots without a live subgraph. */
 		std::vector<uint32_t> subgraphIndices;
 		/** Graph indices of the state graphs of each slot, empty for slots that are not live StateMachine nodes. */
@@ -3009,7 +3343,7 @@ public:
 	};
 
 	// Returns true if a slot holds a node to include: a live node that is used, or any live node if used is nullptr
-	static bool IsIncluded( const AnimationGraphBuilder& graph, uint32_t slotIndex, const UsedNodes* used )
+	static bool IsIncluded( const GraphImpl& graph, uint32_t slotIndex, const UsedNodes* used )
 	{
 		const auto& slot = graph.m_slots[slotIndex];
 		return slot.alive && ( used == nullptr || used->IsUsed( graph, { slotIndex, slot.generation } ) );
@@ -3018,7 +3352,7 @@ public:
 	// Numbers the graphs in the order they are saved: the root graph is 0, and the subgraphs and state graphs of a
 	// graph get the next free indices in slot order (states in state order) when the graph is visited. Graphs are
 	// visited depth first, last contained graph first. With used set, only the graphs of used nodes are numbered.
-	static std::vector<OrderedGraph> OrderGraphs( const AnimationGraphBuilder& root, const UsedNodes* used )
+	static std::vector<OrderedGraph> OrderGraphs( const GraphImpl& root, const UsedNodes* used )
 	{
 		std::vector<OrderedGraph> graphs( 1 );
 		graphs[0].graph = &root;
@@ -3057,7 +3391,7 @@ public:
 	}
 
 	// Returns the graphs and nodes of OrderGraphs with the same used argument
-	static std::vector<AnimationGraphLayout> GetLayout( const AnimationGraphBuilder& root, const UsedNodes* used )
+	static std::vector<AnimationGraphLayout> GetLayout( const GraphImpl& root, const UsedNodes* used )
 	{
 		std::vector<AnimationGraphLayout> layout;
 		for( const auto& ordered : OrderGraphs( root, used ) )
@@ -3071,13 +3405,13 @@ public:
 					nodes.push_back( { i, graph.m_slots[i].generation } );
 				}
 			}
-			layout.push_back( { &graph, std::move( nodes ) } );
+			layout.push_back( { &graph.GetFacade(), std::move( nodes ) } );
 		}
 		return layout;
 	}
 
 private:
-	const AnimationNetworkBuilder* m_builder = nullptr;
+	const NetworkImpl* m_builder = nullptr;
 	/** Nodes to save. */
 	UsedNodes m_used;
 	MemoryAllocator m_allocator;
@@ -3097,7 +3431,7 @@ private:
 	/** First problem found while writing. */
 	std::string m_error;
 
-	explicit Serializer( const AnimationNetworkBuilder& builder ) :
+	explicit Serializer( const NetworkImpl& builder ) :
 		m_builder( &builder ),
 		m_used( *builder.m_rootGraph )
 	{
@@ -3191,7 +3525,7 @@ private:
 	}
 
 	// Writes the root graph and the subgraphs and state graphs of used nodes to m_graphs
-	void WriteGraphs( const AnimationGraphBuilder& root )
+	void WriteGraphs( const GraphImpl& root )
 	{
 		const auto graphs = OrderGraphs( root, &m_used );
 		m_graphs.resize( graphs.size() );
@@ -3215,7 +3549,7 @@ private:
 	}
 
 	// Writes a graph to m_graphs[graphIndex]
-	void WriteGraph( const AnimationGraphBuilder& graph, uint32_t graphIndex, const OrderedGraph& ordered )
+	void WriteGraph( const GraphImpl& graph, uint32_t graphIndex, const OrderedGraph& ordered )
 	{
 		const auto& subgraphIndices = ordered.subgraphIndices;
 		// Nodes are stored without the slots of removed and unused nodes
@@ -3726,23 +4060,23 @@ private:
 	}
 };
 
-ValidationResult AnimationNetworkBuilder::Save( std::vector<uint8_t>& file ) const
+ValidationResult NetworkImpl::Save( std::vector<uint8_t>& file ) const
 {
 	return Serializer::Save( *this, file );
 }
 
-std::vector<AnimationGraphLayout> AnimationNetworkBuilder::GetSaveLayout() const
+std::vector<AnimationGraphLayout> NetworkImpl::GetSaveLayout() const
 {
 	const UsedNodes used( *m_rootGraph );
 	return Serializer::GetLayout( *m_rootGraph, &used );
 }
 
-std::vector<AnimationGraphLayout> AnimationNetworkBuilder::GetLayout() const
+std::vector<AnimationGraphLayout> NetworkImpl::GetLayout() const
 {
 	return Serializer::GetLayout( *m_rootGraph, nullptr );
 }
 
-void AnimationNetworkBuilder::Clear()
+void NetworkImpl::Clear()
 {
 	m_rootGraph->ReleaseAssets();
 	if( !m_skeletonPath.empty() )
@@ -3751,7 +4085,7 @@ void AnimationNetworkBuilder::Clear()
 	}
 	m_skeletonPath.clear();
 	m_skeletonName.clear();
-	m_rootGraph = std::unique_ptr<AnimationGraphBuilder>( new AnimationGraphBuilder( *this, nullptr, {}, false ) );
+	m_rootGraph = std::unique_ptr<GraphImpl>( new GraphImpl( *this, nullptr, {}, false ) );
 	m_parameters.clear();
 	m_signals.clear();
 	m_metadata.clear();
@@ -3762,7 +4096,7 @@ void AnimationNetworkBuilder::Clear()
 	MarkModified();
 }
 
-void AnimationNetworkBuilder::CopyFrom( const AnimationNetworkBuilder& source )
+void NetworkImpl::CopyFrom( const NetworkImpl& source )
 {
 	if( &source == this )
 	{
@@ -3782,5 +4116,526 @@ void AnimationNetworkBuilder::CopyFrom( const AnimationNetworkBuilder& source )
 	m_metadata = source.m_metadata;
 	m_rootGraph->CopyFrom( *source.m_rootGraph );
 	MarkModified();
+}
+
+// Public classes
+
+AnimationGraphBuilder::AnimationGraphBuilder( detail::AnimationGraphBuilderImpl& impl ) :
+	m_impl( &impl )
+{
+}
+
+AnimationGraphBuilder::~AnimationGraphBuilder() = default;
+
+AnimationNodeId AnimationGraphBuilder::AddNode( AnimationNodeType type )
+{
+	return m_impl->AddNode( type );
+}
+
+bool AnimationGraphBuilder::RemoveNode( AnimationNodeId node )
+{
+	return m_impl->RemoveNode( node );
+}
+
+bool AnimationGraphBuilder::IsValid( AnimationNodeId node ) const
+{
+	return m_impl->IsValid( node );
+}
+
+std::vector<AnimationNodeId> AnimationGraphBuilder::GetNodes() const
+{
+	return m_impl->GetNodes();
+}
+
+const AnimationNode* AnimationGraphBuilder::GetNode( AnimationNodeId node ) const
+{
+	return m_impl->GetNode( node );
+}
+
+AnimationNodeId AnimationGraphBuilder::GetOutputNode() const
+{
+	return m_impl->GetOutputNode();
+}
+
+const std::vector<AnimationNodeId>& AnimationGraphBuilder::GetInterfaceInputs() const
+{
+	return m_impl->GetInterfaceInputs();
+}
+
+const std::vector<AnimationNodeId>& AnimationGraphBuilder::GetInterfaceOutputs() const
+{
+	return m_impl->GetInterfaceOutputs();
+}
+
+const AnimationGraphBuilder* AnimationGraphBuilder::GetParent() const
+{
+	const auto* graph = std::as_const( *m_impl ).GetParent();
+	return graph != nullptr ? &graph->GetFacade() : nullptr;
+}
+
+bool AnimationGraphBuilder::HasInterface() const
+{
+	return m_impl->HasInterface();
+}
+
+const AnimationNetworkBuilder& AnimationGraphBuilder::GetNetwork() const
+{
+	return m_impl->GetNetwork().GetFacade();
+}
+
+ValidationResult AnimationGraphBuilder::SetNodeName( AnimationNodeId node, std::string_view name )
+{
+	return m_impl->SetNodeName( node, name );
+}
+
+uint32_t AnimationGraphBuilder::GetInputCount( AnimationNodeId node ) const
+{
+	return m_impl->GetInputCount( node );
+}
+
+uint32_t AnimationGraphBuilder::GetOutputCount( AnimationNodeId node ) const
+{
+	return m_impl->GetOutputCount( node );
+}
+
+AnimationSocketType AnimationGraphBuilder::GetInputType( AnimationSocketRef input ) const
+{
+	return m_impl->GetInputType( input );
+}
+
+AnimationSocketType AnimationGraphBuilder::GetOutputType( AnimationSocketRef output ) const
+{
+	return m_impl->GetOutputType( output );
+}
+
+std::string AnimationGraphBuilder::GetInputName( AnimationSocketRef input ) const
+{
+	return m_impl->GetInputName( input );
+}
+
+AnimationValueKind AnimationGraphBuilder::GetInputValueKind( AnimationSocketRef input ) const
+{
+	return m_impl->GetInputValueKind( input );
+}
+
+std::string AnimationGraphBuilder::GetOutputName( AnimationSocketRef output ) const
+{
+	return m_impl->GetOutputName( output );
+}
+
+ValidationResult AnimationGraphBuilder::Connect( AnimationSocketRef from, AnimationSocketRef to )
+{
+	return m_impl->Connect( from, to );
+}
+
+bool AnimationGraphBuilder::Disconnect( AnimationSocketRef to )
+{
+	return m_impl->Disconnect( to );
+}
+
+std::optional<AnimationSocketRef> AnimationGraphBuilder::GetConnection( AnimationSocketRef to ) const
+{
+	return m_impl->GetConnection( to );
+}
+
+const std::vector<AnimationEdge>& AnimationGraphBuilder::GetEdges() const
+{
+	return m_impl->GetEdges();
+}
+
+ValidationResult AnimationGraphBuilder::SetInputConstant( AnimationSocketRef input, float value )
+{
+	return m_impl->SetInputConstant( input, value );
+}
+
+ValidationResult AnimationGraphBuilder::SetAnimation( AnimationNodeId node, std::string_view assetPath, std::string_view animationName )
+{
+	return m_impl->SetAnimation( node, assetPath, animationName );
+}
+
+ValidationResult AnimationGraphBuilder::SetSyncGroup( AnimationNodeId node, std::string_view syncGroup )
+{
+	return m_impl->SetSyncGroup( node, syncGroup );
+}
+
+ValidationResult AnimationGraphBuilder::SetSyncRole( AnimationNodeId node, AnimationSyncRole role )
+{
+	return m_impl->SetSyncRole( node, role );
+}
+
+ValidationResult AnimationGraphBuilder::SetNetworkReference( AnimationNodeId node, std::string_view networkPath )
+{
+	return m_impl->SetNetworkReference( node, networkPath );
+}
+
+ValidationResult AnimationGraphBuilder::SetReferenceInputs( AnimationNodeId node, std::vector<AnimationReferenceInput> inputs )
+{
+	return m_impl->SetReferenceInputs( node, std::move( inputs ) );
+}
+
+ValidationResult AnimationGraphBuilder::RefreshReferenceInputs( AnimationNodeId node )
+{
+	return m_impl->RefreshReferenceInputs( node );
+}
+
+ValidationResult AnimationGraphBuilder::SetReferenceInputOverridden( AnimationSocketRef input, bool overridden )
+{
+	return m_impl->SetReferenceInputOverridden( input, overridden );
+}
+
+bool AnimationGraphBuilder::AreReferenceInputsOutOfDate( AnimationNodeId node ) const
+{
+	return m_impl->AreReferenceInputsOutOfDate( node );
+}
+
+ValidationResult AnimationGraphBuilder::SetBlend1D( AnimationNodeId node, AnimationBlend1DSettings settings )
+{
+	return m_impl->SetBlend1D( node, std::move( settings ) );
+}
+
+ValidationResult AnimationGraphBuilder::SetBlend2D( AnimationNodeId node, AnimationBlend2DSettings settings )
+{
+	return m_impl->SetBlend2D( node, std::move( settings ) );
+}
+
+ValidationResult AnimationGraphBuilder::SetAdditiveBlend1D( AnimationNodeId node, AnimationAdditiveBlend1DSettings settings )
+{
+	return m_impl->SetAdditiveBlend1D( node, std::move( settings ) );
+}
+
+ValidationResult AnimationGraphBuilder::SetAdditiveBlend2D( AnimationNodeId node, AnimationAdditiveBlend2DSettings settings )
+{
+	return m_impl->SetAdditiveBlend2D( node, std::move( settings ) );
+}
+
+ValidationResult AnimationGraphBuilder::SetRuntimeAnimationName( AnimationNodeId node, std::string_view name )
+{
+	return m_impl->SetRuntimeAnimationName( node, name );
+}
+
+ValidationResult AnimationGraphBuilder::SetPoseInputCount( AnimationNodeId node, uint32_t count )
+{
+	return m_impl->SetPoseInputCount( node, count );
+}
+
+ValidationResult AnimationGraphBuilder::SetRandomWeights( AnimationNodeId node, std::vector<float> weights )
+{
+	return m_impl->SetRandomWeights( node, std::move( weights ) );
+}
+
+ValidationResult AnimationGraphBuilder::SetRerollOnActivate( AnimationNodeId node, bool reroll )
+{
+	return m_impl->SetRerollOnActivate( node, reroll );
+}
+
+ValidationResult AnimationGraphBuilder::SetBoneMask( AnimationNodeId node, std::string_view maskName )
+{
+	return m_impl->SetBoneMask( node, maskName );
+}
+
+ValidationResult AnimationGraphBuilder::SetMaskCurveWeight( AnimationNodeId node, float weight )
+{
+	return m_impl->SetMaskCurveWeight( node, weight );
+}
+
+ValidationResult AnimationGraphBuilder::SetBoneWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight )
+{
+	return m_impl->SetBoneWeights( node, std::move( weights ), defaultWeight );
+}
+
+ValidationResult AnimationGraphBuilder::SetCurveWeights( AnimationNodeId node, std::vector<AnimationNamedBoneWeight> weights, float defaultWeight )
+{
+	return m_impl->SetCurveWeights( node, std::move( weights ), defaultWeight );
+}
+
+ValidationResult AnimationGraphBuilder::SetExpression( AnimationNodeId node, std::string_view expression, std::vector<std::string> inputNames )
+{
+	return m_impl->SetExpression( node, expression, std::move( inputNames ) );
+}
+
+ValidationResult AnimationGraphBuilder::SetParameter( AnimationNodeId node, uint32_t parameterIndex )
+{
+	return m_impl->SetParameter( node, parameterIndex );
+}
+
+ValidationResult AnimationGraphBuilder::SetInterfaceSocket( AnimationNodeId node, std::string_view name, AnimationSocketType type )
+{
+	return m_impl->SetInterfaceSocket( node, name, type );
+}
+
+AnimationGraphBuilder* AnimationGraphBuilder::GetSubgraph( AnimationNodeId node )
+{
+	auto* graph = m_impl->GetSubgraph( node );
+	return graph != nullptr ? &graph->GetFacade() : nullptr;
+}
+
+const AnimationGraphBuilder* AnimationGraphBuilder::GetSubgraph( AnimationNodeId node ) const
+{
+	const auto* graph = std::as_const( *m_impl ).GetSubgraph( node );
+	return graph != nullptr ? &graph->GetFacade() : nullptr;
+}
+
+uint32_t AnimationGraphBuilder::AddState( AnimationNodeId node, std::string_view name )
+{
+	return m_impl->AddState( node, name );
+}
+
+ValidationResult AnimationGraphBuilder::RemoveState( AnimationNodeId node, uint32_t state )
+{
+	return m_impl->RemoveState( node, state );
+}
+
+ValidationResult AnimationGraphBuilder::SetStateName( AnimationNodeId node, uint32_t state, std::string_view name )
+{
+	return m_impl->SetStateName( node, state, name );
+}
+
+ValidationResult AnimationGraphBuilder::SetStartState( AnimationNodeId node, uint32_t state )
+{
+	return m_impl->SetStartState( node, state );
+}
+
+ValidationResult AnimationGraphBuilder::SetResumeOnActivate( AnimationNodeId node, bool resume )
+{
+	return m_impl->SetResumeOnActivate( node, resume );
+}
+
+uint32_t AnimationGraphBuilder::AddTransition( AnimationNodeId node, const AnimationTransition& transition )
+{
+	return m_impl->AddTransition( node, transition );
+}
+
+ValidationResult AnimationGraphBuilder::SetTransition( AnimationNodeId node, uint32_t index, const AnimationTransition& transition )
+{
+	return m_impl->SetTransition( node, index, transition );
+}
+
+ValidationResult AnimationGraphBuilder::RemoveTransition( AnimationNodeId node, uint32_t index )
+{
+	return m_impl->RemoveTransition( node, index );
+}
+
+AnimationGraphBuilder* AnimationGraphBuilder::GetStateGraph( AnimationNodeId node, uint32_t state )
+{
+	auto* graph = m_impl->GetStateGraph( node, state );
+	return graph != nullptr ? &graph->GetFacade() : nullptr;
+}
+
+const AnimationGraphBuilder* AnimationGraphBuilder::GetStateGraph( AnimationNodeId node, uint32_t state ) const
+{
+	const auto* graph = std::as_const( *m_impl ).GetStateGraph( node, state );
+	return graph != nullptr ? &graph->GetFacade() : nullptr;
+}
+
+ValidationResult AnimationGraphBuilder::ValidateTransition( AnimationNodeId node, const AnimationTransition& transition ) const
+{
+	return m_impl->ValidateTransition( node, transition );
+}
+
+AnimationNetworkBuilder::AnimationNetworkBuilder( AnimationAssetLoader& loader ) :
+	m_impl( std::make_unique<detail::AnimationNetworkBuilderImpl>( *this, loader ) )
+{
+}
+
+AnimationNetworkBuilder::~AnimationNetworkBuilder() = default;
+
+void AnimationNetworkBuilder::SetSkeleton( std::string_view assetPath, std::string_view skeletonName )
+{
+	m_impl->SetSkeleton( assetPath, skeletonName );
+}
+
+const std::string& AnimationNetworkBuilder::GetSkeletonPath() const
+{
+	return m_impl->GetSkeletonPath();
+}
+
+const std::string& AnimationNetworkBuilder::GetSkeletonName() const
+{
+	return m_impl->GetSkeletonName();
+}
+
+const Skeleton* AnimationNetworkBuilder::GetSkeleton() const
+{
+	return m_impl->GetSkeleton();
+}
+
+ValidationResult AnimationNetworkBuilder::EmbedAsset( std::string_view assetPath, std::vector<uint8_t> file )
+{
+	return m_impl->EmbedAsset( assetPath, std::move( file ) );
+}
+
+bool AnimationNetworkBuilder::RemoveEmbeddedAsset( std::string_view assetPath )
+{
+	return m_impl->RemoveEmbeddedAsset( assetPath );
+}
+
+std::vector<std::string> AnimationNetworkBuilder::GetEmbeddedAssetPaths() const
+{
+	return m_impl->GetEmbeddedAssetPaths();
+}
+
+const std::vector<uint8_t>* AnimationNetworkBuilder::GetEmbeddedAsset( std::string_view assetPath ) const
+{
+	return m_impl->GetEmbeddedAsset( assetPath );
+}
+
+void AnimationNetworkBuilder::SetOwnPath( std::string_view assetPath )
+{
+	m_impl->SetOwnPath( assetPath );
+}
+
+const std::string& AnimationNetworkBuilder::GetOwnPath() const
+{
+	return m_impl->GetOwnPath();
+}
+
+uint32_t AnimationNetworkBuilder::AddParameter( const AnimationParameter& parameter )
+{
+	return m_impl->AddParameter( parameter );
+}
+
+ValidationResult AnimationNetworkBuilder::SetParameter( uint32_t index, const AnimationParameter& parameter )
+{
+	return m_impl->SetParameter( index, parameter );
+}
+
+ValidationResult AnimationNetworkBuilder::RemoveParameter( uint32_t index )
+{
+	return m_impl->RemoveParameter( index );
+}
+
+uint32_t AnimationNetworkBuilder::FindParameter( std::string_view name ) const
+{
+	return m_impl->FindParameter( name );
+}
+
+const std::vector<AnimationParameter>& AnimationNetworkBuilder::GetParameters() const
+{
+	return m_impl->GetParameters();
+}
+
+uint32_t AnimationNetworkBuilder::AddSignal( const AnimationSignal& signal )
+{
+	return m_impl->AddSignal( signal );
+}
+
+ValidationResult AnimationNetworkBuilder::SetSignal( uint32_t index, const AnimationSignal& signal )
+{
+	return m_impl->SetSignal( index, signal );
+}
+
+ValidationResult AnimationNetworkBuilder::RemoveSignal( uint32_t index )
+{
+	return m_impl->RemoveSignal( index );
+}
+
+uint32_t AnimationNetworkBuilder::FindSignal( std::string_view name ) const
+{
+	return m_impl->FindSignal( name );
+}
+
+const std::vector<AnimationSignal>& AnimationNetworkBuilder::GetSignals() const
+{
+	return m_impl->GetSignals();
+}
+
+ValidationResult AnimationNetworkBuilder::ValidateSignalExpression( const std::vector<std::string>& argumentNames, std::string_view expression ) const
+{
+	return m_impl->ValidateSignalExpression( argumentNames, expression );
+}
+
+bool AnimationNetworkBuilder::SetMetadata( std::string_view key, std::string_view value )
+{
+	return m_impl->SetMetadata( key, value );
+}
+
+bool AnimationNetworkBuilder::RemoveMetadata( std::string_view key )
+{
+	return m_impl->RemoveMetadata( key );
+}
+
+const std::map<std::string, std::string, std::less<>>& AnimationNetworkBuilder::GetMetadata() const
+{
+	return m_impl->GetMetadata();
+}
+
+AnimationGraphBuilder& AnimationNetworkBuilder::GetRootGraph()
+{
+	return m_impl->GetRootGraph().GetFacade();
+}
+
+const AnimationGraphBuilder& AnimationNetworkBuilder::GetRootGraph() const
+{
+	return m_impl->GetRootGraph().GetFacade();
+}
+
+bool AnimationNetworkBuilder::HasPendingAssets() const
+{
+	return m_impl->HasPendingAssets();
+}
+
+std::vector<std::string> AnimationNetworkBuilder::GetErrors() const
+{
+	return m_impl->GetErrors();
+}
+
+std::vector<std::string> AnimationNetworkBuilder::GetWarnings() const
+{
+	return m_impl->GetWarnings();
+}
+
+bool AnimationNetworkBuilder::IsReady() const
+{
+	return m_impl->IsReady();
+}
+
+const cmf::Data* AnimationNetworkBuilder::GetAssetData( std::string_view assetPath ) const
+{
+	return m_impl->GetAssetData( assetPath );
+}
+
+const cam::MarkerFile* AnimationNetworkBuilder::GetAssetMarkers( std::string_view assetPath ) const
+{
+	return m_impl->GetAssetMarkers( assetPath );
+}
+
+const Animation* AnimationNetworkBuilder::GetAnimation( std::string_view assetPath, std::string_view animationName ) const
+{
+	return m_impl->GetAnimation( assetPath, animationName );
+}
+
+const can::NetworkData* AnimationNetworkBuilder::GetReferencedNetwork( std::string_view networkPath ) const
+{
+	return m_impl->GetReferencedNetwork( networkPath );
+}
+
+ValidationResult AnimationNetworkBuilder::Save( std::vector<uint8_t>& file ) const
+{
+	return m_impl->Save( file );
+}
+
+std::vector<AnimationGraphLayout> AnimationNetworkBuilder::GetSaveLayout() const
+{
+	return m_impl->GetSaveLayout();
+}
+
+std::vector<AnimationGraphLayout> AnimationNetworkBuilder::GetLayout() const
+{
+	return m_impl->GetLayout();
+}
+
+void AnimationNetworkBuilder::Clear()
+{
+	m_impl->Clear();
+}
+
+void AnimationNetworkBuilder::CopyFrom( const AnimationNetworkBuilder& source )
+{
+	m_impl->CopyFrom( *source.m_impl );
+}
+
+uint64_t AnimationNetworkBuilder::GetGeneration() const
+{
+	return m_impl->GetGeneration();
 }
 }

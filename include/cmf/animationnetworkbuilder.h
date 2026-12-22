@@ -20,7 +20,8 @@ namespace cmf
 
 namespace detail
 {
-struct SyncGroupMember;
+class AnimationGraphBuilderImpl;
+class AnimationNetworkBuilderImpl;
 }
 
 class AnimationNetworkBuilder;
@@ -711,62 +712,12 @@ public:
 	[[nodiscard]] CARBON_MESH_EXPORT ValidationResult ValidateTransition( AnimationNodeId node, const AnimationTransition& transition ) const;
 
 private:
-	friend class AnimationNetworkBuilder;
+	friend class detail::AnimationGraphBuilderImpl;
 
-	struct Slot
-	{
-		uint32_t generation = 0;
-		bool alive = false;
-		AnimationNode node;
-		std::unique_ptr<AnimationGraphBuilder> subgraph;
-		/** Graphs of the states of a StateMachine node, in state index order. */
-		std::vector<std::unique_ptr<AnimationGraphBuilder>> states;
-	};
+	explicit AnimationGraphBuilder( detail::AnimationGraphBuilderImpl& impl );
 
-	AnimationGraphBuilder( AnimationNetworkBuilder& network, AnimationGraphBuilder* parent, AnimationNodeId ownerNode, bool hasInterface );
-
-	/** Calls visitor for each graph contained in a slot: its subgraph and its state graphs. */
-	template <typename Visitor>
-	static void ForEachChildGraph( const Slot& slot, const Visitor& visitor )
-	{
-		if( slot.subgraph )
-		{
-			visitor( *slot.subgraph );
-		}
-		for( const auto& state : slot.states )
-		{
-			visitor( *state );
-		}
-	}
-	/** Replaces the contents of this empty graph with a copy of another graph, keeping node handles, and acquires the
-	* assets and networks the copied nodes reference. */
-	void CopyFrom( const AnimationGraphBuilder& source );
-	/** Checks the parts of a transition that SetTransition requires to be valid: everything except the expression. */
-	[[nodiscard]] ValidationResult CheckTransition( AnimationNodeId node, const AnimationTransition& transition ) const;
-
-	Slot* FindSlot( AnimationNodeId node );
-	[[nodiscard]] const Slot* FindSlot( AnimationNodeId node ) const;
-	Slot* FindSlot( AnimationNodeId node, AnimationNodeType type, ValidationResult& result );
-	template <typename Settings>
-	ValidationResult SetBlendSpace( AnimationNodeId node, AnimationNodeType type, Settings settings );
-	[[nodiscard]] bool IsReachable( AnimationNodeId from, AnimationNodeId to ) const;
-	[[nodiscard]] static AnimationSocketType GetSocketType( const Slot& slot, uint32_t socket, bool input );
-	void RemoveEdgesIf( const std::function<bool( const AnimationEdge& )>& predicate );
-	void OnInterfaceSocketRemoved( bool input, uint32_t socket );
-	void OnInterfaceSocketChanged( bool input, uint32_t socket );
-	void ReleaseAssets();
-	void MarkModified();
-
-	AnimationNetworkBuilder* m_network = nullptr;
-	AnimationGraphBuilder* m_parent = nullptr;
-	AnimationNodeId m_ownerNode;
-	/** True for subgraphs, whose SubgraphInput and Output nodes are the sockets of their Subgraph node. False for the
-	* root graph and state graphs. */
-	bool m_hasInterface = false;
-	std::vector<Slot> m_slots;
-	std::vector<AnimationEdge> m_edges;
-	std::vector<AnimationNodeId> m_interfaceInputs;
-	std::vector<AnimationNodeId> m_interfaceOutputs;
+	/** The implementation, which owns the graph object. */
+	detail::AnimationGraphBuilderImpl* m_impl = nullptr;
 };
 
 /** @brief A graph of a network and its nodes in a fixed order (see AnimationNetworkBuilder::GetSaveLayout and
@@ -972,108 +923,7 @@ public:
 	[[nodiscard]] CARBON_MESH_EXPORT uint64_t GetGeneration() const;
 
 private:
-	friend class AnimationGraphBuilder;
-	class Serializer;
-
-	enum class AssetState : uint8_t
-	{
-		Pending,
-		Loaded,
-		Failed,
-	};
-
-	struct AssetEntry
-	{
-		AssetState state = AssetState::Pending;
-		const cmf::Data* data = nullptr;
-		/** Contents of a loaded CAM file, or nullptr. Once it is set, the CMF file it references is requested too. */
-		const cam::MarkerFile* markers = nullptr;
-		uint32_t referenceCount = 0;
-		uint32_t requestId = 0;
-		bool embedded = false;
-	};
-
-	struct EmbeddedAsset
-	{
-		/** Original file contents, returned by GetEmbeddedAsset. */
-		std::vector<uint8_t> file;
-		/** Copy of the file with offsets converted to pointers; data or networks points into it. */
-		std::vector<uint8_t> loaded;
-		/** Contents of a CMF file, or nullptr. */
-		const cmf::Data* data = nullptr;
-		/** Contents of a CAN file, or nullptr. */
-		const can::Networks* networks = nullptr;
-	};
-
-	/** A CAN file referenced by a NetworkReference node, or by a network referenced by one. */
-	struct NetworkEntry
-	{
-		AssetState state = AssetState::Pending;
-		const can::Networks* networks = nullptr;
-		/** Why loading failed, if the builder knows it; the loader reports why it couldn't load a file. */
-		std::string error;
-		/** Number of NetworkReference nodes of this network referencing the file. */
-		uint32_t referenceCount = 0;
-		uint32_t requestId = 0;
-		bool embedded = false;
-		/** The file was requested from the loader and must be released. */
-		bool requested = false;
-	};
-
-	void AcquireAsset( const std::string& assetPath );
-	void ReleaseAsset( const std::string& assetPath );
-	void RequestFromLoader( const std::string& assetPath, AssetEntry& entry );
-	void ReleaseFromLoader( const std::string& assetPath, const AssetEntry& entry );
-	void RequestCmf( std::string_view path, uint32_t requestId );
-	[[nodiscard]] AssetEntry* FindRequest( uint32_t requestId );
-	void OnMarkersLoaded( uint32_t requestId, const cam::MarkerFile* markers );
-	void OnAssetLoaded( uint32_t requestId, const cmf::Data* data );
-	ValidationResult EmbedNetwork( const std::string& assetPath, std::vector<uint8_t> file );
-	void AcquireNetwork( const std::string& networkPath );
-	void ReleaseNetwork( const std::string& networkPath );
-	void LoadNetwork( const std::string& networkPath, NetworkEntry& entry );
-	void OnNetworkLoaded( uint32_t requestId, const can::Networks* networks );
-	void UpdateReferencedNetworks();
-	[[nodiscard]] std::vector<std::string> FindReferenceCycle( const std::string& networkPath ) const;
-	void ValidateNetworkReference( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationNetworkReferenceSettings& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
-	void CollectProblems( std::vector<std::string>* errors, std::vector<std::string>* warnings ) const;
-	void ValidateNode( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
-	void ValidateStateMachine( const AnimationGraphBuilder& graph, AnimationNodeId id, const AnimationStateMachineSettings& settings, const std::string& prefix, std::vector<std::string>& errors ) const;
-	[[nodiscard]] ValidationResult ParseTransitionExpression( const std::string& expression, const std::vector<std::string>* argumentNames ) const;
-	[[nodiscard]] ValidationResult CheckSignal( uint32_t index, const AnimationSignal& signal ) const;
-	void ValidateSignals( std::vector<std::string>& errors ) const;
-	void ValidateAnimationAsset( const std::string& assetPath, const std::string& animationName, const std::string& prefix, std::vector<std::string>& warnings ) const;
-	template <typename Entry>
-	void ValidateBlendEntries( const std::vector<Entry>& entries, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
-	template <typename Entry>
-	void ValidateBlend1D( const AnimationBlend1DSettingsOf<Entry>& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
-	template <typename Entry>
-	void ValidateBlend2D( const AnimationBlend2DSettingsOf<Entry>& settings, const std::string& prefix, std::vector<std::string>& errors, std::vector<std::string>& warnings ) const;
-	/** Adds the sync group members of a node: an AnimationSample node with a sync group, or the members in the loaded
-	* network played by a NetworkReference node. */
-	void CollectSyncGroupMembers( const AnimationGraphBuilder& graph, AnimationNodeId id, const std::string& prefix, std::vector<detail::SyncGroupMember>& members ) const;
-	[[nodiscard]] bool IsParameterReferenced( uint32_t index ) const;
-	void ShiftParameterReferences( uint32_t removedIndex );
-	void ShiftSignalReferences( uint32_t removedIndex );
-	void MarkModified();
-
-	AnimationAssetLoader* m_loader = nullptr;
-	std::shared_ptr<bool> m_aliveToken;
-	std::map<std::string, AssetEntry, std::less<>> m_assets;
-	std::map<std::string, EmbeddedAsset, std::less<>> m_embeddedAssets;
-	/** CAN files referenced directly by NetworkReference nodes, or indirectly by the networks they reference. */
-	std::map<std::string, NetworkEntry, std::less<>> m_networks;
-	/** True while UpdateReferencedNetworks runs, so that loader callbacks don't start it again. */
-	bool m_updatingNetworks = false;
-	std::string m_ownPath;
-	uint32_t m_nextRequestId = 1;
-	std::string m_skeletonPath;
-	std::string m_skeletonName;
-	std::vector<AnimationParameter> m_parameters;
-	std::vector<AnimationSignal> m_signals;
-	std::map<std::string, std::string, std::less<>> m_metadata;
-	uint64_t m_generation = 1;
-	std::unique_ptr<AnimationGraphBuilder> m_rootGraph;
+	std::unique_ptr<detail::AnimationNetworkBuilderImpl> m_impl;
 };
 
 }
