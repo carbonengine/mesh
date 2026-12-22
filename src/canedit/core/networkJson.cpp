@@ -201,6 +201,43 @@ std::optional<cmf::AnimationAdditiveBasePose> BasePoseFromName( const std::strin
 	return std::nullopt;
 }
 
+const char* AdditiveSpaceName( cmf::AnimationAdditiveSpace space )
+{
+	// Every additive space needs a case; there is deliberately no default case
+	switch( space )
+	{
+	case cmf::AnimationAdditiveSpace::Local:
+		return "Local";
+	case cmf::AnimationAdditiveSpace::ModelRotation:
+		return "ModelRotation";
+	case cmf::AnimationAdditiveSpace::ModelTransform:
+		return "ModelTransform";
+	}
+	return "";
+}
+
+std::optional<cmf::AnimationAdditiveSpace> AdditiveSpaceFromName( const std::string& name )
+{
+	for( const auto space : { cmf::AnimationAdditiveSpace::Local, cmf::AnimationAdditiveSpace::ModelRotation, cmf::AnimationAdditiveSpace::ModelTransform } )
+	{
+		if( name == AdditiveSpaceName( space ) )
+		{
+			return space;
+		}
+	}
+	return std::nullopt;
+}
+
+// Writes the additive space of an additive node; written only when it is not Local, so that documents written before
+// the setting existed don't change
+void WriteAdditiveSpace( cmf::AnimationAdditiveSpace space, Json& json )
+{
+	if( space != cmf::AnimationAdditiveSpace::Local )
+	{
+		json["additiveSpace"] = AdditiveSpaceName( space );
+	}
+}
+
 std::optional<cmf::AnimationBlend2DMode> Blend2DModeFromName( const std::string& name )
 {
 	if( name == Blend2DModeName( cmf::AnimationBlend2DMode::Triangulation ) )
@@ -229,6 +266,10 @@ void WriteBlendSpace( const Settings& blend, Json& json )
 			entryJson["baseTime"] = WriteFloat( entry.baseTime );
 		}
 		entries.push_back( std::move( entryJson ) );
+	}
+	if constexpr( IS_ADDITIVE_BLEND_SPACE<Settings> )
+	{
+		WriteAdditiveSpace( blend.additiveSpace, json );
 	}
 	json["minX"] = blend.minX;
 	json["maxX"] = blend.maxX;
@@ -315,6 +356,10 @@ Json WriteSettings( const cmf::AnimationNetworkBuilder& network, const cmf::Anim
 		json["poseInputs"] = random->poseInputCount;
 		json["weights"] = random->weights;
 		json["reroll"] = random->rerollOnActivate;
+	}
+	else if( const auto* additive = std::get_if<cmf::AnimationAdditiveBlendSettings>( &settings ) )
+	{
+		WriteAdditiveSpace( additive->additiveSpace, json );
 	}
 	else if( const auto* mask = std::get_if<cmf::AnimationNamedBoneWeightsSettings>( &settings ) )
 	{
@@ -919,9 +964,11 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 		}
 		break;
 	}
+	case cmf::AnimationNodeType::AdditiveBlend:
+		Check( graph.SetAdditiveBlend( id, { ReadAdditiveSpace( json ) } ) );
+		break;
 	case cmf::AnimationNodeType::RestPose:
 	case cmf::AnimationNodeType::Blend:
-	case cmf::AnimationNodeType::AdditiveBlend:
 	case cmf::AnimationNodeType::Subgraph:
 	case cmf::AnimationNodeType::StateMachine: // The state machine settings refer to the states, which are created by ReadStateMachine
 		break;
@@ -954,6 +1001,17 @@ void GraphJsonReader::ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::Ani
 	}
 }
 
+cmf::AnimationAdditiveSpace GraphJsonReader::ReadAdditiveSpace( const Json& json )
+{
+	const auto name = json.value( "additiveSpace", std::string( AdditiveSpaceName( cmf::AnimationAdditiveSpace::Local ) ) );
+	if( const auto space = AdditiveSpaceFromName( name ) )
+	{
+		return *space;
+	}
+	m_warnings->push_back( "Unknown additive space '" + name + "'" );
+	return cmf::AnimationAdditiveSpace::Local;
+}
+
 template <typename Settings>
 Settings GraphJsonReader::ReadBlendSpace( const Json& json )
 {
@@ -981,6 +1039,10 @@ Settings GraphJsonReader::ReadBlendSpace( const Json& json )
 			}
 			entry.baseTime = ReadFloat( entryJson.value( "baseTime", Json() ), entry.baseTime );
 		}
+	}
+	if constexpr( IS_ADDITIVE_BLEND_SPACE<Settings> )
+	{
+		settings.additiveSpace = ReadAdditiveSpace( json );
 	}
 	settings.minX = json.value( "minX", settings.minX );
 	settings.maxX = json.value( "maxX", settings.maxX );

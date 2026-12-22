@@ -3,6 +3,7 @@
 set(CMF_TEST_SOURCES
     animation.cpp
     animationadditiveblend.cpp
+    animationadditivespace.cpp
     animationblend1d.cpp
     animationscalarcurves.cpp
     animationblend2d.cpp

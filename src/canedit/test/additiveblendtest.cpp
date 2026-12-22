@@ -71,6 +71,7 @@ struct AdditiveBlendFixture : public EditorFixture
 		settings.extrapolateSpeed = true;
 		settings.smoothing = cmf::AnimationBlendSmoothing::EaseInOut;
 		settings.smoothingTime = BASE_TIME;
+		settings.additiveSpace = cmf::AnimationAdditiveSpace::ModelRotation;
 		return settings;
 	}
 
@@ -95,17 +96,18 @@ struct AdditiveBlendFixture : public EditorFixture
 		settings.synchronized = true;
 		settings.smoothingY = cmf::AnimationBlendSmoothing::EaseInOut;
 		settings.smoothingTimeX = BASE_TIME;
+		settings.additiveSpace = cmf::AnimationAdditiveSpace::ModelTransform;
 		return settings;
 	}
 
 	static bool SameSettings( const cmf::AnimationAdditiveBlend1DSettings& a, const cmf::AnimationAdditiveBlend1DSettings& b )
 	{
-		return a.entries == b.entries && a.inputName == b.inputName && a.minX == b.minX && a.maxX == b.maxX && a.synchronized == b.synchronized && a.extrapolateSpeed == b.extrapolateSpeed && a.smoothing == b.smoothing && a.smoothingTime == b.smoothingTime;
+		return a.entries == b.entries && a.inputName == b.inputName && a.minX == b.minX && a.maxX == b.maxX && a.synchronized == b.synchronized && a.extrapolateSpeed == b.extrapolateSpeed && a.smoothing == b.smoothing && a.smoothingTime == b.smoothingTime && a.additiveSpace == b.additiveSpace;
 	}
 
 	static bool SameSettings( const cmf::AnimationAdditiveBlend2DSettings& a, const cmf::AnimationAdditiveBlend2DSettings& b )
 	{
-		return a.entries == b.entries && a.inputNameX == b.inputNameX && a.inputNameY == b.inputNameY && a.minX == b.minX && a.maxX == b.maxX && a.minY == b.minY && a.maxY == b.maxY && a.synchronized == b.synchronized && a.extrapolateSpeed == b.extrapolateSpeed && a.smoothingX == b.smoothingX && a.smoothingY == b.smoothingY && a.smoothingTimeX == b.smoothingTimeX && a.smoothingTimeY == b.smoothingTimeY && a.mode == b.mode;
+		return a.entries == b.entries && a.inputNameX == b.inputNameX && a.inputNameY == b.inputNameY && a.minX == b.minX && a.maxX == b.maxX && a.minY == b.minY && a.maxY == b.maxY && a.synchronized == b.synchronized && a.extrapolateSpeed == b.extrapolateSpeed && a.smoothingX == b.smoothingX && a.smoothingY == b.smoothingY && a.smoothingTimeX == b.smoothingTimeX && a.smoothingTimeY == b.smoothingTimeY && a.mode == b.mode && a.additiveSpace == b.additiveSpace;
 	}
 
 	/** Checks that the animations of a node are relative to their first frame, like added animations. */
@@ -223,6 +225,44 @@ TEST_F( AdditiveBlendFixture, UnknownBasePosesAreReported )
 	// The animation keeps the default base pose
 	const auto& root = loaded.GetNetwork().GetRootGraph();
 	EXPECT_EQ( root.GetSettings<cmf::AnimationAdditiveBlend1DSettings>( FindNode( loaded, cmf::AnimationNodeType::AdditiveBlend1D ) )->entries[0].basePose, cmf::AnimationAdditiveBasePose::AnimationFrame );
+}
+
+TEST_F( AdditiveBlendFixture, AdditiveSpacesOfAdditiveBlendNodesSurviveSaving )
+{
+	const auto additive = Root().AddNode( cmf::AnimationNodeType::AdditiveBlend );
+	document.SetNodePosition( Root(), additive, {} );
+	const auto text = document.Serialize();
+	// Local is the default and isn't written
+	EXPECT_EQ( text.find( "additiveSpace" ), std::string::npos );
+	ASSERT_TRUE( Root().SetAdditiveBlend( additive, { cmf::AnimationAdditiveSpace::ModelTransform } ) );
+
+	canedit::Document loaded( loader, resolver );
+	std::string error;
+	std::vector<std::string> warnings;
+	ASSERT_TRUE( loaded.Deserialize( document.Serialize(), error, &warnings ) ) << error;
+	EXPECT_TRUE( warnings.empty() );
+	const auto loadedNode = FindNode( loaded, cmf::AnimationNodeType::AdditiveBlend );
+	ASSERT_TRUE( loadedNode.IsSet() );
+	EXPECT_EQ( loaded.GetNetwork().GetRootGraph().GetSettings<cmf::AnimationAdditiveBlendSettings>( loadedNode )->additiveSpace, cmf::AnimationAdditiveSpace::ModelTransform );
+}
+
+TEST_F( AdditiveBlendFixture, UnknownAdditiveSpacesAreReported )
+{
+	ASSERT_TRUE( Root().SetAdditiveBlend1D( blend1D, AllSettings1D() ) );
+	auto text = document.Serialize();
+	const std::string known = R"("additiveSpace": "ModelRotation")";
+	const auto position = text.find( known );
+	ASSERT_NE( position, std::string::npos );
+	text.replace( position, known.size(), R"("additiveSpace": "World")" );
+
+	canedit::Document loaded( loader, resolver );
+	std::string error;
+	std::vector<std::string> warnings;
+	ASSERT_TRUE( loaded.Deserialize( text, error, &warnings ) ) << error;
+	ASSERT_EQ( warnings.size(), 1u );
+	EXPECT_NE( warnings[0].find( "Unknown additive space 'World'" ), std::string::npos );
+	const auto& root = loaded.GetNetwork().GetRootGraph();
+	EXPECT_EQ( root.GetSettings<cmf::AnimationAdditiveBlend1DSettings>( FindNode( loaded, cmf::AnimationNodeType::AdditiveBlend1D ) )->additiveSpace, cmf::AnimationAdditiveSpace::Local );
 }
 
 TEST_F( AdditiveBlendFixture, SettingsSurviveCopying )

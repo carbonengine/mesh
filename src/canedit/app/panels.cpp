@@ -100,6 +100,66 @@ const char* GetBasePoseLabel( cmf::AnimationAdditiveBasePose basePose )
 	return "Rest pose";
 }
 
+const char* GetAdditiveSpaceLabel( cmf::AnimationAdditiveSpace space )
+{
+	// Every additive space needs a case; there is deliberately no default case
+	switch( space )
+	{
+	case cmf::AnimationAdditiveSpace::Local:
+		return "Local";
+	case cmf::AnimationAdditiveSpace::ModelRotation:
+		return "Model space rotation";
+	case cmf::AnimationAdditiveSpace::ModelTransform:
+		return "Model space transform";
+	}
+	return "Local";
+}
+
+const char* GetAdditiveSpaceHint( cmf::AnimationAdditiveSpace space )
+{
+	// Every additive space needs a case; there is deliberately no default case
+	switch( space )
+	{
+	case cmf::AnimationAdditiveSpace::Local:
+		return "Differences are computed and added to the local transform of each bone.";
+	case cmf::AnimationAdditiveSpace::ModelRotation:
+		return "Rotation differences are computed and applied in model space, so bones keep their model space orientation when their parents change. Translations and scales are local.";
+	case cmf::AnimationAdditiveSpace::ModelTransform:
+		return "Rotation and translation differences are computed and applied in model space. Scales are local.";
+	}
+	return "";
+}
+
+constexpr std::array<cmf::AnimationAdditiveSpace, 3> ADDITIVE_SPACES = { cmf::AnimationAdditiveSpace::Local, cmf::AnimationAdditiveSpace::ModelRotation, cmf::AnimationAdditiveSpace::ModelTransform };
+
+/** Draws the additive space of an additive node. apply sets the edited settings on the node. */
+template <typename Apply>
+void DrawAdditiveSpace( EditorSession& session, cmf::AnimationAdditiveSpace& space, const Apply& apply )
+{
+	const auto current = space;
+	if( ImGui::BeginCombo( "Additive space", GetAdditiveSpaceLabel( current ) ) )
+	{
+		for( const auto candidate : ADDITIVE_SPACES )
+		{
+			if( ImGui::Selectable( GetAdditiveSpaceLabel( candidate ), candidate == current ) && candidate != current )
+			{
+				const ScopedEdit edit( session );
+				space = candidate;
+				apply();
+			}
+			if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+			{
+				ImGui::SetTooltip( "%s", GetAdditiveSpaceHint( candidate ) );
+			}
+		}
+		ImGui::EndCombo();
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_DelayNormal ) )
+	{
+		ImGui::SetTooltip( "%s", GetAdditiveSpaceHint( current ) );
+	}
+}
+
 /** Draws the grid of an axis of a blend view, 0 meaning automatic. apply sets the edited grid on the node. */
 template <typename Apply>
 void DrawGridField( EditorSession& session, const char* label, uint32_t& cells, const Apply& apply )
@@ -957,6 +1017,10 @@ void PropertiesPanel::DrawSettings( AppContext& context, cmf::AnimationGraphBuil
 	{
 		DrawRandomSwitch( context, graph, node, *random );
 	}
+	else if( const auto* additive = std::get_if<cmf::AnimationAdditiveBlendSettings>( &settings ) )
+	{
+		DrawAdditiveBlend( context, graph, node, *additive );
+	}
 	else if( const auto* mask = std::get_if<cmf::AnimationNamedBoneWeightsSettings>( &settings ) )
 	{
 		DrawBoneMask( context, graph, node, *mask );
@@ -1027,6 +1091,10 @@ void PropertiesPanel::DrawBlend1D( AppContext& context, cmf::AnimationGraphBuild
 	DrawGridField( session, "Grid x", grid.x, [&context, &graph, node, &grid]() { context.document->SetBlendGrid( graph, node, grid ); } );
 	DrawBlendSpaceOptions( session, edited, apply, "Above the maximum x, play faster by x / max x; below the minimum x, by x / min x." );
 	DrawSmoothing( session, edited.smoothing, edited.smoothingTime, apply );
+	if constexpr( IS_ADDITIVE_BLEND_SPACE<Settings> )
+	{
+		DrawAdditiveSpace( session, edited.additiveSpace, apply );
+	}
 }
 
 template <typename Settings>
@@ -1039,6 +1107,10 @@ void PropertiesPanel::DrawBlend2D( AppContext& context, cmf::AnimationGraphBuild
 	ImGui::Text( "%zu %s", count, count == 1 ? "animation" : "animations" );
 
 	DrawBlendSpaceOptions( session, edited, apply, "Each axis outside its range changes the speed like the x of a Blend1D node; the factors multiply." );
+	if constexpr( IS_ADDITIVE_BLEND_SPACE<Settings> )
+	{
+		DrawAdditiveSpace( session, edited.additiveSpace, apply );
+	}
 	auto grid = context.document->GetBlendGrid( graph, node );
 	const auto applyGrid = [&context, &graph, node, &grid]() { context.document->SetBlendGrid( graph, node, grid ); };
 	DrawBlend2DAxis( session, false, settings, edited, grid, apply, applyGrid );
@@ -1783,6 +1855,12 @@ void PropertiesPanel::DrawSyncGroup( AppContext& context, cmf::AnimationGraphBui
 						   "Leader: leads whenever it contributes to the pose.\n"
 						   "Follower: leads only when no other animation of the group contributes." );
 	}
+}
+
+void PropertiesPanel::DrawAdditiveBlend( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationAdditiveBlendSettings& settings )
+{
+	auto edited = settings;
+	DrawAdditiveSpace( *context.session, edited.additiveSpace, [&context, &graph, node, &edited]() { ReportResult( context, graph.SetAdditiveBlend( node, edited ) ); } );
 }
 
 void PropertiesPanel::DrawRandomSwitch( AppContext& context, cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId node, const cmf::AnimationRandomSwitchSettings& settings )

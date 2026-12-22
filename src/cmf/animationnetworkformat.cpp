@@ -433,6 +433,20 @@ std::string ValidateBlendEntries( const can::NetworkData& data, const Span<Entry
 	return {};
 }
 
+// Checks the additive space of an AdditiveBlend1D or AdditiveBlend2D node; Blend1D and Blend2D nodes have none
+template <typename Node>
+bool HasValidAdditiveSpace( const Node& blend )
+{
+	if constexpr( std::is_same_v<Node, can::AdditiveBlend1DNode> || std::is_same_v<Node, can::AdditiveBlend2DNode> )
+	{
+		return can::IsDefinedAdditiveSpace( blend.additiveSpace );
+	}
+	else
+	{
+		return true;
+	}
+}
+
 // Checks a Blend1D or AdditiveBlend1D node
 template <typename Node>
 std::string ValidateBlend1D( const can::NetworkData& data, const Node& blend )
@@ -440,6 +454,10 @@ std::string ValidateBlend1D( const can::NetworkData& data, const Node& blend )
 	if( !can::IsDefinedBlendSmoothing( blend.smoothing ) )
 	{
 		return "invalid smoothing mode";
+	}
+	if( !HasValidAdditiveSpace( blend ) )
+	{
+		return "invalid additive space";
 	}
 	return ValidateBlendEntries( data, blend.entries );
 }
@@ -455,6 +473,10 @@ std::string ValidateBlend2D( const can::NetworkData& data, const Node& blend )
 	if( !can::IsDefinedBlend2DMode( blend.mode ) )
 	{
 		return "invalid blend mode";
+	}
+	if( !HasValidAdditiveSpace( blend ) )
+	{
+		return "invalid additive space";
 	}
 	return ValidateBlendEntries( data, blend.entries );
 }
@@ -527,6 +549,10 @@ std::string ValidateNode( const can::NetworkData& data, size_t networkCount, con
 		{
 			return error;
 		}
+	}
+	if( node.type == can::NodeType::AdditiveBlend && !can::IsDefinedAdditiveSpace( GetNodeData<can::AdditiveBlendNode>( graph, node ).additiveSpace ) )
+	{
+		return "invalid additive space";
 	}
 	if( GetBlendSpaceDimensions( node.type ) != 0 )
 	{
@@ -883,7 +909,7 @@ NodeTypeInfo GetNodeTypeInfo( can::NodeType type )
 	case can::NodeType::RandomSwitch:
 		return MakeInfo( "RandomSwitch", SocketLayout::Switch, can::SocketType::Pose, "pose", true );
 	case can::NodeType::AdditiveBlend:
-		return MakeInfo( "AdditiveBlend", SocketLayout::Fixed, ADDITIVE_INPUTS, can::SocketType::Pose, "pose", false );
+		return MakeInfo( "AdditiveBlend", SocketLayout::Fixed, ADDITIVE_INPUTS, can::SocketType::Pose, "pose", true );
 	case can::NodeType::NamedBoneWeights:
 		return MakeInfo( "NamedBoneWeights", SocketLayout::Fixed, can::SocketType::BoneWeights, "weights", true );
 	case can::NodeType::BoneWeights:
@@ -1064,6 +1090,8 @@ size_t GetNodeTableSize( const can::Graph& graph, can::NodeType type )
 		return graph.switchNodes.size();
 	case can::NodeType::RandomSwitch:
 		return graph.randomSwitchNodes.size();
+	case can::NodeType::AdditiveBlend:
+		return graph.additiveBlendNodes.size();
 	case can::NodeType::NamedBoneWeights:
 		return graph.namedBoneWeightsNodes.size();
 	case can::NodeType::BoneWeights:
@@ -1088,7 +1116,6 @@ size_t GetNodeTableSize( const can::Graph& graph, can::NodeType type )
 		return graph.runtimeAnimationNodes.size();
 	case can::NodeType::RestPose:
 	case can::NodeType::Blend:
-	case can::NodeType::AdditiveBlend:
 		return 0;
 	}
 	return 0;

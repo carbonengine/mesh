@@ -270,8 +270,12 @@ struct AnimationBlend1DSettingsOf
 /** @brief Settings of Blend1D nodes. See AnimationBlend1DSettingsOf. */
 using AnimationBlend1DSettings = AnimationBlend1DSettingsOf<AnimationBlend1DEntry>;
 
-/** @brief Settings of AdditiveBlend1D nodes. See AnimationBlend1DSettingsOf. */
-using AnimationAdditiveBlend1DSettings = AnimationBlend1DSettingsOf<AnimationAdditiveBlend1DEntry>;
+/** @brief Settings of AdditiveBlend1D nodes: the settings of AnimationBlend1DSettingsOf and the additive space. */
+struct AnimationAdditiveBlend1DSettings : AnimationBlend1DSettingsOf<AnimationAdditiveBlend1DEntry>
+{
+	/** Space the differences of the animations to their base poses are computed, blended and applied in. */
+	AnimationAdditiveSpace additiveSpace = AnimationAdditiveSpace::Local;
+};
 
 /** @brief An animation of a Blend2D node and its position in the plane of the x and y inputs. */
 struct AnimationBlend2DEntry
@@ -343,8 +347,19 @@ struct AnimationBlend2DSettingsOf
 /** @brief Settings of Blend2D nodes. See AnimationBlend2DSettingsOf. */
 using AnimationBlend2DSettings = AnimationBlend2DSettingsOf<AnimationBlend2DEntry>;
 
-/** @brief Settings of AdditiveBlend2D nodes. See AnimationBlend2DSettingsOf. */
-using AnimationAdditiveBlend2DSettings = AnimationBlend2DSettingsOf<AnimationAdditiveBlend2DEntry>;
+/** @brief Settings of AdditiveBlend2D nodes: the settings of AnimationBlend2DSettingsOf and the additive space. */
+struct AnimationAdditiveBlend2DSettings : AnimationBlend2DSettingsOf<AnimationAdditiveBlend2DEntry>
+{
+	/** Space the differences of the animations to their base poses are computed, blended and applied in. */
+	AnimationAdditiveSpace additiveSpace = AnimationAdditiveSpace::Local;
+};
+
+/** @brief Settings of AdditiveBlend nodes. See can::v1::AdditiveBlendNode. */
+struct AnimationAdditiveBlendSettings
+{
+	/** Space the difference of the additive input to the base input is computed and applied in. */
+	AnimationAdditiveSpace additiveSpace = AnimationAdditiveSpace::Local;
+};
 
 /** @brief Kind of condition that activates a state machine transition. */
 using AnimationTransitionCondition = can::TransitionCondition;
@@ -426,10 +441,10 @@ struct AnimationRuntimeAnimationSettings
 	std::string name;
 };
 
-/** @brief Type specific node settings. Node types without settings (RestPose, Blend, AdditiveBlend, Subgraph) hold
-* std::monostate; the graph of a Subgraph node is accessed with AnimationGraphBuilder::GetSubgraph and the state graphs
-* of a StateMachine node with AnimationGraphBuilder::GetStateGraph. */
-using AnimationNodeSettings = std::variant<std::monostate, AnimationInterfaceSettings, AnimationParameterSettings, AnimationSampleSettings, AnimationSwitchSettings, AnimationRandomSwitchSettings, AnimationNamedBoneWeightsSettings, AnimationBoneWeightsSettings, AnimationExpressionSettings, AnimationStateMachineSettings, AnimationNetworkReferenceSettings, AnimationBlend1DSettings, AnimationBlend2DSettings, AnimationAdditiveBlend1DSettings, AnimationAdditiveBlend2DSettings, AnimationRuntimeAnimationSettings>;
+/** @brief Type specific node settings. Node types without settings (RestPose, Blend, Subgraph) hold std::monostate;
+* the graph of a Subgraph node is accessed with AnimationGraphBuilder::GetSubgraph and the state graphs of a
+* StateMachine node with AnimationGraphBuilder::GetStateGraph. */
+using AnimationNodeSettings = std::variant<std::monostate, AnimationInterfaceSettings, AnimationParameterSettings, AnimationSampleSettings, AnimationSwitchSettings, AnimationRandomSwitchSettings, AnimationAdditiveBlendSettings, AnimationNamedBoneWeightsSettings, AnimationBoneWeightsSettings, AnimationExpressionSettings, AnimationStateMachineSettings, AnimationNetworkReferenceSettings, AnimationBlend1DSettings, AnimationBlend2DSettings, AnimationAdditiveBlend1DSettings, AnimationAdditiveBlend2DSettings, AnimationRuntimeAnimationSettings>;
 
 /** @brief An animation network node. */
 struct AnimationNode
@@ -607,12 +622,15 @@ public:
 	*/
 	CARBON_MESH_EXPORT ValidationResult SetBlend2D( AnimationNodeId node, AnimationBlend2DSettings settings );
 
-	/** @brief Sets all settings of an AdditiveBlend1D node. Fails if the smoothing mode or a base pose is not an
-	* enumerator. Like SetBlend1D, it accepts settings that can't be evaluated; GetErrors reports them. */
+	/** @brief Sets all settings of an AdditiveBlend node. Fails if the additive space is not an enumerator. */
+	CARBON_MESH_EXPORT ValidationResult SetAdditiveBlend( AnimationNodeId node, AnimationAdditiveBlendSettings settings );
+
+	/** @brief Sets all settings of an AdditiveBlend1D node. Fails if the smoothing mode, the additive space or a base
+	* pose is not an enumerator. Like SetBlend1D, it accepts settings that can't be evaluated; GetErrors reports them. */
 	CARBON_MESH_EXPORT ValidationResult SetAdditiveBlend1D( AnimationNodeId node, AnimationAdditiveBlend1DSettings settings );
 
-	/** @brief Sets all settings of an AdditiveBlend2D node. Fails if the smoothing or blend mode or a base pose is not
-	* an enumerator. Like SetBlend2D, it accepts settings that can't be evaluated; GetErrors reports them. */
+	/** @brief Sets all settings of an AdditiveBlend2D node. Fails if the smoothing or blend mode, the additive space or
+	* a base pose is not an enumerator. Like SetBlend2D, it accepts settings that can't be evaluated; GetErrors reports them. */
 	CARBON_MESH_EXPORT ValidationResult SetAdditiveBlend2D( AnimationNodeId node, AnimationAdditiveBlend2DSettings settings );
 
 	/** @brief Sets the name of a RuntimeAnimation node, which AnimationNetworkInstance::PlayRuntimeAnimation finds the

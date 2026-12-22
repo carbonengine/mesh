@@ -224,8 +224,12 @@ and Blend2D nodes and add the result to the pose connected to their **pose** inp
 (see :doc:`../cmf/animationNetwork`). Connect the pose to add to, for example the output of a locomotion blend; the
 optional **weights** input limits the additive animations to some bones.
 
-Their views and **Properties** panels are the ones of Blend1D and Blend2D nodes. The table of animations has two more
-columns:
+Their views and **Properties** panels are the ones of Blend1D and Blend2D nodes, with an **Additive space** setting:
+**Local**, **Model space rotation** or **Model space transform**. In local space, the rotations of the animations turn
+each bone around its own axes; in the model space modes, they turn it around the axes of the model whatever its
+parents do, and **Model space transform** also moves bones along the axes of the model (see the additive spaces in
+:doc:`../cmf/animationNetwork`). AdditiveBlend nodes have the same setting in their **Properties** panel. The table of
+animations has two more columns:
 
 * **Base pose**: what the animation is relative to, **Rest pose** or **Animation frame**. Added animations are
   relative to their first frame.

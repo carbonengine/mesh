@@ -222,6 +222,10 @@ const Span<T>& GetNodeTable( const can::Graph& graph )
 	{
 		return graph.randomSwitchNodes;
 	}
+	else if constexpr( std::is_same_v<T, can::AdditiveBlendNode> )
+	{
+		return graph.additiveBlendNodes;
+	}
 	else if constexpr( std::is_same_v<T, can::NamedBoneWeightsNode> )
 	{
 		return graph.namedBoneWeightsNodes;

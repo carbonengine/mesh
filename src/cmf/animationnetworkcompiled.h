@@ -141,6 +141,8 @@ struct PoseOp
 	uint32_t inputCount = 0;
 	/** Switch, RandomSwitch, StateMachine, BlendSpace: first entry in CompiledNetwork::switchInputs. */
 	uint32_t firstInput = 0;
+	/** AdditiveBlend, additive BlendSpace: space the differences are computed and applied in. */
+	can::AdditiveSpace additiveSpace = can::AdditiveSpace::Local;
 };
 
 /** Debugging: an edge of the root network that carries a pose, identified by the input socket it connects to. */
@@ -451,10 +453,10 @@ struct BlendSpaceEntryInfo
 	uint32_t sample = can::NO_INDEX;
 	/** Duration of the animation, 0 if it is missing. */
 	float duration = 0.f;
-	/** Additive blend spaces: index in CompiledNetwork::additiveBases of the inverse of the base pose of the
-	* animation (and in CompiledNetwork::additiveBaseCurves of its scalar curve values), or NO_INDEX if the animation
-	* is missing and the entry adds nothing. */
-	uint32_t inverseBase = can::NO_INDEX;
+	/** Additive blend spaces: index in CompiledNetwork::additiveBases of the base pose of the animation, prepared for
+	* the additive space of the node (and in CompiledNetwork::additiveBaseCurves of its scalar curve values), or
+	* NO_INDEX if the animation is missing and the entry adds nothing. */
+	uint32_t base = can::NO_INDEX;
 };
 
 /** State of a blend space. */
@@ -690,10 +692,16 @@ struct CompiledNetwork // NOLINT(clang-analyzer-optin.performance.Padding): one 
 	const float* blendSpacePositions = nullptr;
 	/** Triangulations of the Blend2D nodes. */
 	std::vector<Blend2DLayout> blend2DLayouts;
-	/** Inverses of the base poses of the animations of additive blend spaces, boneCount transforms each. */
+	/** Base poses of the animations of additive blend spaces, boneCount transforms each, prepared for the additive
+	* space of their node: the inverses of the base poses for AdditiveSpace::Local, otherwise the result of
+	* MakeModelAdditiveBases. */
 	const Transform* additiveBases = nullptr;
 	/** Scalar curve values of the base poses in additiveBases, scalarCurveCount values each. */
 	const float* additiveBaseCurves = nullptr;
+
+	/** True if an operation computes additive differences in model space; instances then need scratch memory for
+	* model space transforms. */
+	bool modelSpaceAdditive = false;
 
 	/** Bone weight arrays, GetWeightStride() values each: the weights of the bones followed by the weights of the
 	* scalar curves. */

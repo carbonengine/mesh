@@ -101,6 +101,10 @@ using AnimationBlend2DMode = can::Blend2DMode;
 * can::v1::AdditiveBasePose. */
 using AnimationAdditiveBasePose = can::AdditiveBasePose;
 
+/** @brief The space in which an AdditiveBlend, AdditiveBlend1D or AdditiveBlend2D node computes and applies its
+* differences. See can::v1::AdditiveSpace. */
+using AnimationAdditiveSpace = can::AdditiveSpace;
+
 /** @brief Ranges of the x and y axes of a Blend2D node. */
 struct AnimationBlend2DRange
 {

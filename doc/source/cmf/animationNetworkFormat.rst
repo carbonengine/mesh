@@ -124,7 +124,7 @@ A ``Graph`` contains:
   sockets they define on the Subgraph node. The root graph and state graphs have no SubgraphInput nodes and at most
   one Output node, of type Pose.
 * One table per node type with type specific data. ``Node::dataIndex`` is the index of the node data in the table
-  of its type. RestPose, Blend and AdditiveBlend nodes have no data and use ``NO_INDEX``.
+  of its type. RestPose and Blend nodes have no data and use ``NO_INDEX``.
 
 .. list-table::
     :header-rows: 1
@@ -149,6 +149,9 @@ A ``Graph`` contains:
     * - RandomSwitch
       - ``randomSwitchNodes``
       - Number of pose inputs, flags, input weights
+    * - AdditiveBlend
+      - ``additiveBlendNodes``
+      - Additive space
     * - NamedBoneWeights
       - ``namedBoneWeightsNodes``
       - Bone mask name, weight of all scalar curves (``curveWeight``)
@@ -176,10 +179,10 @@ A ``Graph`` contains:
       - x and y ranges, flags, smoothing modes and times, blend mode, input names, animations with their positions
     * - AdditiveBlend1D
       - ``additiveBlend1DNodes``
-      - Like Blend1D, with the base pose of each animation
+      - Like Blend1D, with the additive space and the base pose of each animation
     * - AdditiveBlend2D
       - ``additiveBlend2DNodes``
-      - Like Blend2D, with the base pose of each animation
+      - Like Blend2D, with the additive space and the base pose of each animation
     * - RuntimeAnimation
       - ``runtimeAnimationNodes``
       - Name
@@ -219,8 +222,11 @@ triangulation is not stored: networks compute it when they load the file, from t
 Its axes are smoothed independently: ``smoothingX`` and ``smoothingTimeX`` for x, ``smoothingY`` and
 ``smoothingTimeY`` for y.
 
+An ``AdditiveBlendNode`` stores the ``additiveSpace`` of an AdditiveBlend node: ``Local``, ``ModelRotation`` or
+``ModelTransform`` (see ``can::AdditiveSpace``).
+
 ``AdditiveBlend1DNode`` and ``AdditiveBlend2DNode`` store the same fields as ``Blend1DNode`` and ``Blend2DNode``, with
-``BLEND_1D_*`` and ``BLEND_2D_*`` flags. Their entries, ``AdditiveBlend1DEntry`` and ``AdditiveBlend2DEntry``, add the
+``BLEND_1D_*`` and ``BLEND_2D_*`` flags, and an ``additiveSpace`` like ``AdditiveBlendNode``. Their entries, ``AdditiveBlend1DEntry`` and ``AdditiveBlend2DEntry``, add the
 base pose of the animation: ``basePose``, ``RestPose`` or ``AnimationFrame`` (see ``can::AdditiveBasePose``), and
 ``baseTime``, the time in seconds of the base frame for ``AnimationFrame``. Base poses are not stored: networks sample
 them when they prepare the network.
@@ -265,7 +271,8 @@ Validation
 * That the start state and the transitions of StateMachine nodes reference existing states, that transition
   conditions are valid and that blend durations are not negative.
 * That the sync roles of AnimationSample nodes, the smoothing modes of blend space nodes, the blend modes of Blend2D and
-  AdditiveBlend2D nodes and the base poses of AdditiveBlend1D and AdditiveBlend2D nodes are valid.
+  AdditiveBlend2D nodes, the additive spaces of AdditiveBlend, AdditiveBlend1D and AdditiveBlend2D nodes and the base
+  poses of AdditiveBlend1D and AdditiveBlend2D nodes are valid.
 * That subgraphs and state graphs form a tree below the root graph.
 * That edges connect existing sockets of the same type, that every input has at most one incoming edge and that
   the edges of each graph form no cycle.

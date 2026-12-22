@@ -236,8 +236,8 @@ struct NamedBoneWeight
 /** @brief Animation network node: the data common to all node types.
 *
 * Node type specific data is stored in the per-type tables of the Graph (see Graph::animationSamples and the other
-* tables) and referenced by dataIndex. Node types without specific data (RestPose, Blend, AdditiveBlend) have
-* dataIndex set to NO_INDEX.
+* tables) and referenced by dataIndex. Node types without specific data (RestPose, Blend) have dataIndex set to
+* NO_INDEX.
 */
 struct Node
 {
@@ -846,6 +846,68 @@ struct Blend2DNode
 	}
 };
 
+/** @brief The space in which AdditiveBlend, AdditiveBlend1D and AdditiveBlend2D nodes compute the differences of their
+* additive poses to their base poses and apply them to their pose inputs.
+*
+* In the model space modes, the model space transform of a bone is its local transform composed with the transforms of
+* all its parents. The rotation difference of a bone is the rotation that turns the model space rotation of the base
+* pose into the one of the additive pose, and it is applied to the model space rotation of the bone in the pose input.
+* The bone then gets the local transform that gives it this model space rotation under its parent in the output pose,
+* so bones keep their model space orientation even when their parents change. Bone weights blend each bone between
+* its local transform in the pose input and the result: a bone with weight 0 keeps its local transform and follows its
+* parent.
+*/
+enum class AdditiveSpace : uint8_t
+{
+	/** Differences are computed and applied to the local transform of each bone. */
+	Local,
+	/** Rotation differences are computed and applied in model space; translation and scale differences are local. The
+	* translation difference is added to the local position of the bone, and scales are multiplied. */
+	ModelRotation,
+	/** Rotation and translation differences are computed and applied in model space: the translation difference is
+	* added to the model space position of the bone. Scale differences are local. */
+	ModelTransform,
+};
+
+/** @brief Returns true if the value is one of the AdditiveSpace enumerators.
+*
+* Use it to check additive spaces read from untrusted data.
+*/
+constexpr bool IsDefinedAdditiveSpace( AdditiveSpace space )
+{
+	// No default case: the compiler reports a space that is missing here
+	switch( space )
+	{
+	case AdditiveSpace::Local:
+	case AdditiveSpace::ModelRotation:
+	case AdditiveSpace::ModelTransform:
+		return true;
+	}
+	return false;
+}
+
+/** @brief Data of AdditiveBlend nodes: adds the difference of the additive input to the base input to the pose input.
+*
+* The difference is scaled by the alpha input clamped to [0, 1] and, if the weights input is connected, by the weight
+* of each bone (see AdditiveSpace for the model space modes).
+*/
+struct AdditiveBlendNode
+{
+	/** Space the difference is computed and applied in. */
+	AdditiveSpace additiveSpace = AdditiveSpace::Local;
+	/** Reserved, always 0. Keeps the structure free of implicit padding. */
+	uint8_t reserved0 = 0;
+	uint8_t reserved1 = 0;
+	uint8_t reserved2 = 0;
+
+	static constexpr std::string_view TypeName = "AdditiveBlendNode";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, additiveSpace, "additiveSpace" );
+	}
+};
+
 /** @brief The pose an animation of an AdditiveBlend1D or AdditiveBlend2D node is relative to. The difference between
 * the animation and its base pose is what the node adds to its pose input. */
 enum class AdditiveBasePose : uint8_t
@@ -914,9 +976,10 @@ struct AdditiveBlend1DEntry
 *
 * The difference of each animation to its base pose (see AdditiveBasePose) is blended with the weights of a Blend1D
 * node, and the blended difference is applied to the pose input, scaled by the alpha input clamped to [0, 1] and, if
-* the weights input is connected, by the weight of each bone. All settings work like the ones of Blend1DNode, and
-* the flags are BLEND_1D_* flags. The node passes its pose input through when alpha is 0; the playheads of its
-* animations still advance. The node finishes an animation cycle when its pose input does.
+* the weights input is connected, by the weight of each bone. The differences are computed, blended and applied in
+* the additive space of the node (see AdditiveSpace). All settings work like the ones of Blend1DNode, and the flags
+* are BLEND_1D_* flags. The node passes its pose input through when alpha is 0; the playheads of its animations still
+* advance. The node finishes an animation cycle when its pose input does.
 */
 struct AdditiveBlend1DNode
 {
@@ -930,8 +993,9 @@ struct AdditiveBlend1DNode
 	uint32_t flags = 0;
 	/** How changes of the x input are smoothed. */
 	BlendSmoothing smoothing = BlendSmoothing::Linear;
+	/** Space the differences are computed, blended and applied in. */
+	AdditiveSpace additiveSpace = AdditiveSpace::Local;
 	/** Reserved, always 0. Keeps the structure free of implicit padding. */
-	uint8_t reserved0 = 0;
 	uint8_t reserved1 = 0;
 	uint8_t reserved2 = 0;
 	uint32_t reserved3 = 0;
@@ -949,6 +1013,7 @@ struct AdditiveBlend1DNode
 		visitor( *this, smoothingTime, "smoothingTime" );
 		visitor( *this, flags, "flags" );
 		visitor( *this, smoothing, "smoothing" );
+		visitor( *this, additiveSpace, "additiveSpace" );
 		visitor( *this, inputName, "inputName" );
 		visitor( *this, entries, "entries" );
 	}
@@ -1016,8 +1081,8 @@ struct AdditiveBlend2DNode
 	BlendSmoothing smoothingX = BlendSmoothing::Linear;
 	BlendSmoothing smoothingY = BlendSmoothing::Linear;
 	Blend2DMode mode = Blend2DMode::Triangulation;
-	/** Reserved, always 0. Keeps the structure free of implicit padding. */
-	uint8_t reserved = 0;
+	/** Space the differences are computed, blended and applied in. */
+	AdditiveSpace additiveSpace = AdditiveSpace::Local;
 	/** Names of the x and y input sockets; empty means "x" and "y". */
 	String inputNameX;
 	String inputNameY;
@@ -1038,6 +1103,7 @@ struct AdditiveBlend2DNode
 		visitor( *this, smoothingX, "smoothingX" );
 		visitor( *this, smoothingY, "smoothingY" );
 		visitor( *this, mode, "mode" );
+		visitor( *this, additiveSpace, "additiveSpace" );
 		visitor( *this, inputNameX, "inputNameX" );
 		visitor( *this, inputNameY, "inputNameY" );
 		visitor( *this, entries, "entries" );
@@ -1079,6 +1145,7 @@ struct Graph
 	Span<AnimationSampleNode> animationSampleNodes;
 	Span<SwitchNode> switchNodes;
 	Span<RandomSwitchNode> randomSwitchNodes;
+	Span<AdditiveBlendNode> additiveBlendNodes;
 	Span<NamedBoneWeightsNode> namedBoneWeightsNodes;
 	Span<BoneWeightsNode> boneWeightsNodes;
 	Span<SubgraphNode> subgraphNodes;
@@ -1104,6 +1171,7 @@ struct Graph
 		visitor( *this, animationSampleNodes, "animationSampleNodes" );
 		visitor( *this, switchNodes, "switchNodes" );
 		visitor( *this, randomSwitchNodes, "randomSwitchNodes" );
+		visitor( *this, additiveBlendNodes, "additiveBlendNodes" );
 		visitor( *this, namedBoneWeightsNodes, "namedBoneWeightsNodes" );
 		visitor( *this, boneWeightsNodes, "boneWeightsNodes" );
 		visitor( *this, subgraphNodes, "subgraphNodes" );
@@ -1276,6 +1344,7 @@ struct Networks
 };
 
 static_assert( sizeof( Node ) == offsetof( Node, inputConstants ) + sizeof( Span<float> ), "Node must not have implicit padding" );
+static_assert( sizeof( AdditiveBlendNode ) == offsetof( AdditiveBlendNode, reserved2 ) + sizeof( uint8_t ), "AdditiveBlendNode must not have implicit padding" );
 static_assert( sizeof( NamedBoneWeight ) == offsetof( NamedBoneWeight, reserved ) + sizeof( uint32_t ), "NamedBoneWeight must not have implicit padding" );
 static_assert( sizeof( NamedBoneWeightsNode ) == offsetof( NamedBoneWeightsNode, reserved ) + sizeof( uint32_t ), "NamedBoneWeightsNode must not have implicit padding" );
 static_assert( sizeof( BoneWeightsNode ) == offsetof( BoneWeightsNode, curveWeights ) + sizeof( Span<NamedBoneWeight> ), "BoneWeightsNode must not have implicit padding" );
@@ -1291,7 +1360,7 @@ static_assert( sizeof( Blend2DNode ) == offsetof( Blend2DNode, entries ) + sizeo
 static_assert( sizeof( AdditiveBlend1DEntry ) == offsetof( AdditiveBlend1DEntry, reserved3 ) + sizeof( uint32_t ) && offsetof( AdditiveBlend1DEntry, x ) == offsetof( AdditiveBlend1DEntry, animationName ) + sizeof( String ), "AdditiveBlend1DEntry must not have implicit padding" );
 static_assert( sizeof( AdditiveBlend1DNode ) == offsetof( AdditiveBlend1DNode, entries ) + sizeof( Span<AdditiveBlend1DEntry> ) && offsetof( AdditiveBlend1DNode, inputName ) == offsetof( AdditiveBlend1DNode, reserved3 ) + sizeof( uint32_t ), "AdditiveBlend1DNode must not have implicit padding" );
 static_assert( sizeof( AdditiveBlend2DEntry ) == offsetof( AdditiveBlend2DEntry, reserved2 ) + sizeof( uint8_t ) && offsetof( AdditiveBlend2DEntry, x ) == offsetof( AdditiveBlend2DEntry, animationName ) + sizeof( String ), "AdditiveBlend2DEntry must not have implicit padding" );
-static_assert( sizeof( AdditiveBlend2DNode ) == offsetof( AdditiveBlend2DNode, entries ) + sizeof( Span<AdditiveBlend2DEntry> ) && offsetof( AdditiveBlend2DNode, inputNameX ) == offsetof( AdditiveBlend2DNode, reserved ) + sizeof( uint8_t ), "AdditiveBlend2DNode must not have implicit padding" );
+static_assert( sizeof( AdditiveBlend2DNode ) == offsetof( AdditiveBlend2DNode, entries ) + sizeof( Span<AdditiveBlend2DEntry> ) && offsetof( AdditiveBlend2DNode, inputNameX ) == offsetof( AdditiveBlend2DNode, additiveSpace ) + sizeof( AdditiveSpace ), "AdditiveBlend2DNode must not have implicit padding" );
 
 enum class SectionType : uint8_t
 {

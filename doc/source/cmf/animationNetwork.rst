@@ -424,6 +424,34 @@ at 0 and 1 and ``x`` at 0.5, the node adds half of each difference.
 * The node finishes an animation cycle when ``pose`` does, like an AdditiveBlend node, so a state whose Output node
   is connected to it never finishes by **Animation finished**.
 
+Additive Spaces
+^^^^^^^^^^^^^^^
+
+AdditiveBlend, AdditiveBlend1D and AdditiveBlend2D nodes have an **additive space**, ``cmf::AnimationAdditiveSpace``,
+that sets where differences are computed and applied:
+
+* **Local** (the default): the difference of each bone is computed from its local transforms and applied to its local
+  transform in ``pose``. A rotation turns the bone around its own axes, which follow its parents: added to a pose
+  whose spine is bent, a head nod turns with the spine.
+* **ModelRotation**: rotation differences are computed and applied in model space, the space of the whole skeleton.
+  The model space transform of a bone is its local transform composed with the transforms of all its parents. A
+  rotation turns the bone around the axes of the model whatever its parents do: added to a pose whose spine is bent, a
+  nod still turns the head around the model's axis. Translation differences are added to the local position of the
+  bone, and scales are multiplied, like in local space.
+* **ModelTransform**: rotation and translation differences are computed and applied in model space: an animation that
+  moves a bone one unit along the x axis of the model moves it along that axis in the result, whatever the rotations
+  of its parents. Scales stay local.
+
+In the model space modes, each bone gets the local transform that gives it its new model space rotation (and position)
+under its parent in the result, so bones whose model space rotation the additive animation doesn't change keep the one
+they have in ``pose``, even when their parents turn. ``alpha`` scales the model space differences. Bone weights blend
+each bone between its local transform in ``pose`` and the result: a bone with weight 0 keeps its local transform and
+follows its parent, and a bone with weight 1 gets its model space result whatever the weight of its parent. Scalar
+curves are added the same way in all spaces. Networks without a skeleton always blend in local space.
+
+Model space differences cost more than local ones: the node converts its inputs to model space every time it is
+evaluated. Rotations and scales are composed separately, which is exact when parent scales are uniform.
+
 .. _animation-markers:
 
 Animation Markers
@@ -577,7 +605,8 @@ The nodes behave as follows:
 * **Blend** interpolates between ``poseA`` (alpha 0) and ``poseB`` (alpha 1), see ``cmf::BlendPoses``. Alpha is
   clamped to [0, 1]. With bone weights, the alpha of each bone and scalar curve is multiplied by its weight.
 * **AdditiveBlend** adds the difference between ``additive`` and ``base`` to ``pose``, scaled by alpha, see
-  ``cmf::BlendAdditivePose``.
+  ``cmf::BlendAdditivePose``. Its additive space sets whether the difference is computed in local or model space, see
+  `Additive Spaces`_.
 * **Switch** outputs one of its pose inputs. The selector is truncated: values in [0, 1) select the first input,
   [1, 2) the second one and so on. Values outside the range select the first or last input.
 * **RandomSwitch** outputs one of its pose inputs chosen at random, with probabilities proportional to the input
@@ -818,8 +847,8 @@ are given in:
     graph.Connect( { forwardNode, 0 }, { strafe, 1 } );
 
 ``SetAdditiveBlend1D`` and ``SetAdditiveBlend2D`` set the settings of AdditiveBlend1D and AdditiveBlend2D nodes (see
-`Additive Blends`_). Their settings have the fields of the Blend1D and Blend2D settings, and their animations add a
-base pose and base time:
+`Additive Blends`_). Their settings have the fields of the Blend1D and Blend2D settings and an ``additiveSpace`` (see
+`Additive Spaces`_), and their animations add a base pose and base time:
 
 .. code-block:: cpp
 
@@ -838,10 +867,17 @@ base pose and base time:
     settings.inputName = "lean";
     settings.minX = -1.f;
     settings.maxX = 1.f;
+    settings.additiveSpace = cmf::AnimationAdditiveSpace::ModelRotation; // lean around the axes of the model
     graph.SetAdditiveBlend1D( lean, settings );
     graph.Connect( { leanNode, 0 }, { lean, 0 } );
     graph.Connect( { locomotion, 0 }, { lean, 3 } ); // the pose input
     graph.Connect( { upperBody, 0 }, { lean, 5 } ); // optional bone weights
+
+``SetAdditiveBlend`` sets the additive space of an AdditiveBlend node:
+
+.. code-block:: cpp
+
+    graph.SetAdditiveBlend( aim, { cmf::AnimationAdditiveSpace::ModelTransform } );
 
 Referencing Networks
 ^^^^^^^^^^^^^^^^^^^^

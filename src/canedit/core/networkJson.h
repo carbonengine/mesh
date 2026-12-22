@@ -47,6 +47,8 @@ private:
 	void ApplySettings( cmf::AnimationGraphBuilder& graph, cmf::AnimationNodeId id, cmf::AnimationNodeType type, const nlohmann::json& json );
 	/** Reads a smoothing mode of a Blend1D or Blend2D node from the key, reporting unknown modes. */
 	cmf::AnimationBlendSmoothing ReadSmoothing( const nlohmann::json& json, const char* key, cmf::AnimationBlendSmoothing fallback );
+	/** Reads the additive space of an additive node; a missing value is Local, an unknown one is reported. */
+	cmf::AnimationAdditiveSpace ReadAdditiveSpace( const nlohmann::json& json );
 	/** Reads the settings of a blend space node. */
 	template <typename Settings>
 	Settings ReadBlendSpace( const nlohmann::json& json );

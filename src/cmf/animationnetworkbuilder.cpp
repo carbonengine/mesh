@@ -79,6 +79,7 @@ public:
 	[[nodiscard]] bool AreReferenceInputsOutOfDate( AnimationNodeId node ) const;
 	ValidationResult SetBlend1D( AnimationNodeId node, AnimationBlend1DSettings settings );
 	ValidationResult SetBlend2D( AnimationNodeId node, AnimationBlend2DSettings settings );
+	ValidationResult SetAdditiveBlend( AnimationNodeId node, AnimationAdditiveBlendSettings settings );
 	ValidationResult SetAdditiveBlend1D( AnimationNodeId node, AnimationAdditiveBlend1DSettings settings );
 	ValidationResult SetAdditiveBlend2D( AnimationNodeId node, AnimationAdditiveBlend2DSettings settings );
 	ValidationResult SetRuntimeAnimationName( AnimationNodeId node, std::string_view name );
@@ -548,11 +549,12 @@ AnimationNodeSettings CreateSettings( AnimationNodeType type )
 		return AnimationAdditiveBlend1DSettings{};
 	case AnimationNodeType::AdditiveBlend2D:
 		return AnimationAdditiveBlend2DSettings{};
+	case AnimationNodeType::AdditiveBlend:
+		return AnimationAdditiveBlendSettings{};
 	case AnimationNodeType::RuntimeAnimation:
 		return AnimationRuntimeAnimationSettings{};
 	case AnimationNodeType::RestPose:
 	case AnimationNodeType::Blend:
-	case AnimationNodeType::AdditiveBlend:
 	case AnimationNodeType::Subgraph:
 		break;
 	}
@@ -621,6 +623,10 @@ std::string ValidateBlendSpaceEnums( const Settings& settings )
 	}
 	if constexpr( std::is_same_v<Settings, AnimationAdditiveBlend1DSettings> || std::is_same_v<Settings, AnimationAdditiveBlend2DSettings> )
 	{
+		if( !can::IsDefinedAdditiveSpace( settings.additiveSpace ) )
+		{
+			return "Invalid additive space";
+		}
 		for( const auto& entry : settings.entries )
 		{
 			if( !can::IsDefinedAdditiveBasePose( entry.basePose ) )
@@ -1485,6 +1491,23 @@ ValidationResult GraphImpl::SetBlend1D( AnimationNodeId node, AnimationBlend1DSe
 ValidationResult GraphImpl::SetBlend2D( AnimationNodeId node, AnimationBlend2DSettings settings )
 {
 	return SetBlendSpace( node, AnimationNodeType::Blend2D, std::move( settings ) );
+}
+
+ValidationResult GraphImpl::SetAdditiveBlend( AnimationNodeId node, AnimationAdditiveBlendSettings settings )
+{
+	ValidationResult result;
+	auto* slot = FindSlot( node, AnimationNodeType::AdditiveBlend, result );
+	if( !slot )
+	{
+		return result;
+	}
+	if( !can::IsDefinedAdditiveSpace( settings.additiveSpace ) )
+	{
+		return Error( "Invalid additive space" );
+	}
+	slot->node.settings = settings;
+	MarkModified();
+	return Ok();
 }
 
 ValidationResult GraphImpl::SetAdditiveBlend1D( AnimationNodeId node, AnimationAdditiveBlend1DSettings settings )
@@ -3699,9 +3722,18 @@ private:
 		return AddNodeData( graph.blend1DNodes, WriteBlend1D<can::Blend1DNode, can::Blend1DEntry>( settings ) );
 	}
 
+	uint32_t WriteSettings( const AnimationAdditiveBlendSettings& settings, can::Graph& graph )
+	{
+		can::AdditiveBlendNode data;
+		data.additiveSpace = settings.additiveSpace;
+		return AddNodeData( graph.additiveBlendNodes, data );
+	}
+
 	uint32_t WriteSettings( const AnimationAdditiveBlend1DSettings& settings, can::Graph& graph )
 	{
-		return AddNodeData( graph.additiveBlend1DNodes, WriteBlend1D<can::AdditiveBlend1DNode, can::AdditiveBlend1DEntry>( settings ) );
+		auto data = WriteBlend1D<can::AdditiveBlend1DNode, can::AdditiveBlend1DEntry>( settings );
+		data.additiveSpace = settings.additiveSpace;
+		return AddNodeData( graph.additiveBlend1DNodes, data );
 	}
 
 	uint32_t WriteSettings( const AnimationBlend2DSettings& settings, can::Graph& graph )
@@ -3711,7 +3743,9 @@ private:
 
 	uint32_t WriteSettings( const AnimationAdditiveBlend2DSettings& settings, can::Graph& graph )
 	{
-		return AddNodeData( graph.additiveBlend2DNodes, WriteBlend2D<can::AdditiveBlend2DNode, can::AdditiveBlend2DEntry>( settings ) );
+		auto data = WriteBlend2D<can::AdditiveBlend2DNode, can::AdditiveBlend2DEntry>( settings );
+		data.additiveSpace = settings.additiveSpace;
+		return AddNodeData( graph.additiveBlend2DNodes, data );
 	}
 
 	template <typename Node, typename TargetEntry, typename Entry>
@@ -4296,6 +4330,11 @@ ValidationResult AnimationGraphBuilder::SetBlend1D( AnimationNodeId node, Animat
 ValidationResult AnimationGraphBuilder::SetBlend2D( AnimationNodeId node, AnimationBlend2DSettings settings )
 {
 	return m_impl->SetBlend2D( node, std::move( settings ) );
+}
+
+ValidationResult AnimationGraphBuilder::SetAdditiveBlend( AnimationNodeId node, AnimationAdditiveBlendSettings settings )
+{
+	return m_impl->SetAdditiveBlend( node, settings );
 }
 
 ValidationResult AnimationGraphBuilder::SetAdditiveBlend1D( AnimationNodeId node, AnimationAdditiveBlend1DSettings settings )

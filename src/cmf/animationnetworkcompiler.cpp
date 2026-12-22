@@ -5,6 +5,7 @@
 #include "animationinternal.h"
 #include "animationnetworkformat.h"
 #include "cmf/animationmarkers.h"
+#include "posekernels.h"
 
 #include "cmf/transforms.h"
 
@@ -245,8 +246,10 @@ private:
 	std::vector<float> m_additiveBaseCurves;
 	/** Number of base poses in m_additiveBases and m_additiveBaseCurves. */
 	uint32_t m_additiveBaseCount = 0;
-	/** Index in m_additiveBases of the inverse of the rest pose, or NO_INDEX until an animation uses it. */
-	uint32_t m_inverseRestBase = can::NO_INDEX;
+	/** Index in m_additiveBases of the rest pose prepared for each additive space an animation uses. */
+	std::map<can::AdditiveSpace, uint32_t> m_restBases;
+	/** True once an operation computes additive differences in model space. */
+	bool m_modelSpaceAdditive = false;
 	std::vector<StateInfo> m_states;
 	std::vector<TransitionInfo> m_transitions;
 	/** Expression text of each Expression transition and of each Signal transition with a guard in m_transitions, with
@@ -890,18 +893,19 @@ private:
 		std::vector<uint32_t> order( data.entries.size() );
 		std::iota( order.begin(), order.end(), 0u );
 		std::stable_sort( order.begin(), order.end(), [&data]( uint32_t a, uint32_t b ) { return data.entries[a].x < data.entries[b].x; } );
+		const auto space = GetAdditiveSpace( data );
 		std::vector<const Animation*> animations;
-		std::vector<uint32_t> inverseBases;
+		std::vector<uint32_t> bases;
 		std::vector<MarkerSource> markers;
 		for( const auto e : order )
 		{
 			const auto& entry = data.entries[e];
 			animations.push_back( NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry ) );
-			inverseBases.push_back( AddInverseBase( ref.scope, entry, animations.back() ) );
+			bases.push_back( AddBase( ref.scope, entry, animations.back(), space ) );
 			markers.push_back( animations.back() ? GetMarkerSource( ref.scope, entry.assetIndex, *animations.back() ) : MarkerSource{} );
 			m_blendSpacePositions.push_back( entry.x );
 		}
-		return AddBlendSpaceOp( ref, info, animations, inverseBases, markers );
+		return AddBlendSpaceOp( ref, info, animations, bases, markers, space );
 	}
 
 	// Adds a Blend2D or AdditiveBlend2D node: its animations keep their order, and their scaled positions are
@@ -931,21 +935,22 @@ private:
 		info.synchronized = ( data.flags & can::BLEND_2D_SYNCHRONIZED ) != 0;
 		info.extrapolateSpeed = ( data.flags & can::BLEND_2D_EXTRAPOLATE_SPEED ) != 0;
 
+		const auto space = GetAdditiveSpace( data );
 		std::vector<const Animation*> animations;
-		std::vector<uint32_t> inverseBases;
+		std::vector<uint32_t> bases;
 		std::vector<MarkerSource> markers;
 		std::vector<Blend2DPoint> points;
 		for( const auto& entry : data.entries )
 		{
 			animations.push_back( NetworkAccess::GetAnimation( *m_network, m_scopes[ref.scope].network, entry ) );
-			inverseBases.push_back( AddInverseBase( ref.scope, entry, animations.back() ) );
+			bases.push_back( AddBase( ref.scope, entry, animations.back(), space ) );
 			markers.push_back( animations.back() ? GetMarkerSource( ref.scope, entry.assetIndex, *animations.back() ) : MarkerSource{} );
 			points.push_back( ScaleBlend2DPoint( entry.x, entry.y, data.minX, data.maxX, data.minY, data.maxY ) );
 			m_blendSpacePositions.push_back( 0.f );
 		}
 		info.layout = static_cast<uint32_t>( m_blend2DLayouts.size() );
 		m_blend2DLayouts.push_back( BuildBlend2DLayout( std::move( points ) ) );
-		return AddBlendSpaceOp( ref, info, animations, inverseBases, markers );
+		return AddBlendSpaceOp( ref, info, animations, bases, markers, space );
 	}
 
 	// Index of the pose input of an AdditiveBlend1D or AdditiveBlend2D node; the alpha and weights inputs follow it
@@ -964,21 +969,36 @@ private:
 		return AddRestPoseOp( ref );
 	}
 
+	// The additive space of a blend space node; Blend1D and Blend2D nodes are not additive
+	template <typename Node>
+	static can::AdditiveSpace GetAdditiveSpace( const Node& data )
+	{
+		if constexpr( std::is_same_v<Node, can::AdditiveBlend1DNode> || std::is_same_v<Node, can::AdditiveBlend2DNode> )
+		{
+			return data.additiveSpace;
+		}
+		else
+		{
+			return can::AdditiveSpace::Local;
+		}
+	}
+
 	// The animations of Blend1D and Blend2D nodes have no base pose
-	static uint32_t AddInverseBase( uint32_t /*scope*/, const can::Blend1DEntry& /*entry*/, const Animation* /*animation*/ )
+	static uint32_t AddBase( uint32_t /*scope*/, const can::Blend1DEntry& /*entry*/, const Animation* /*animation*/, can::AdditiveSpace /*space*/ )
 	{
 		return can::NO_INDEX;
 	}
 
-	static uint32_t AddInverseBase( uint32_t /*scope*/, const can::Blend2DEntry& /*entry*/, const Animation* /*animation*/ )
+	static uint32_t AddBase( uint32_t /*scope*/, const can::Blend2DEntry& /*entry*/, const Animation* /*animation*/, can::AdditiveSpace /*space*/ )
 	{
 		return can::NO_INDEX;
 	}
 
-	// Adds the inverse of the base pose of an animation of an additive blend space and its scalar curve values, and
-	// returns its index in m_additiveBases. Missing animations add nothing and have no base pose.
+	// Adds the base pose of an animation of an additive blend space, prepared for the additive space of the node (see
+	// AddBasePose), and its scalar curve values, and returns its index in m_additiveBases. Missing animations add
+	// nothing and have no base pose.
 	template <typename Entry>
-	uint32_t AddInverseBase( uint32_t scope, const Entry& entry, const Animation* animation )
+	uint32_t AddBase( uint32_t scope, const Entry& entry, const Animation* animation, can::AdditiveSpace space )
 	{
 		if( animation == nullptr )
 		{
@@ -986,12 +1006,15 @@ private:
 		}
 		if( entry.basePose == can::AdditiveBasePose::RestPose )
 		{
-			if( m_inverseRestBase == can::NO_INDEX )
+			const auto found = m_restBases.find( space );
+			if( found != m_restBases.end() )
 			{
-				// The scalar curves are 0 in the rest pose
-				m_inverseRestBase = AddInversePose( m_skeleton ? m_skeleton->restTransforms.data() : nullptr, std::vector<float>( m_scalarCurveCount, 0.f ) );
+				return found->second;
 			}
-			return m_inverseRestBase;
+			// The scalar curves are 0 in the rest pose
+			const auto restBase = AddBasePose( m_skeleton ? m_skeleton->restTransforms.data() : nullptr, std::vector<float>( m_scalarCurveCount, 0.f ), space );
+			m_restBases.emplace( space, restBase );
+			return restBase;
 		}
 		const float time = std::clamp( entry.baseTime, 0.f, animation->duration );
 		SkeletonPose pose;
@@ -1002,23 +1025,36 @@ private:
 		}
 		std::vector<float> weights( m_scalarCurveCount, 0.f );
 		ForEachScalarCurve( *animation, FindMarkers( m_scopes[scope].network, entry.assetIndex, *animation ), [this, &weights, time]( const ScalarCurveId& id, const AnimationCurve& curve ) { weights[FindScalarCurve( id )] = SampleScalarCurve( curve, time ); } );
-		return AddInversePose( pose.boneTransforms.data(), weights );
+		return AddBasePose( pose.boneTransforms.data(), weights, space );
 	}
 
-	uint32_t AddInversePose( const Transform* pose, const std::vector<float>& weights )
+	// Adds a base pose and its scalar curve values and returns its index in m_additiveBases. The pose is stored
+	// inverted for the local space, and prepared with MakeModelAdditiveBases for the model space modes. Networks
+	// without a skeleton have no bones to store.
+	uint32_t AddBasePose( const Transform* pose, const std::vector<float>& weights, can::AdditiveSpace space )
 	{
-		for( uint32_t b = 0; b < m_boneCount; ++b )
+		if( space == can::AdditiveSpace::Local || m_skeleton == nullptr )
 		{
-			m_additiveBases.push_back( cmf::Inverse( pose[b] ) );
+			for( uint32_t b = 0; b < m_boneCount; ++b )
+			{
+				m_additiveBases.push_back( cmf::Inverse( pose[b] ) );
+			}
+		}
+		else
+		{
+			std::vector<Transform> models( m_boneCount );
+			const auto first = m_additiveBases.size();
+			m_additiveBases.resize( first + m_boneCount );
+			detail::MakeModelAdditiveBases( m_additiveBases.data() + first, models.data(), pose, m_skeleton->parents.data(), m_boneCount, space == can::AdditiveSpace::ModelTransform );
 		}
 		m_additiveBaseCurves.insert( m_additiveBaseCurves.end(), weights.begin(), weights.end() );
 		return m_additiveBaseCount++;
 	}
 
 	// Adds a Sample operation for each animation of a blend space, followed by the BlendSpace operation blending them.
-	// Missing animations play the rest pose. inverseBases holds the base pose of each animation of an additive blend
-	// space (see AddInverseBase), and markers the CAM file each animation is played with.
-	uint32_t AddBlendSpaceOp( const NodeRef& ref, BlendSpaceInfo info, const std::vector<const Animation*>& animations, const std::vector<uint32_t>& inverseBases, const std::vector<MarkerSource>& markers )
+	// Missing animations play the rest pose. bases holds the base pose of each animation of an additive blend space (see
+	// AddBase), markers the CAM file each animation is played with and space the additive space of the node.
+	uint32_t AddBlendSpaceOp( const NodeRef& ref, BlendSpaceInfo info, const std::vector<const Animation*>& animations, const std::vector<uint32_t>& bases, const std::vector<MarkerSource>& markers, can::AdditiveSpace space )
 	{
 		info.additive = IsAdditiveBlendSpace( GetNode( ref ).type );
 		// Nodes of referenced networks can't be identified by the graph and node index of the root network
@@ -1032,7 +1068,7 @@ private:
 		{
 			const auto* animation = animations[i];
 			BlendSpaceEntryInfo entryInfo;
-			entryInfo.inverseBase = inverseBases[i];
+			entryInfo.base = bases[i];
 			if( animation == nullptr )
 			{
 				inputs.push_back( AddRestPoseOp( ref ) );
@@ -1076,6 +1112,7 @@ private:
 			links[0] = input.link;
 			op.floatSlot = GetFloatSlot( ref, poseInput + 1 );
 			op.boneWeights = GetBoneWeights( ref, poseInput + 2 );
+			SetAdditiveSpace( op, space );
 		}
 		return PushPoseOp( op, links );
 	}
@@ -1134,7 +1171,16 @@ private:
 		op.inputs = { pose.op, base.op, additive.op };
 		op.floatSlot = GetFloatSlot( ref, ADDITIVE_ALPHA_INPUT );
 		op.boneWeights = GetBoneWeights( ref, ADDITIVE_WEIGHTS_INPUT );
+		SetAdditiveSpace( op, GetNodeData<can::AdditiveBlendNode>( GetGraph( ref ), GetNode( ref ) ).additiveSpace );
 		return PushPoseOp( op, { pose.link, base.link, additive.link } );
+	}
+
+	// Sets the additive space of an AdditiveBlend or additive BlendSpace operation. Networks without bones always
+	// blend in local space: model space only changes bones.
+	void SetAdditiveSpace( PoseOp& op, can::AdditiveSpace space )
+	{
+		op.additiveSpace = m_boneCount == 0 ? can::AdditiveSpace::Local : space;
+		m_modelSpaceAdditive = m_modelSpaceAdditive || op.additiveSpace != can::AdditiveSpace::Local;
 	}
 
 	uint32_t AddSwitchOp( const NodeRef& ref )
@@ -1725,6 +1771,7 @@ private:
 		compiled.blend2DLayouts = std::move( m_blend2DLayouts );
 		compiled.additiveBases = Copy( compiled, additiveBases, m_additiveBases );
 		compiled.additiveBaseCurves = Copy( compiled, additiveBaseCurves, m_additiveBaseCurves );
+		compiled.modelSpaceAdditive = m_modelSpaceAdditive;
 		compiled.instanceLayout = ComputeInstanceLayout( compiled );
 		BuildDebugData( compiled );
 		return result;

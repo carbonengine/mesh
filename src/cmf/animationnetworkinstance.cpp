@@ -256,6 +256,9 @@ constexpr uint8_t OP_NEEDED = 1;
 constexpr uint8_t OP_CYCLED = 2;
 constexpr uint32_t DEFAULT_SEED = 0x9e3779b9;
 constexpr float HALF = 0.5f;
+/** Poses of model space transforms an additive blend in a model space mode needs: the pose input and the output, then
+* the base and additive inputs of an AdditiveBlend operation or the contributing animations of a blend space. */
+constexpr size_t MODEL_SCRATCH_POSES = 2 + std::max<size_t>( 2, detail::MAX_BLEND_CONTRIBUTORS );
 /** Scale converting the upper 24 bits of a random number to [0, 1). */
 constexpr float RANDOM_SCALE = 1.f / 16777216.f;
 constexpr uint32_t RANDOM_SHIFT = 8;
@@ -558,6 +561,9 @@ private:
 	/** Weight of an operation with bone weights for the scalar curves added by runtime animations, 1 without. */
 	[[nodiscard]] float GetExtraCurveWeight( uint32_t opIndex ) const;
 	void ExecuteAdditiveBlendSpace( uint32_t opIndex );
+	void ExecuteModelAdditiveBlendSpace( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha );
+	void ExecuteModelAdditiveBlend( uint32_t opIndex, float alpha );
+	[[nodiscard]] detail::ModelAdditiveApplier GetModelAdditiveApplier( uint32_t opIndex, float alpha );
 	void ExecuteAdditiveBlendSpaceCurves( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha );
 	void UpdateStateMachines( float deltaTime );
 	void HandleSignals();
@@ -632,6 +638,9 @@ private:
 	std::vector<float> m_curveSlots;
 	/** Scalar curve values of the rest pose: m_scalarCurveCount zeros. */
 	std::vector<float> m_restCurves;
+	/** Model space transforms of the additive blends in the model space modes, MODEL_SCRATCH_POSES poses of boneCount
+	* transforms, or empty if the network has no such blends. */
+	std::vector<Transform> m_modelScratch;
 	CurveEvaluationCache<float>* m_floatCurveCaches = nullptr;
 	/** Event tracking state of each sample, or nullptr if the network has no markers. */
 	detail::SampleEventState* m_sampleEvents = nullptr;
@@ -707,6 +716,7 @@ detail::AnimationNetworkInstanceImpl::AnimationNetworkInstanceImpl( const Animat
 	m_scalarCurveCount = compiled.scalarCurveCount;
 	m_curveSlots.assign( static_cast<size_t>( compiled.poseSlotCount ) * m_scalarCurveCount, 0.f );
 	m_restCurves.assign( m_scalarCurveCount, 0.f );
+	m_modelScratch.assign( compiled.modelSpaceAdditive ? MODEL_SCRATCH_POSES * compiled.boneCount : 0, Transform{} );
 	m_overrides = detail::ConstructArray<uint8_t>( block, layout.overrides, compiled.overrideCount );
 	m_arena = compiled.arenaSize > 0 ? block + layout.arena : nullptr;
 	if( compiled.markerSetCount > 0 )
@@ -1750,8 +1760,18 @@ void detail::AnimationNetworkInstanceImpl::ExecuteAdditiveBlendSpace( uint32_t o
 		PassThrough( opIndex, op.inputs[0] );
 		return;
 	}
-	const auto& info = compiled.blendSpaces[op.data];
 	const auto& contributors = m_blendSpaceStates[op.data].contributors;
+	const auto* items = contributors.begin();
+	const float secondAlpha = contributors.count > 1 ? items[1].weight / ( items[0].weight + items[1].weight ) : 0.f;
+	const float thirdAlpha = contributors.count > 2 ? items[2].weight : 0.f;
+	ExecuteAdditiveBlendSpaceCurves( opIndex, alpha, secondAlpha, thirdAlpha );
+	m_opOutputs[opIndex] = op.outputSlot;
+	if( op.additiveSpace != can::AdditiveSpace::Local )
+	{
+		ExecuteModelAdditiveBlendSpace( opIndex, alpha, secondAlpha, thirdAlpha );
+		return;
+	}
+	const auto& info = compiled.blendSpaces[op.data];
 	const auto* inputs = compiled.switchInputs + op.firstInput;
 	// Animation pose and inverse base pose of each contributor; missing animations have no base pose and add nothing
 	std::array<const Transform*, detail::MAX_BLEND_CONTRIBUTORS> poses = {};
@@ -1759,7 +1779,7 @@ void detail::AnimationNetworkInstanceImpl::ExecuteAdditiveBlendSpace( uint32_t o
 	for( uint32_t i = 0; i < contributors.count; ++i )
 	{
 		const auto& contributor = *( contributors.begin() + i );
-		const auto inverseBase = compiled.blendSpaceEntries[info.firstEntry + contributor.entry].inverseBase;
+		const auto inverseBase = compiled.blendSpaceEntries[info.firstEntry + contributor.entry].base;
 		*( poses.data() + i ) = GetOutputTransforms( inputs[contributor.entry] );
 		*( inverseBases.data() + i ) = inverseBase == can::NO_INDEX ? nullptr : compiled.additiveBases + static_cast<size_t>( inverseBase ) * compiled.boneCount;
 	}
@@ -1767,9 +1787,6 @@ void detail::AnimationNetworkInstanceImpl::ExecuteAdditiveBlendSpace( uint32_t o
 		const auto* inverseBase = *( inverseBases.data() + contributor );
 		return inverseBase == nullptr ? Transform{} : Multiply( inverseBase[bone], ( *( poses.data() + contributor ) )[bone] );
 	};
-	const auto* items = contributors.begin();
-	const float secondAlpha = contributors.count > 1 ? items[1].weight / ( items[0].weight + items[1].weight ) : 0.f;
-	const float thirdAlpha = contributors.count > 2 ? items[2].weight : 0.f;
 	const auto* pose = GetOutputTransforms( op.inputs[0] );
 	const auto* weights = GetBoneWeights( opIndex );
 	auto* output = GetPoseSlot( op.outputSlot );
@@ -1787,8 +1804,94 @@ void detail::AnimationNetworkInstanceImpl::ExecuteAdditiveBlendSpace( uint32_t o
 		const float boneAlpha = weights == nullptr ? alpha : weights[b] * alpha;
 		output[b] = Multiply( pose[b], Lerp( Transform{}, blended, boneAlpha ) );
 	}
-	ExecuteAdditiveBlendSpaceCurves( opIndex, alpha, secondAlpha, thirdAlpha );
-	m_opOutputs[opIndex] = op.outputSlot;
+}
+
+// The bone part of ExecuteAdditiveBlendSpace in the model space modes: the differences of the contributing animations
+// to their base poses are computed in model space, blended and applied to the pose input (see can::AdditiveSpace)
+void detail::AnimationNetworkInstanceImpl::ExecuteModelAdditiveBlendSpace( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha )
+{
+	const auto& compiled = *m_compiled;
+	const auto& op = compiled.poseOps[opIndex];
+	const auto& info = compiled.blendSpaces[op.data];
+	const auto& contributors = m_blendSpaceStates[op.data].contributors;
+	const auto* inputs = compiled.switchInputs + op.firstInput;
+	const auto applier = GetModelAdditiveApplier( opIndex, alpha );
+	// Animation pose, base pose and model space transforms of each contributor; missing animations have no base pose
+	// and add nothing
+	std::array<const Transform*, detail::MAX_BLEND_CONTRIBUTORS> poses = {};
+	std::array<const Transform*, detail::MAX_BLEND_CONTRIBUTORS> bases = {};
+	std::array<Transform*, detail::MAX_BLEND_CONTRIBUTORS> models = {};
+	for( uint32_t i = 0; i < contributors.count; ++i )
+	{
+		const auto& contributor = *( contributors.begin() + i );
+		const auto base = compiled.blendSpaceEntries[info.firstEntry + contributor.entry].base;
+		*( poses.data() + i ) = GetOutputTransforms( inputs[contributor.entry] );
+		*( bases.data() + i ) = base == can::NO_INDEX ? nullptr : compiled.additiveBases + static_cast<size_t>( base ) * compiled.boneCount;
+		*( models.data() + i ) = m_modelScratch.data() + static_cast<size_t>( 2 + i ) * compiled.boneCount;
+	}
+	const auto* parents = applier.parents;
+	const auto difference = [&poses, &bases, &models, parents, &applier]( uint32_t contributor, uint32_t bone ) {
+		const auto* base = *( bases.data() + contributor );
+		if( base == nullptr )
+		{
+			return Transform{};
+		}
+		const auto* pose = *( poses.data() + contributor );
+		auto* model = *( models.data() + contributor );
+		model[bone] = detail::ToModelSpace( pose[bone], detail::GetParentModel( model, parents, bone ) );
+		return detail::ModelAdditiveDifference( base[bone], pose[bone], model[bone], applier.modelTranslation );
+	};
+	for( uint32_t b = 0; b < compiled.boneCount; ++b )
+	{
+		auto blended = difference( 0, b );
+		if( contributors.count > 1 )
+		{
+			blended = Lerp( blended, difference( 1, b ), secondAlpha );
+		}
+		if( contributors.count > 2 )
+		{
+			blended = Lerp( blended, difference( 2, b ), thirdAlpha );
+		}
+		applier.Apply( b, blended );
+	}
+}
+
+// Prepares the application of the model space differences of an AdditiveBlend or additive BlendSpace operation to its
+// pose input; the first two poses of m_modelScratch receive the model space transforms of the pose input and output
+detail::ModelAdditiveApplier detail::AnimationNetworkInstanceImpl::GetModelAdditiveApplier( uint32_t opIndex, float alpha )
+{
+	const auto& compiled = *m_compiled;
+	const auto& op = compiled.poseOps[opIndex];
+	detail::ModelAdditiveApplier applier;
+	applier.pose = GetOutputTransforms( op.inputs[0] );
+	applier.output = GetPoseSlot( op.outputSlot );
+	applier.poseModels = m_modelScratch.data();
+	applier.outputModels = m_modelScratch.data() + compiled.boneCount;
+	applier.parents = compiled.skeleton->parents.data();
+	applier.boneWeights = GetBoneWeights( opIndex );
+	applier.alpha = alpha;
+	applier.modelTranslation = op.additiveSpace == can::AdditiveSpace::ModelTransform;
+	return applier;
+}
+
+// The bone part of ExecuteAdditiveBlend in the model space modes: the difference of the additive input to the base
+// input is computed in model space and applied to the pose input (see can::AdditiveSpace)
+void detail::AnimationNetworkInstanceImpl::ExecuteModelAdditiveBlend( uint32_t opIndex, float alpha )
+{
+	const auto& compiled = *m_compiled;
+	const auto& op = compiled.poseOps[opIndex];
+	const auto applier = GetModelAdditiveApplier( opIndex, alpha );
+	const auto* base = GetOutputTransforms( op.inputs[1] );
+	const auto* additive = GetOutputTransforms( op.inputs[2] );
+	auto* baseModels = m_modelScratch.data() + static_cast<size_t>( 2 ) * compiled.boneCount;
+	auto* additiveModels = baseModels + compiled.boneCount;
+	for( uint32_t b = 0; b < compiled.boneCount; ++b )
+	{
+		baseModels[b] = detail::ToModelSpace( base[b], detail::GetParentModel( baseModels, applier.parents, b ) );
+		additiveModels[b] = detail::ToModelSpace( additive[b], detail::GetParentModel( additiveModels, applier.parents, b ) );
+		const auto preparedBase = detail::MakeModelAdditiveBase( base[b], baseModels[b], applier.modelTranslation );
+		applier.Apply( b, detail::ModelAdditiveDifference( preparedBase, additive[b], additiveModels[b], applier.modelTranslation ) );
+	}
 }
 
 // The scalar curve part of ExecuteAdditiveBlendSpace: the differences of the values of the contributing animations to
@@ -1805,7 +1908,7 @@ void detail::AnimationNetworkInstanceImpl::ExecuteAdditiveBlendSpaceCurves( uint
 	for( uint32_t i = 0; i < contributors.count; ++i )
 	{
 		const auto& contributor = *( contributors.begin() + i );
-		const auto base = compiled.blendSpaceEntries[info.firstEntry + contributor.entry].inverseBase;
+		const auto base = compiled.blendSpaceEntries[info.firstEntry + contributor.entry].base;
 		*( poses.data() + i ) = GetOutputCurves( inputs[contributor.entry] );
 		*( bases.data() + i ) = base == can::NO_INDEX ? nullptr : compiled.additiveBaseCurves + static_cast<size_t>( base ) * compiled.scalarCurveCount;
 	}
@@ -2013,16 +2116,27 @@ void detail::AnimationNetworkInstanceImpl::ExecuteAdditiveBlend( uint32_t opInde
 	const auto* curvePose = GetOutputCurves( op.inputs[0] );
 	const auto* curveBase = GetOutputCurves( op.inputs[1] );
 	const auto* curveAdditive = GetOutputCurves( op.inputs[2] );
+	const bool local = op.additiveSpace == can::AdditiveSpace::Local;
+	if( !local )
+	{
+		ExecuteModelAdditiveBlend( opIndex, alpha );
+	}
 	if( const auto* weights = GetBoneWeights( opIndex ) )
 	{
 		const auto count = compiled.scalarCurveCount;
-		detail::BlendAdditiveTransformsWeighted( output, pose, base, additive, weights, compiled.boneCount, alpha );
+		if( local )
+		{
+			detail::BlendAdditiveTransformsWeighted( output, pose, base, additive, weights, compiled.boneCount, alpha );
+		}
 		detail::BlendAdditiveCurveValuesWeighted( outputCurves, curvePose, curveBase, curveAdditive, weights + compiled.boneCount, count, alpha );
 		detail::BlendAdditiveCurveValues( outputCurves + count, curvePose + count, curveBase + count, curveAdditive + count, m_scalarCurveCount - count, GetExtraCurveWeight( opIndex ) * alpha );
 	}
 	else
 	{
-		detail::BlendAdditiveTransforms( output, pose, base, additive, compiled.boneCount, alpha );
+		if( local )
+		{
+			detail::BlendAdditiveTransforms( output, pose, base, additive, compiled.boneCount, alpha );
+		}
 		detail::BlendAdditiveCurveValues( outputCurves, curvePose, curveBase, curveAdditive, m_scalarCurveCount, alpha );
 	}
 	m_opOutputs[opIndex] = op.outputSlot;
