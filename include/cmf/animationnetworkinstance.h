@@ -265,6 +265,19 @@ public:
 	/** Value returned by FindRuntimeAnimationNode for unknown names. */
 	static constexpr uint32_t INVALID_RUNTIME_NODE = can::NO_INDEX;
 
+	/** @brief How the weight of a runtime animation changes over a blend time while it fades in or out.
+	*
+	* The names match BlendSmoothing, but the curves map the progress of a fade to a weight. Values that are not one of
+	* the enumerators blend like Linear.
+	*/
+	enum class BlendCurve : uint8_t
+	{
+		/** The weight changes at a constant rate. */
+		Linear,
+		/** The weight starts and ends its change slowly, following smoothstep (3t² - 2t³) over the blend time. */
+		EaseInOut,
+	};
+
 	/** @brief How PlayRuntimeAnimation plays an animation. */
 	struct RuntimeAnimationSettings
 	{
@@ -274,11 +287,16 @@ public:
 		/** Time in seconds over which the animation fades in over the pose input of the node, and over the animation
 		* the node played before; 0 starts at full weight. */
 		float blendInTime = 0.f;
+		/** How the animation fades in over blendInTime. The animation the node played before fades out with the same
+		* curve. */
+		BlendCurve blendInCurve = BlendCurve::Linear;
 		/** Time in seconds over which a non-looping animation fades out before it ends, so that it has faded out
 		* completely when it reaches its end; 0 plays it at full weight until its end. When the blend times add up to
 		* more than the playback time of the animation, both are scaled down to fit it. Looping animations play until
 		* they are stopped and ignore it. */
 		float blendOutTime = 0.f;
+		/** How the animation fades out over blendOutTime before it ends, and when StopRuntimeAnimation stops it. */
+		BlendCurve blendOutCurve = BlendCurve::Linear;
 		/** Time in seconds in the animation to start at; it is clamped to the duration of the animation, or wrapped
 		* for looping animations. */
 		float startTime = 0.f;
@@ -297,7 +315,8 @@ public:
 	* RuntimeAnimationSettings::blendInTime; the other bones and scalar curves keep the pose input. Scalar curves of the
 	* animation that the instance doesn't have yet are added to it in the next Update, with value 0 everywhere
 	* else in the network (see GetScalarCurveName). An animation the node
-	* was playing fades out over the same time while the new animation fades in. The node plays at most two animations:
+	* was playing fades out over the same time and with the same curve (RuntimeAnimationSettings::blendInCurve) while the
+	* new animation fades in. The node plays at most two animations:
 	* playing a third one while a previous one is still fading out drops the one that is fading out at once.
 	*
 	* The animation keeps playing whether or not the node contributes to the pose, and it reports its markers and
@@ -316,7 +335,9 @@ public:
 	CARBON_MESH_EXPORT bool PlayRuntimeAnimation( std::string_view name, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings );
 
 	/** @brief Fades out the animations a RuntimeAnimation node plays over blendOutTime seconds, starting at the next
-	* Update; 0 stops them at once. Animations that already fade out faster keep doing so.
+	* Update; 0 stops them at once. Each animation fades out from its current weight with the
+	* RuntimeAnimationSettings::blendOutCurve it was played with. Animations that already fade out and reach 0 sooner
+	* keep doing so; otherwise their fade restarts from their current weight.
 	* @return false if the instance is invalid or there is no such node.
 	*/
 	CARBON_MESH_EXPORT bool StopRuntimeAnimation( uint32_t node, float blendOutTime );
@@ -488,7 +509,7 @@ private:
 	[[nodiscard]] uint32_t& GetRangeCount( const detail::EventRecord& event );
 	void ApplyRuntimeCommands();
 	void StartRuntimeAnimation( uint32_t nodeIndex );
-	static void StopRuntimeSlot( detail::RuntimeSlot& slot, float time );
+	static void StopRuntimeSlot( detail::RuntimeSlot& slot, float time, BlendCurve curve );
 	void DropRuntimeSlot( detail::RuntimeNodeState& node, uint32_t slotIndex );
 	void AdvanceRuntimeAnimations( float deltaTime );
 	void CollectRuntimeEvents();

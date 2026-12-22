@@ -181,11 +181,17 @@ struct RuntimeSlot
 	/** Blend times, scaled down to fit the playback time of non-looping animations. */
 	float blendInTime = 0.f;
 	float blendOutTime = 0.f;
+	AnimationNetworkInstance::BlendCurve blendInCurve = AnimationNetworkInstance::BlendCurve::Linear;
+	AnimationNetworkInstance::BlendCurve blendOutCurve = AnimationNetworkInstance::BlendCurve::Linear;
 	/** Time since the animation started to blend in. */
 	float elapsed = 0.f;
-	/** While stopping: the highest weight the animation can have, falling by stopRate per second. */
+	/** While stopping: the highest weight the animation can have. It falls from stopStartWeight to 0 along stopCurve,
+	* while stopProgress rises from 0 to 1 by stopRate per second. */
 	float stopWeight = 1.f;
+	float stopStartWeight = 1.f;
+	float stopProgress = 0.f;
 	float stopRate = 0.f;
+	AnimationNetworkInstance::BlendCurve stopCurve = AnimationNetworkInstance::BlendCurve::Linear;
 	/** Weight over the pose input of the node, decided by the last update. */
 	float weight = 0.f;
 	/** Weight in the pose decided by the last update: weight, scaled by the weight of the node and by the animations
@@ -255,6 +261,9 @@ constexpr float EASE_IN_OUT_TIME_FRACTION = 0.7357589f;
 /** Coefficients of the polynomial approximating the exponential decay of a critically damped spring. */
 constexpr float DAMPING_SQUARE = 0.48f;
 constexpr float DAMPING_CUBE = 0.235f;
+/** Coefficients of smoothstep, 3t² - 2t³, the EaseInOut blend curve of runtime animations. */
+constexpr float SMOOTHSTEP_SQUARE = 3.f;
+constexpr float SMOOTHSTEP_CUBE = 2.f;
 
 /** Result of a smoothing step of a blend space input. */
 struct SmoothResult
@@ -332,6 +341,21 @@ float Clamp01( float value )
 {
 	// Also maps NaN to 0
 	return value > 0.f ? std::min( value, 1.f ) : 0.f;
+}
+
+// Maps the progress of a blend in [0, 1] to how far the weight has changed, in [0, 1]
+float EvaluateBlendCurve( AnimationNetworkInstance::BlendCurve curve, float progress )
+{
+	const float t = Clamp01( progress );
+	// Every curve needs a case; there is deliberately no default case. Undefined values blend like Linear.
+	switch( curve )
+	{
+	case AnimationNetworkInstance::BlendCurve::Linear:
+		return t;
+	case AnimationNetworkInstance::BlendCurve::EaseInOut:
+		return t * t * ( SMOOTHSTEP_SQUARE - SMOOTHSTEP_CUBE * t );
+	}
+	return t;
 }
 
 // Wraps or clamps a time to the animation duration
@@ -2009,7 +2033,8 @@ void AnimationNetworkInstance::ApplyRuntimeCommands()
 		case detail::RuntimeNodeState::Command::Stop:
 			for( uint32_t i = 0; i < node.slotCount; ++i )
 			{
-				StopRuntimeSlot( *( node.slots.data() + i ), node.pendingBlendOutTime );
+				auto& slot = *( node.slots.data() + i );
+				StopRuntimeSlot( slot, node.pendingBlendOutTime, slot.blendOutCurve );
 			}
 			break;
 		case detail::RuntimeNodeState::Command::None:
@@ -2025,7 +2050,7 @@ void AnimationNetworkInstance::StartRuntimeAnimation( uint32_t nodeIndex )
 	const auto settings = node.pendingSettings;
 	for( uint32_t i = 0; i < node.slotCount; ++i )
 	{
-		StopRuntimeSlot( *( node.slots.data() + i ), settings.blendInTime );
+		StopRuntimeSlot( *( node.slots.data() + i ), settings.blendInTime, settings.blendInCurve );
 	}
 	if( node.slotCount == detail::MAX_RUNTIME_SLOTS )
 	{
@@ -2041,6 +2066,8 @@ void AnimationNetworkInstance::StartRuntimeAnimation( uint32_t nodeIndex )
 	slot.time = ToLocalTime( std::isfinite( settings.startTime ) ? settings.startTime : 0.f, duration, slot.loop );
 	slot.blendInTime = settings.blendInTime > 0.f ? settings.blendInTime : 0.f;
 	slot.blendOutTime = settings.blendOutTime > 0.f && !slot.loop ? settings.blendOutTime : 0.f;
+	slot.blendInCurve = settings.blendInCurve;
+	slot.blendOutCurve = settings.blendOutCurve;
 	// Non-looping animations fade in and out within their playback time
 	const float blendTime = slot.blendInTime + slot.blendOutTime;
 	if( !slot.loop && slot.speed != 0.f && blendTime > 0.f )
@@ -2056,7 +2083,10 @@ void AnimationNetworkInstance::StartRuntimeAnimation( uint32_t nodeIndex )
 	slot.elapsed = 0.f;
 	slot.stopping = false;
 	slot.stopWeight = 1.f;
+	slot.stopStartWeight = 1.f;
+	slot.stopProgress = 0.f;
 	slot.stopRate = 0.f;
+	slot.stopCurve = AnimationNetworkInstance::BlendCurve::Linear;
 	slot.weight = 0.f;
 	slot.poseWeight = 0.f;
 	slot.started = false;
@@ -2120,8 +2150,9 @@ bool AnimationNetworkInstance::CoversPose( const detail::RuntimeSlot& slot ) con
 	return data.coversPose && data.extraCurveKeys.size() == m_extraCurveNames.size();
 }
 
-// Fades an animation out over a time, from its current weight; an animation fading out faster keeps doing so
-void AnimationNetworkInstance::StopRuntimeSlot( detail::RuntimeSlot& slot, float time )
+// Fades an animation out along a curve over a time, from its current weight; an animation fading out that reaches 0
+// sooner keeps doing so
+void AnimationNetworkInstance::StopRuntimeSlot( detail::RuntimeSlot& slot, float time, BlendCurve curve )
 {
 	if( !slot.stopping )
 	{
@@ -2129,13 +2160,24 @@ void AnimationNetworkInstance::StopRuntimeSlot( detail::RuntimeSlot& slot, float
 		slot.stopWeight = slot.weight;
 		slot.stopRate = 0.f;
 	}
+	else if( slot.stopWeight <= 0.f || ( slot.stopRate > 0.f && ( 1.f - slot.stopProgress ) / slot.stopRate <= time ) )
+	{
+		// Reaches 0 no later than the new fade would
+		return;
+	}
 	if( !( time > 0.f ) )
 	{
 		slot.stopWeight = 0.f;
+		slot.stopStartWeight = 0.f;
+		slot.stopProgress = 1.f;
+		slot.stopRate = 0.f;
 		return;
 	}
-	// Falls from its current weight to 0 over the time, unless it falls faster already
-	slot.stopRate = std::max( slot.stopRate, slot.stopWeight / time );
+	// Falls from the current weight to 0 over the time
+	slot.stopStartWeight = slot.stopWeight;
+	slot.stopProgress = 0.f;
+	slot.stopRate = 1.f / time;
+	slot.stopCurve = curve;
 }
 
 // Removes an animation from a node at once. It leaves its ranges, and the instance keeps the animation until the
@@ -2181,9 +2223,10 @@ void MoveRuntimeSlot( detail::RuntimeSlot& slot, float duration, float deltaTime
 		slot.time = time;
 	}
 	slot.elapsed += deltaTime;
-	if( slot.stopping )
+	if( slot.stopping && slot.stopRate > 0.f )
 	{
-		slot.stopWeight = std::max( slot.stopWeight - deltaTime * slot.stopRate, 0.f );
+		slot.stopProgress = std::min( slot.stopProgress + deltaTime * slot.stopRate, 1.f );
+		slot.stopWeight = slot.stopStartWeight * ( 1.f - EvaluateBlendCurve( slot.stopCurve, slot.stopProgress ) );
 	}
 }
 
@@ -2194,12 +2237,13 @@ float GetRuntimeSlotWeight( const detail::RuntimeSlot& slot, float duration )
 	{
 		return 0.f;
 	}
-	float weight = slot.blendInTime > 0.f ? Clamp01( slot.elapsed / slot.blendInTime ) : 1.f;
+	float weight = slot.blendInTime > 0.f ? EvaluateBlendCurve( slot.blendInCurve, slot.elapsed / slot.blendInTime ) : 1.f;
 	if( !slot.loop && slot.blendOutTime > 0.f && slot.speed != 0.f )
 	{
 		// Fades out so that it reaches 0 at the end
 		const float remaining = ( slot.speed > 0.f ? duration - slot.time : slot.time ) / std::abs( slot.speed );
-		weight = std::min( weight, Clamp01( remaining / slot.blendOutTime ) );
+		const float progress = 1.f - Clamp01( remaining / slot.blendOutTime );
+		weight = std::min( weight, 1.f - EvaluateBlendCurve( slot.blendOutCurve, progress ) );
 	}
 	return slot.stopping ? std::min( weight, slot.stopWeight ) : weight;
 }

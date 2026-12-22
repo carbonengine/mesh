@@ -1177,6 +1177,7 @@ any number of instances by the name of the node:
     cmf::AnimationNetworkInstance::RuntimeAnimationSettings settings;
     settings.blendInTime = 0.2f;
     settings.blendOutTime = 0.3f;
+    settings.blendInCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut; // optional, Linear by default
     instance.PlayRuntimeAnimation( upperBody, wave, settings );
 
     // Later, for example when the player moves
@@ -1196,14 +1197,21 @@ Playback follows these rules:
 * ``PlayRuntimeAnimation`` and ``StopRuntimeAnimation`` take effect at the next ``Update``; when they are called
   several times on a node before it, only the last call counts. The update that starts an animation shows it at its
   start time without advancing it.
-* The animation replaces the bones and scalar curves it animates; the others keep ``pose``. It fades in linearly over
+* The animation replaces the bones and scalar curves it animates; the others keep ``pose``. It fades in over
   ``blendInTime``. A non-looping animation fades out over ``blendOutTime`` so that it reaches weight 0 at its end; if
   the blend times add up to more than its playback time, both are scaled down to fit. A looping animation plays until
-  it is stopped or replaced. ``StopRuntimeAnimation`` fades it out from its current weight over the given time.
+  it is stopped or replaced. ``StopRuntimeAnimation`` fades it out from its current weight over the given time. If it
+  is fading out already and would reach 0 sooner that way, it keeps doing so; otherwise the fade restarts from its
+  current weight.
+* ``blendInCurve`` and ``blendOutCurve`` shape the fades: ``Linear`` (the default) changes the weight at a constant
+  rate, and ``EaseInOut`` starts and ends the change slowly (smoothstep). The fade-in uses ``blendInCurve``; the fade-out
+  at the end and the one started by ``StopRuntimeAnimation`` use ``blendOutCurve``. When the two fades overlap, the
+  lower weight counts.
 * ``speed`` scales the playback like the speed of AnimationSample nodes; a negative speed plays backwards, and a
   non-looping animation then ends at its start. ``startTime`` is clamped to the animation, or wrapped if it loops.
-* Playing another animation on a node fades the previous one out over the ``blendInTime`` of the new one. A node plays
-  at most two animations: a third one drops the one that is fading out at once.
+* Playing another animation on a node fades the previous one out over the ``blendInTime`` and with the
+  ``blendInCurve`` of the new one. A node plays at most two animations: a third one drops the one that is fading out
+  at once.
 * The animation keeps playing while the node doesn't contribute to the pose. Runtime animations don't count as
   finishing an animation cycle (for RandomSwitch nodes) and don't join sync groups.
 * Animations with markers report them like AnimationSample nodes, with their weight on the node (see

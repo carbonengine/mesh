@@ -342,6 +342,144 @@ TEST_F( RuntimeAnimationFixture, NewAnimationsCrossfadeWithThePreviousOne )
 	EXPECT_NEAR( Bone( ROOT_BONE ).position.z, SlowPosition( 3.f ).z, EPSILON );
 }
 
+TEST_F( RuntimeAnimationFixture, AnimationsBlendInAlongTheirCurve )
+{
+	StartRest();
+	auto settings = MakeSettings( 1.f );
+	settings.blendInCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( SLOW_INDEX ), settings ) );
+	Update( 0.f );
+	EXPECT_NEAR( Weight(), 0.f, EPSILON );
+	// Smoothstep: 3t² - 2t³
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.15625f, EPSILON );
+	EXPECT_NEAR( Bone( ROOT_BONE ).position.z, 0.15625f * SlowPosition( 0.25f ).z, EPSILON );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.5f, EPSILON );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.84375f, EPSILON );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 1.f, EPSILON );
+}
+
+TEST_F( RuntimeAnimationFixture, NonLoopingAnimationsBlendOutAlongTheirCurve )
+{
+	StartRest();
+	auto settings = MakeSettings( 0.f, 1.f );
+	settings.blendOutCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), settings ) );
+	Update( 0.f );
+	Update( 1.f );
+	EXPECT_NEAR( Weight(), 1.f, EPSILON );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.84375f, EPSILON );
+	EXPECT_NEAR( ChildX(), 0.84375f * MovePosition( 1.25f ).x, EPSILON );
+	Update( 0.5f );
+	EXPECT_NEAR( Weight(), 0.15625f, EPSILON );
+	Update( 0.25f );
+	EXPECT_FALSE( instance->IsRuntimeAnimationPlaying( node ) );
+}
+
+TEST_F( RuntimeAnimationFixture, BlendInAndOutCurvesAreIndependent )
+{
+	StartRest();
+	auto settings = MakeSettings( 1.f, 1.f );
+	settings.blendOutCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), settings ) );
+	Update( 0.f );
+	// The blend in stays linear
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.25f, EPSILON );
+	Update( 1.f );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.5f, EPSILON );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.15625f, EPSILON );
+}
+
+TEST_F( RuntimeAnimationFixture, StoppingFadesOutAlongTheBlendOutCurve )
+{
+	StartRest();
+	auto settings = MakeSettings( 0.f, 0.f, true );
+	settings.blendOutCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), settings ) );
+	Update( 0.f );
+	Update( 0.5f );
+	EXPECT_NEAR( Weight(), 1.f, EPSILON );
+	ASSERT_TRUE( instance->StopRuntimeAnimation( node, 1.f ) );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.84375f, EPSILON );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.5f, EPSILON );
+	Update( 0.5f );
+	EXPECT_FALSE( instance->IsRuntimeAnimationPlaying( node ) );
+}
+
+TEST_F( RuntimeAnimationFixture, StoppingFadesOutFromThePartialWeight )
+{
+	StartRest();
+	auto settings = MakeSettings( 1.f, 0.f, true );
+	settings.blendOutCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), settings ) );
+	Update( 0.f );
+	Update( 0.5f );
+	EXPECT_NEAR( Weight(), 0.5f, EPSILON );
+	ASSERT_TRUE( instance->StopRuntimeAnimation( node, 1.f ) );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.5f * 0.84375f, EPSILON );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.25f, EPSILON );
+}
+
+TEST_F( RuntimeAnimationFixture, OnlyStopsThatEndSoonerRestartTheFade )
+{
+	StartRest();
+	auto settings = MakeSettings( 0.f, 0.f, true );
+	settings.blendOutCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), settings ) );
+	Update( 0.f );
+	ASSERT_TRUE( instance->StopRuntimeAnimation( node, 1.f ) );
+	Update( 0.5f );
+	EXPECT_NEAR( Weight(), 0.5f, EPSILON );
+	// A slower stop doesn't change the fade
+	ASSERT_TRUE( instance->StopRuntimeAnimation( node, 2.f ) );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.15625f, EPSILON );
+	// A faster stop restarts it from the current weight
+	ASSERT_TRUE( instance->StopRuntimeAnimation( node, 0.1f ) );
+	Update( 0.05f );
+	EXPECT_NEAR( Weight(), 0.5f * 0.15625f, EPSILON );
+	Update( 0.1f );
+	EXPECT_FALSE( instance->IsRuntimeAnimationPlaying( node ) );
+}
+
+TEST_F( RuntimeAnimationFixture, CrossfadesUseTheBlendInCurveOfTheNewAnimation )
+{
+	StartRest();
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), MakeSettings( 0.f, 0.f, true, 1.f ) ) );
+	Update( 0.f );
+	auto settings = MakeSettings( 1.f, 0.f, true, 2.f );
+	settings.blendInCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( SLOW_INDEX ), settings ) );
+	Update( 0.f );
+	Update( 0.25f );
+	// Move, played with a linear blend out curve, fades out along the EaseInOut curve of Slow
+	EXPECT_NEAR( ChildX(), 0.84375f * MovePosition( 1.25f ).x, EPSILON );
+	EXPECT_NEAR( Bone( ROOT_BONE ).position.z, 0.15625f * SlowPosition( 2.25f ).z, EPSILON );
+	EXPECT_NEAR( Weight(), 0.15625f, EPSILON );
+}
+
+TEST_F( RuntimeAnimationFixture, UndefinedCurvesBlendLinearly )
+{
+	StartRest();
+	auto settings = MakeSettings( 1.f );
+	settings.blendInCurve = static_cast<cmf::AnimationNetworkInstance::BlendCurve>( 7 ); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange): tests that undefined curves are tolerated
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( SLOW_INDEX ), settings ) );
+	Update( 0.f );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.25f, EPSILON );
+}
+
 TEST_F( RuntimeAnimationFixture, AThirdAnimationDropsTheOneFadingOut )
 {
 	StartRest();
