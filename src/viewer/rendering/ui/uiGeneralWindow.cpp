@@ -229,6 +229,11 @@ void SetAxisStateForMeshes( StateCollection<MeshState>& meshStates, uint32_t ind
 }
 }
 
+void UIGeneralWindow::ResetLayout()
+{
+	m_layoutCond = ImGuiCond_Always;
+}
+
 void UIGeneralWindow::Render( AppState& appState, float marginTop, float marginBottom )
 {
 	const float width = (float)appState.windowSize.GetValue().first;
@@ -238,8 +243,10 @@ void UIGeneralWindow::Render( AppState& appState, float marginTop, float marginB
 
 	ImGui::SetNextWindowPos( ImVec2( 0, marginTop ), ImGuiCond_Always );
 	ImGui::SetNextWindowSizeConstraints( ImVec2( width / 16.0f, ySize ), ImVec2( width, ySize ) );
-	ImGui::SetNextWindowSize( ImVec2( width / 4.0f, ySize ), ImGuiCond_FirstUseEver );
-	ImGui::Begin( "CMF Info", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings );
+	ImGui::SetNextWindowSize( ImVec2( width * UiConsts::DEFAULT_PANEL_WIDTH_FRACTION, ySize ), m_layoutCond );
+	m_layoutCond = ImGuiCond_FirstUseEver;
+	// the width is saved between runs
+	ImGui::Begin( "CMF Info", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar );
 	RenderGeneralInfo( appState );
 	RenderMeshList( appState );
 	RenderSkeletonList( appState );

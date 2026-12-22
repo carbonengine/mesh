@@ -8,6 +8,12 @@ namespace UiConsts
 const float MIN_UI_SCALE = 1.0f;
 const float MAX_UI_SCALE = 3.0f;
 
+// window size on the first run and after a layout reset, in screen coordinates
+const int DEFAULT_WINDOW_WIDTH = 2048;
+const int DEFAULT_WINDOW_HEIGHT = 1024;
+// default width of the side panels, as a fraction of the window width
+const float DEFAULT_PANEL_WIDTH_FRACTION = 0.25f;
+
 // sizes at 1x, use the scaled accessors below
 const float BASE_FONT_SIZE = 13.0f;
 const float BASE_FONT_AWESOME_SIZE = 13.0f;

@@ -113,6 +113,11 @@ const char* GetElementTypeName( cmf::ElementType type )
 
 
 
+void UIDetailWindow::ResetLayout()
+{
+	m_layoutCond = ImGuiCond_Always;
+}
+
 void UIDetailWindow::Render( AppState& appState, float marginTop, float marginBottom )
 {
 	const float width = (float)appState.windowSize.GetValue().first;
@@ -123,9 +128,11 @@ void UIDetailWindow::Render( AppState& appState, float marginTop, float marginBo
 	// Pivot (1,0) anchors the top-right corner to the right edge of the viewport
 	ImGui::SetNextWindowPos( ImVec2( width, marginTop ), ImGuiCond_Always, ImVec2( 1.0f, 0.0f ) );
 	ImGui::SetNextWindowSizeConstraints( ImVec2( 0, ySize ), ImVec2( width, ySize ) );
-	ImGui::SetNextWindowSize( ImVec2( width / 4.0f, ySize ), ImGuiCond_FirstUseEver );
-	ImGui::SetNextWindowCollapsed( true, ImGuiCond_FirstUseEver );
-	if( !ImGui::Begin( "Details", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings ) )
+	ImGui::SetNextWindowSize( ImVec2( width * UiConsts::DEFAULT_PANEL_WIDTH_FRACTION, ySize ), m_layoutCond );
+	ImGui::SetNextWindowCollapsed( true, m_layoutCond );
+	m_layoutCond = ImGuiCond_FirstUseEver;
+	// the width and collapsed state are saved between runs
+	if( !ImGui::Begin( "Details", nullptr, ImGuiWindowFlags_NoMove ) )
 	{
 		ImGui::End();
 		return;

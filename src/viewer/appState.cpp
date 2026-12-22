@@ -17,6 +17,7 @@ bool MouseState::operator==( const MouseState& other ) const
 void AppState::CallStateCallbacks()
 {
 	windowSize.CallCallbacks( *this );
+	resetLayout.CallCallbacks( *this );
 	mouseState.CallCallbacks( *this );
 	cameraTrigger.CallCallbacks( *this );
 	cameraFocus.CallCallbacks( *this );

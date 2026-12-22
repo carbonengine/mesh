@@ -29,6 +29,10 @@ private:
 	void OnMouseScroll( double xoffset, double yoffset );
 
 	void Resize( uint32_t width, uint32_t height );
+	/// Sizes the window as it was when the viewer last closed, then shows it
+	void ApplySavedWindowLayout();
+	/// Remembers the window size to save, unless the window is maximized or minimized
+	void StoreRestoredWindowSize( int width, int height );
 
 	std::unique_ptr<SceneRenderer> m_sceneRenderer{ nullptr };
 	std::shared_ptr<Renderer> m_renderer{ nullptr };

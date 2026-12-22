@@ -30,12 +30,12 @@ void Application::Initialize()
 		Log::Error( "GLFW was not built with Vulkan support or no Vulkan loader was found!" );
 		return;
 	}
-	uint32_t desiredWidth = 2048;
-	uint32_t desiredHeight = 1024;
 	glfwWindowHint( GLFW_CLIENT_API, GLFW_NO_API );
+	// the saved window size is only known once the ui settings are loaded, the window is shown after it is applied
+	glfwWindowHint( GLFW_VISIBLE, GLFW_FALSE );
 
 	// Create a windowed mode window and its OpenGL context
-	m_window = glfwCreateWindow( desiredWidth, desiredHeight, "Carbon Mesh Viewer", nullptr, nullptr );
+	m_window = glfwCreateWindow( UiConsts::DEFAULT_WINDOW_WIDTH, UiConsts::DEFAULT_WINDOW_HEIGHT, "Carbon Mesh Viewer", nullptr, nullptr );
 	if( !m_window )
 	{
 		Log::Error( "Failed to create GLFW window" );
@@ -127,6 +127,7 @@ void Application::Initialize()
 		Application* app = reinterpret_cast<Application*>( glfwGetWindowUserPointer( window ) );
 		if( app )
 		{
+			app->StoreRestoredWindowSize( width, height );
 			app->Resize( width, height );
 		}
 	} );
@@ -135,6 +136,8 @@ void Application::Initialize()
 		Application* app = reinterpret_cast<Application*>( glfwGetWindowUserPointer( window ) );
 		if( app )
 		{
+			app->m_appState.windowMaximized = maximized == GLFW_TRUE;
+			UiSettings::MarkDirty();
 			int actualHeight, actualWidth;
 			glfwGetFramebufferSize( window, &actualWidth, &actualHeight );
 			app->Resize( actualWidth, actualHeight );
@@ -166,7 +169,39 @@ void Application::Initialize()
 		}
 	} );
 
+	// the menu fires this with ForceSetValue, so the value itself means nothing
+	m_appState.resetLayout.RegisterCallback( [this]( bool, AppState& ) {
+		glfwRestoreWindow( m_window );
+		glfwSetWindowSize( m_window, UiConsts::DEFAULT_WINDOW_WIDTH, UiConsts::DEFAULT_WINDOW_HEIGHT );
+	} );
+
+	ApplySavedWindowLayout();
+
 	m_valid = true;
+}
+
+void Application::ApplySavedWindowLayout()
+{
+	const auto [width, height] = m_appState.restoredWindowSize;
+	if( width > 0 && height > 0 )
+	{
+		glfwSetWindowSize( m_window, width, height );
+	}
+	if( m_appState.windowMaximized )
+	{
+		glfwMaximizeWindow( m_window );
+	}
+	glfwShowWindow( m_window );
+}
+
+void Application::StoreRestoredWindowSize( int width, int height )
+{
+	// the size of a maximized or minimized window is not the one to restore
+	if( width > 0 && height > 0 && glfwGetWindowAttrib( m_window, GLFW_MAXIMIZED ) == GLFW_FALSE && glfwGetWindowAttrib( m_window, GLFW_ICONIFIED ) == GLFW_FALSE )
+	{
+		m_appState.restoredWindowSize = { width, height };
+		UiSettings::MarkDirty();
+	}
 }
 
 void Application::Run()

@@ -207,6 +207,12 @@ struct AppState
 {
 	// window
 	State<std::pair<uint32_t, uint32_t>> windowSize{ { 0, 0 } };
+	/// size of the window when it is not maximized, in screen coordinates, saved between runs. 0 means there is no saved size
+	std::pair<int, int> restoredWindowSize{ 0, 0 };
+	/// saved between runs
+	bool windowMaximized{ false };
+	/// fire with ForceSetValue( true ) to put the window and the side panels back to their default size
+	State<bool> resetLayout{ false };
 
 	// mouse
 	State<MouseState> mouseState{ {} };

@@ -114,6 +114,10 @@ void UiMenubar::Render( AppState& appState )
 			ImGui::Separator();
 
 			RenderUiScaleMenu( appState );
+			if( ImGui::MenuItem( "Reset Layout" ) )
+			{
+				appState.resetLayout.ForceSetValue( true );
+			}
 
 			bool uiShown = appState.showUi.GetValue();
 			const char* toggleUiLabel = uiShown ? "Hide UI" : "Show UI";

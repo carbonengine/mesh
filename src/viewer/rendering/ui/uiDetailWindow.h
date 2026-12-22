@@ -3,11 +3,14 @@
 #pragma once
 
 #include "../../appState.h"
+#include <imgui.h>
 
 class UIDetailWindow
 {
 public:
 	void Render( AppState& appState, float marginTop, float marginBottom );
+	/// Puts the panel back to its default size the next time it is drawn
+	void ResetLayout();
 	/// Clears the selection, which points into the data of the previous model
 	void OnModelLoaded( AppState& appState );
 
@@ -46,4 +49,5 @@ private:
 	SelectedItem m_selectedItem{};
 	std::vector<std::pair<cmf::Usage, uint8_t>> m_hiddenAttributes;
 	std::vector<std::pair<std::string, bool>> m_boneColumnFilter = { { "Name", true }, { "Parent", true }, { "Position", true }, { "Rotation", true }, { "Scale", true } };
+	ImGuiCond m_layoutCond{ ImGuiCond_FirstUseEver };
 };

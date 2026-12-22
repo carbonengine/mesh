@@ -123,6 +123,13 @@ void UIRenderer::Initialize( GLFWwindow* window, AppState& state )
 		m_animationPlayback.OnModelLoaded( appState );
 	} );
 
+	// the panels take their default size on the next frame, after the window has its default size
+	state.resetLayout.RegisterCallback( [this]( bool, AppState& ) {
+		m_generalWindow.ResetLayout();
+		m_detailWindow.ResetLayout();
+		UiSettings::MarkDirty();
+	} );
+
 	state.uiScale.RegisterCallback( [this]( float scale, AppState& appState ) {
 		ApplyUiScale( scale );
 		UiSettings::MarkDirty();

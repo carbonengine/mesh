@@ -9,6 +9,8 @@ class UIGeneralWindow
 {
 public:
 	void Render( AppState& appState, float marginTop, float marginBottom );
+	/// Puts the panel back to its default size the next time it is drawn
+	void ResetLayout();
 
 private:
 	void RenderGeneralInfo( AppState& appState );
@@ -20,4 +22,5 @@ private:
 	void RenderAnimationOverrideList( AppState& appState );
 
 	ImGuiTextFilter m_morphFilter;
+	ImGuiCond m_layoutCond{ ImGuiCond_FirstUseEver };
 };
