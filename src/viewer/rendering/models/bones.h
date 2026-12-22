@@ -53,7 +53,7 @@ const std::array<uint32_t, 2> BONE_INDICES = {
 	1
 };
 
-const Vector3 BONE_DEBUG_COLOR = Vector3{ 0.0f, 0.0f, 0.5f };
+const Vector3 BONE_DEBUG_COLOR = Vector3{ 0.0f, 0.0f, 0.75f };
 const Vector3 BONE_SELECTED_COLOR = Vector3{ 1.0f, 0.0f, 0.0f };
 
 PrimitiveRenderable CreateJoint( std::shared_ptr<const Renderer> renderer, const cmf::Skeleton& skeleton, Vector3 color = BONE_DEBUG_COLOR, Vector3 selectedColor = BONE_SELECTED_COLOR );

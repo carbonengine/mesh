@@ -118,14 +118,20 @@ VkResult Swapchain::CreateVulkanSwapchain( Device* device, VkSurfaceKHR surface,
 
 VkSurfaceFormatKHR Swapchain::ChooseSwapSurfaceFormat( const std::vector<VkSurfaceFormatKHR>& availableFormats )
 {
-	for( const auto& availableFormat : availableFormats )
+	// the viewer writes display values directly (debug colours, ImGui), so it needs a format without sRGB encoding
+	const std::array<VkFormat, 2> preferredFormats = { VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM };
+	for( const VkFormat preferredFormat : preferredFormats )
 	{
-		if( availableFormat.format == VK_FORMAT_B8G8R8A8_SRGB && availableFormat.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR )
+		for( const auto& availableFormat : availableFormats )
 		{
-			return availableFormat;
+			if( availableFormat.format == preferredFormat && availableFormat.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR )
+			{
+				return availableFormat;
+			}
 		}
 	}
 
+	Log::Warning( "No UNORM swapchain format available, falling back to format %d, colors may not display as intended", availableFormats[0].format );
 	return availableFormats[0];
 }
 

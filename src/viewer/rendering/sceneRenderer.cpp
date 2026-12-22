@@ -55,7 +55,7 @@ VkResult SceneRenderer::Initialize( AppState& state )
 	m_graphicsCommandBuffer.SetRenderSize( width, height );
 	m_graphicsCommandBuffer.SetRenderOffset( 0, 0 );
 	m_graphicsCommandBuffer.SetClearDepth( 1.0f );
-	m_graphicsCommandBuffer.SetClearColor( 0.1f, 0.1f, 0.1f );
+	m_graphicsCommandBuffer.SetClearColor( 0.25f, 0.25f, 0.25f );
 
 	// only clear depth so we can render bones inside of meshes etc.
 	m_depthLessDebugCommandBuffer.SetRenderSize( width, height );
