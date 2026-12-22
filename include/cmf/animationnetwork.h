@@ -62,6 +62,16 @@ public:
 	* play it (see AnimationNetworkInstance::AddMarkerListener). */
 	[[nodiscard]] CARBON_MESH_EXPORT bool HasMarkers() const;
 
+	/** @brief Returns how the animation fades in when it is played without an explicit blend in
+	* (AnimationNetworkInstance::RuntimeAnimationSettings::blendIn): the blend in of its CAM file entry
+	* (cam::AnimationMarkers::blendIn), or no blend if it was prepared without one. */
+	[[nodiscard]] CARBON_MESH_EXPORT cam::BlendSettings GetBlendIn() const;
+
+	/** @brief Returns how the animation fades out when it is played without an explicit blend out
+	* (AnimationNetworkInstance::RuntimeAnimationSettings::blendOut): the blend out of its CAM file entry
+	* (cam::AnimationMarkers::blendOut), or no blend if it was prepared without one. */
+	[[nodiscard]] CARBON_MESH_EXPORT cam::BlendSettings GetBlendOut() const;
+
 private:
 	friend class AnimationNetwork;
 	friend class AnimationNetworkInstance;

@@ -4,6 +4,7 @@
 #include "testutils.h"
 
 #include <cmath>
+#include <limits>
 
 namespace animmarkuptest
 {
@@ -146,6 +147,42 @@ TEST_F( SessionFixture, InvalidValuesAreCleaned )
 	editedRange.endTime = 0.f;
 	session.SetRange( range, editedRange );
 	EXPECT_EQ( session.GetRange( range )->endTime, ONE_SECOND ) << "ranges don't end before they begin";
+}
+
+TEST_F( SessionFixture, BlendSettingsAreEditedAndUndone )
+{
+	session.SetBlendIn( { HALF_SECOND, cmf::cam::BlendCurve::EaseInOut } );
+	session.SetBlendOut( { ONE_SECOND, cmf::cam::BlendCurve::Linear } );
+	EXPECT_EQ( session.GetAnimation()->blendIn, ( animmarkup::BlendSettings{ HALF_SECOND, cmf::cam::BlendCurve::EaseInOut } ) );
+	EXPECT_EQ( session.GetAnimation()->blendOut, ( animmarkup::BlendSettings{ ONE_SECOND, cmf::cam::BlendCurve::Linear } ) );
+	ASSERT_TRUE( session.Undo() );
+	EXPECT_EQ( session.GetAnimation()->blendOut, animmarkup::BlendSettings{} );
+	EXPECT_EQ( session.GetAnimation()->blendIn.time, HALF_SECOND );
+	// Setting the same values is not an edit
+	const auto revision = session.GetRevision();
+	session.SetBlendIn( { HALF_SECOND, cmf::cam::BlendCurve::EaseInOut } );
+	EXPECT_EQ( session.GetRevision(), revision );
+	// Other animations keep their blend settings
+	session.AddAnimation( networktest::LIFT_ANIMATION );
+	EXPECT_EQ( session.GetAnimation()->blendIn, animmarkup::BlendSettings{} );
+}
+
+TEST_F( SessionFixture, InvalidBlendTimesAreCleaned )
+{
+	session.SetBlendIn( { -1.f, cmf::cam::BlendCurve::Linear } );
+	EXPECT_EQ( session.GetAnimation()->blendIn.time, 0.f );
+	session.SetBlendOut( { std::numeric_limits<float>::infinity(), cmf::cam::BlendCurve::EaseInOut } );
+	EXPECT_EQ( session.GetAnimation()->blendOut.time, 0.f );
+	EXPECT_EQ( session.GetAnimation()->blendOut.curve, cmf::cam::BlendCurve::EaseInOut );
+}
+
+TEST( Session, BlendSettingsNeedAnAnimation )
+{
+	EditorSession session;
+	session.New();
+	session.SetBlendIn( { HALF_SECOND, cmf::cam::BlendCurve::Linear } );
+	EXPECT_FALSE( session.IsModified() );
+	EXPECT_FALSE( session.CanUndo() );
 }
 
 TEST_F( SessionFixture, TracksAreAddedMovedAndRemoved )

@@ -106,6 +106,12 @@ public:
 	/** Moves the markers of an animation to another animation. Returns false if the new name is empty or the animation
 	* has markers already. */
 	bool RenameAnimation( const std::string& name, const std::string& newName );
+	/** Sets how the current animation fades in when it is played as a runtime animation. Negative and not finite times
+	* become 0. */
+	void SetBlendIn( const BlendSettings& settings );
+	/** Sets how the current animation fades out when it is played as a runtime animation. Negative and not finite times
+	* become 0. */
+	void SetBlendOut( const BlendSettings& settings );
 
 	/** Adds a track to the current animation after the selected one, or at the end, selects it and returns its
 	* index. */
@@ -222,6 +228,8 @@ private:
 	std::vector<Track>& EditTracks();
 	/** Makes an animation current, selecting its first track. */
 	void SetCurrentAnimation( const std::string& name );
+	/** Sets the blend in or blend out of the current animation. */
+	void SetBlendSettings( BlendSettings AnimationEntry::* member, BlendSettings settings );
 
 	MarkerData m_data;
 	/** Name of the current animation. */

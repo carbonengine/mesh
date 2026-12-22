@@ -104,9 +104,19 @@ bool Track::operator!=( const Track& other ) const
 	return !( *this == other );
 }
 
+bool BlendSettings::operator==( const BlendSettings& other ) const
+{
+	return time == other.time && curve == other.curve;
+}
+
+bool BlendSettings::operator!=( const BlendSettings& other ) const
+{
+	return !( *this == other );
+}
+
 bool AnimationEntry::operator==( const AnimationEntry& other ) const
 {
-	return animationName == other.animationName && tracks == other.tracks;
+	return animationName == other.animationName && tracks == other.tracks && blendIn == other.blendIn && blendOut == other.blendOut;
 }
 
 bool AnimationEntry::operator!=( const AnimationEntry& other ) const
@@ -191,11 +201,21 @@ Curve FromFileCurve( const cmf::cam::Curve& fileCurve )
 	return curve;
 }
 
-/** Converts the tracks of an animation to the structures of a CAM file. Returns false with an error if a curve can't be
-* saved. */
+cmf::cam::BlendSettings ToFileBlendSettings( const BlendSettings& settings )
+{
+	cmf::cam::BlendSettings result;
+	result.time = settings.time;
+	result.curve = settings.curve;
+	return result;
+}
+
+/** Converts the tracks and blend settings of an animation to the structures of a CAM file. Returns false with an error
+* if a curve can't be saved. */
 bool ToFileAnimation( const AnimationEntry& entry, cmf::MemoryAllocator& allocator, cmf::cam::AnimationMarkers& animation, std::string& error )
 {
 	animation.animationName = allocator.AllocateString( entry.animationName );
+	animation.blendIn = ToFileBlendSettings( entry.blendIn );
+	animation.blendOut = ToFileBlendSettings( entry.blendOut );
 	for( const auto& track : entry.tracks )
 	{
 		cmf::cam::Track fileTrack;
@@ -241,11 +261,13 @@ bool ToFileAnimation( const AnimationEntry& entry, cmf::MemoryAllocator& allocat
 	return true;
 }
 
-/** Converts the tracks of an animation of a CAM file. */
+/** Converts the tracks and blend settings of an animation of a CAM file. */
 AnimationEntry FromFileAnimation( const cmf::cam::AnimationMarkers& animation )
 {
 	AnimationEntry entry;
 	entry.animationName = cmf::ToStdString( animation.animationName );
+	entry.blendIn = { animation.blendIn.time, animation.blendIn.curve };
+	entry.blendOut = { animation.blendOut.time, animation.blendOut.curve };
 	for( const auto& fileTrack : animation.tracks )
 	{
 		Track track;

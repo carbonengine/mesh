@@ -1,10 +1,12 @@
 CAM File Format
 ===============
 
-CAM (Carbon Animation Markers) files store markers, marker ranges and scalar curves of the animations of a CMF file.
-Animation networks play an animation with its markers and curves when an AnimationSample node or an animation of a
-blend space node references a CAM file instead of a CMF file, report the markers to the game (see
-:ref:`animation-markers`) and add the curves to the pose (see :ref:`animation-cam-curves`). The
+CAM (Carbon Animation Markers) files store markers, marker ranges, scalar curves and blend settings of the animations
+of a CMF file. Animation networks play an animation with its markers and curves when an AnimationSample node or an
+animation of a blend space node references a CAM file instead of a CMF file, report the markers to the game (see
+:ref:`animation-markers`) and add the curves to the pose (see :ref:`animation-cam-curves`). Runtime animations
+prepared with a CAM file also fade in and out with its blend settings by default (see
+:ref:`animation-runtime-blend-settings`). The
 structures are declared in
 ``cmf/cam.h``, namespace ``cmf::cam::v1``; the functions that read and write CAM files are declared in
 ``cmf/animationmarkers.h``.
@@ -30,6 +32,13 @@ name are different curves and are kept.
 
 Markers, ranges and curves are grouped in **tracks**. Tracks only organize them, for example one track for footsteps
 and one for sounds; events of an animation network don't carry the track.
+
+Blend Settings
+--------------
+
+Each animation can have a **blend in** and a **blend out**: how long it takes to fade in and out, and along which
+curve, when an animation network plays it as a runtime animation. The code that plays the animation can override them
+(see :ref:`animation-runtime-blend-settings`). Animations whose blends don't matter keep the default of no blend.
 
 File Structure
 --------------
@@ -86,10 +95,10 @@ Marker Data
         networks. Never empty.
     * - ``animations``
       - ``Span<AnimationMarkers>``
-      - The markers of each animation, sorted by animation name. Animations of the CMF file without markers have no
-        entry, so the span can be empty.
+      - The markers and blend settings of each animation, sorted by animation name. Animations of the CMF file without
+        markers, ranges, curves or blend settings have no entry, so the span can be empty.
 
-``AnimationMarkers`` holds the markers of one animation:
+``AnimationMarkers`` holds the markers and blend settings of one animation:
 
 .. list-table::
     :header-rows: 1
@@ -104,6 +113,16 @@ Marker Data
     * - ``tracks``
       - ``Span<Track>``
       - The tracks, in authored order
+    * - ``blendIn``
+      - ``BlendSettings``
+      - How the animation fades in when it is played as a runtime animation
+    * - ``blendOut``
+      - ``BlendSettings``
+      - How the animation fades out when it is played as a runtime animation
+
+A ``BlendSettings`` has a ``time`` in seconds, finite and not negative, where 0 means no blend; a ``curve``, a
+``BlendCurve`` (``uint8_t``): ``Linear`` (0) or ``EaseInOut`` (1, smoothstep); and three reserved bytes. It takes 8
+bytes.
 
 A ``Track`` has a ``name``, ``markers`` sorted by time, ``ranges`` sorted by begin time and ``curves`` sorted by name.
 Markers and ranges at the same time keep their authored order.
@@ -177,13 +196,16 @@ not changed.
     cmf::Modify( feet.curves, allocator ).push_back( dust );
 
     cmf::Modify( walk.tracks, allocator ).push_back( feet );
+    // Played as a runtime animation, Walk fades in over 0.2 seconds by default
+    walk.blendIn = { 0.2f, cmf::cam::BlendCurve::EaseInOut };
     cmf::Modify( markers.animations, allocator ).push_back( walk );
 
     std::vector<uint8_t> file;
     const auto result = cmf::SaveAnimationMarkers( markers, file );
 
 Saving fails if the CMF path or an animation name is empty, two animations have the same name, a time is negative or
-not finite, a range ends before it begins, a curve breaks the rules above, or a metadata key is empty or repeated. The spans of the structures must hold pointers, so the contents of a
+not finite, a range ends before it begins, a curve breaks the rules above, a blend time is negative or not finite, a
+blend curve is unknown, or a metadata key is empty or repeated. The spans of the structures must hold pointers, so the contents of a
 loaded file can't be saved again directly.
 
 Validation
@@ -199,6 +221,7 @@ Validation
 * That all times are finite and not negative, that no range ends before it begins and that the markers and ranges of
   each track are sorted.
 * That the curves follow the rules above and that the curves of each track are sorted by name.
+* That the blend times are finite and not negative, the blend curves are known and the reserved bytes are zero.
 
 The CMF file and the animations are not checked: a CAM file with markers for an animation that is missing from the
 CMF file loads, and a node playing that animation plays the rest pose with a warning, like a node whose animation is

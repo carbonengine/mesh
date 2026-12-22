@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace cmf
@@ -181,6 +182,9 @@ struct RuntimeSlot
 	/** Blend times, scaled down to fit the playback time of non-looping animations. */
 	float blendInTime = 0.f;
 	float blendOutTime = 0.f;
+	/** Blend out time the animation was played with, not scaled; StopRuntimeAnimation without a time fades out over
+	* it. */
+	float stopBlendOutTime = 0.f;
 	AnimationNetworkInstance::BlendCurve blendInCurve = AnimationNetworkInstance::BlendCurve::Linear;
 	AnimationNetworkInstance::BlendCurve blendOutCurve = AnimationNetworkInstance::BlendCurve::Linear;
 	/** Time since the animation started to blend in. */
@@ -240,7 +244,8 @@ struct RuntimeNodeState
 	Command command = Command::None;
 	std::shared_ptr<const RuntimeAnimation> pendingAnimation;
 	AnimationNetworkInstance::RuntimeAnimationSettings pendingSettings;
-	float pendingBlendOutTime = 0.f;
+	/** Blend out time of the pending Stop; when it isn't set, each animation fades out with its own blend out. */
+	std::optional<float> pendingBlendOutTime;
 };
 }
 
@@ -2006,6 +2011,24 @@ bool AnimationNetworkInstance::StopRuntimeAnimation( std::string_view name, floa
 	return StopRuntimeAnimation( FindRuntimeAnimationNode( name ), blendOutTime );
 }
 
+bool AnimationNetworkInstance::StopRuntimeAnimation( uint32_t node )
+{
+	auto* state = GetRuntimeNode( node );
+	if( state == nullptr )
+	{
+		return false;
+	}
+	state->command = detail::RuntimeNodeState::Command::Stop;
+	state->pendingAnimation.reset();
+	state->pendingBlendOutTime.reset();
+	return true;
+}
+
+bool AnimationNetworkInstance::StopRuntimeAnimation( std::string_view name )
+{
+	return StopRuntimeAnimation( FindRuntimeAnimationNode( name ) );
+}
+
 bool AnimationNetworkInstance::IsRuntimeAnimationPlaying( uint32_t node ) const
 {
 	const auto* state = GetRuntimeNode( node );
@@ -2034,7 +2057,7 @@ void AnimationNetworkInstance::ApplyRuntimeCommands()
 			for( uint32_t i = 0; i < node.slotCount; ++i )
 			{
 				auto& slot = *( node.slots.data() + i );
-				StopRuntimeSlot( slot, node.pendingBlendOutTime, slot.blendOutCurve );
+				StopRuntimeSlot( slot, node.pendingBlendOutTime.value_or( slot.stopBlendOutTime ), slot.blendOutCurve );
 			}
 			break;
 		case detail::RuntimeNodeState::Command::None:
@@ -2048,9 +2071,12 @@ void AnimationNetworkInstance::StartRuntimeAnimation( uint32_t nodeIndex )
 {
 	auto& node = m_runtimeNodes[nodeIndex];
 	const auto settings = node.pendingSettings;
+	// Blend settings that aren't set come from the animation
+	const auto blendIn = settings.blendIn.value_or( node.pendingAnimation->GetBlendIn() );
+	const auto blendOut = settings.blendOut.value_or( node.pendingAnimation->GetBlendOut() );
 	for( uint32_t i = 0; i < node.slotCount; ++i )
 	{
-		StopRuntimeSlot( *( node.slots.data() + i ), settings.blendInTime, settings.blendInCurve );
+		StopRuntimeSlot( *( node.slots.data() + i ), blendIn.time, blendIn.curve );
 	}
 	if( node.slotCount == detail::MAX_RUNTIME_SLOTS )
 	{
@@ -2064,10 +2090,11 @@ void AnimationNetworkInstance::StartRuntimeAnimation( uint32_t nodeIndex )
 	slot.loop = settings.loop;
 	slot.speed = std::isfinite( settings.speed ) ? settings.speed : 0.f;
 	slot.time = ToLocalTime( std::isfinite( settings.startTime ) ? settings.startTime : 0.f, duration, slot.loop );
-	slot.blendInTime = settings.blendInTime > 0.f ? settings.blendInTime : 0.f;
-	slot.blendOutTime = settings.blendOutTime > 0.f && !slot.loop ? settings.blendOutTime : 0.f;
-	slot.blendInCurve = settings.blendInCurve;
-	slot.blendOutCurve = settings.blendOutCurve;
+	slot.blendInTime = blendIn.time > 0.f ? blendIn.time : 0.f;
+	slot.stopBlendOutTime = blendOut.time > 0.f ? blendOut.time : 0.f;
+	slot.blendOutTime = slot.loop ? 0.f : slot.stopBlendOutTime;
+	slot.blendInCurve = blendIn.curve;
+	slot.blendOutCurve = blendOut.curve;
 	// Non-looping animations fade in and out within their playback time
 	const float blendTime = slot.blendInTime + slot.blendOutTime;
 	if( !slot.loop && slot.speed != 0.f && blendTime > 0.f )

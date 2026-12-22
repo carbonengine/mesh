@@ -40,16 +40,16 @@ bool Contains( const std::vector<std::string>& messages, const std::string& text
 Settings MakeSettings( float blendIn = 0.f, float blendOut = 0.f, bool loop = false, float startTime = 0.f, float speed = 1.f )
 {
 	Settings settings;
-	settings.blendInTime = blendIn;
-	settings.blendOutTime = blendOut;
+	settings.blendIn = cmf::cam::BlendSettings{ blendIn };
+	settings.blendOut = cmf::cam::BlendSettings{ blendOut };
 	settings.loop = loop;
 	settings.startTime = startTime;
 	settings.speed = speed;
 	return settings;
 }
 
-/** Returns a CAM file with markers and ranges for the Move animation. */
-std::vector<uint8_t> MakeMoveCam()
+/** Returns a CAM file with markers, ranges and blend settings for the Move animation. */
+std::vector<uint8_t> MakeMoveCam( const cmf::cam::BlendSettings& blendIn = {}, const cmf::cam::BlendSettings& blendOut = {} )
 {
 	cmf::MemoryAllocator allocator;
 	cmf::cam::MarkerFile file;
@@ -68,6 +68,8 @@ std::vector<uint8_t> MakeMoveCam()
 	window.endTime = 1.5f;
 	cmf::Modify( track.ranges, allocator ).push_back( window );
 	cmf::Modify( move.tracks, allocator ).push_back( track );
+	move.blendIn = blendIn;
+	move.blendOut = blendOut;
 	cmf::Modify( file.animations, allocator ).push_back( move );
 	std::vector<uint8_t> result;
 	ExpectOk( cmf::SaveAnimationMarkers( file, result ) );
@@ -346,7 +348,7 @@ TEST_F( RuntimeAnimationFixture, AnimationsBlendInAlongTheirCurve )
 {
 	StartRest();
 	auto settings = MakeSettings( 1.f );
-	settings.blendInCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	settings.blendIn = cmf::cam::BlendSettings{ 1.f, cmf::AnimationNetworkInstance::BlendCurve::EaseInOut };
 	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( SLOW_INDEX ), settings ) );
 	Update( 0.f );
 	EXPECT_NEAR( Weight(), 0.f, EPSILON );
@@ -366,7 +368,7 @@ TEST_F( RuntimeAnimationFixture, NonLoopingAnimationsBlendOutAlongTheirCurve )
 {
 	StartRest();
 	auto settings = MakeSettings( 0.f, 1.f );
-	settings.blendOutCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	settings.blendOut = cmf::cam::BlendSettings{ 1.f, cmf::AnimationNetworkInstance::BlendCurve::EaseInOut };
 	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), settings ) );
 	Update( 0.f );
 	Update( 1.f );
@@ -384,7 +386,7 @@ TEST_F( RuntimeAnimationFixture, BlendInAndOutCurvesAreIndependent )
 {
 	StartRest();
 	auto settings = MakeSettings( 1.f, 1.f );
-	settings.blendOutCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	settings.blendOut = cmf::cam::BlendSettings{ 1.f, cmf::AnimationNetworkInstance::BlendCurve::EaseInOut };
 	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), settings ) );
 	Update( 0.f );
 	// The blend in stays linear
@@ -401,7 +403,7 @@ TEST_F( RuntimeAnimationFixture, StoppingFadesOutAlongTheBlendOutCurve )
 {
 	StartRest();
 	auto settings = MakeSettings( 0.f, 0.f, true );
-	settings.blendOutCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	settings.blendOut = cmf::cam::BlendSettings{ 0.f, cmf::AnimationNetworkInstance::BlendCurve::EaseInOut };
 	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), settings ) );
 	Update( 0.f );
 	Update( 0.5f );
@@ -419,7 +421,7 @@ TEST_F( RuntimeAnimationFixture, StoppingFadesOutFromThePartialWeight )
 {
 	StartRest();
 	auto settings = MakeSettings( 1.f, 0.f, true );
-	settings.blendOutCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	settings.blendOut = cmf::cam::BlendSettings{ 0.f, cmf::AnimationNetworkInstance::BlendCurve::EaseInOut };
 	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), settings ) );
 	Update( 0.f );
 	Update( 0.5f );
@@ -435,7 +437,7 @@ TEST_F( RuntimeAnimationFixture, OnlyStopsThatEndSoonerRestartTheFade )
 {
 	StartRest();
 	auto settings = MakeSettings( 0.f, 0.f, true );
-	settings.blendOutCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	settings.blendOut = cmf::cam::BlendSettings{ 0.f, cmf::AnimationNetworkInstance::BlendCurve::EaseInOut };
 	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), settings ) );
 	Update( 0.f );
 	ASSERT_TRUE( instance->StopRuntimeAnimation( node, 1.f ) );
@@ -459,7 +461,7 @@ TEST_F( RuntimeAnimationFixture, CrossfadesUseTheBlendInCurveOfTheNewAnimation )
 	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), MakeSettings( 0.f, 0.f, true, 1.f ) ) );
 	Update( 0.f );
 	auto settings = MakeSettings( 1.f, 0.f, true, 2.f );
-	settings.blendInCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut;
+	settings.blendIn = cmf::cam::BlendSettings{ 1.f, cmf::AnimationNetworkInstance::BlendCurve::EaseInOut };
 	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( SLOW_INDEX ), settings ) );
 	Update( 0.f );
 	Update( 0.25f );
@@ -473,7 +475,7 @@ TEST_F( RuntimeAnimationFixture, UndefinedCurvesBlendLinearly )
 {
 	StartRest();
 	auto settings = MakeSettings( 1.f );
-	settings.blendInCurve = static_cast<cmf::AnimationNetworkInstance::BlendCurve>( 7 ); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange): tests that undefined curves are tolerated
+	settings.blendIn = cmf::cam::BlendSettings{ 1.f, static_cast<cmf::AnimationNetworkInstance::BlendCurve>( 7 ) }; // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange): tests that undefined curves are tolerated
 	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( SLOW_INDEX ), settings ) );
 	Update( 0.f );
 	Update( 0.25f );
@@ -558,6 +560,10 @@ TEST_F( RuntimeAnimationFixture, PreparingNeedsBoundCurves )
 	EXPECT_EQ( animation->GetName(), MOVE_ANIMATION );
 	EXPECT_FLOAT_EQ( animation->GetDuration(), ANIMATION_DURATION );
 	EXPECT_FALSE( animation->HasMarkers() );
+	EXPECT_FLOAT_EQ( animation->GetBlendIn().time, 0.f );
+	EXPECT_EQ( animation->GetBlendIn().curve, cmf::cam::BlendCurve::Linear );
+	EXPECT_FLOAT_EQ( animation->GetBlendOut().time, 0.f );
+	EXPECT_EQ( animation->GetBlendOut().curve, cmf::cam::BlendCurve::Linear );
 	const cmf::AnimationNetwork unloaded( loader );
 	EXPECT_EQ( unloaded.PrepareRuntimeAnimation( asset.data.animations[MOVE_INDEX] ), nullptr );
 }
@@ -619,6 +625,116 @@ TEST_F( RuntimeAnimationFixture, MissingMarkerEntriesAreWarned )
 	ASSERT_NE( animation, nullptr );
 	EXPECT_FALSE( animation->HasMarkers() );
 	EXPECT_TRUE( Contains( warnings, LIFT_ANIMATION ) );
+}
+
+TEST_F( RuntimeAnimationFixture, AnimationsTakeTheirBlendSettingsFromTheCamFile )
+{
+	const auto cam = MakeMoveCam( { 0.5f, cmf::cam::BlendCurve::EaseInOut }, { 0.5f, cmf::cam::BlendCurve::Linear } );
+	StartRest();
+	const auto animation = Prepare( MOVE_INDEX, &cmf::cam::GetMarkerFile( cam.data() ) );
+	EXPECT_FLOAT_EQ( animation->GetBlendIn().time, 0.5f );
+	EXPECT_EQ( animation->GetBlendIn().curve, cmf::cam::BlendCurve::EaseInOut );
+	EXPECT_FLOAT_EQ( animation->GetBlendOut().time, 0.5f );
+	EXPECT_EQ( animation->GetBlendOut().curve, cmf::cam::BlendCurve::Linear );
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, animation, {} ) );
+	Update( 0.f );
+	EXPECT_NEAR( Weight(), 0.f, EPSILON );
+	Update( 0.125f );
+	EXPECT_NEAR( Weight(), 0.15625f, EPSILON );
+	Update( 0.125f );
+	EXPECT_NEAR( Weight(), 0.5f, EPSILON );
+	// Faded in at 0.5 seconds, and fading out linearly over the last 0.5 seconds
+	Update( 1.5f );
+	EXPECT_NEAR( Weight(), 0.5f, EPSILON );
+	Update( 0.25f );
+	EXPECT_FALSE( instance->IsRuntimeAnimationPlaying( node ) );
+}
+
+TEST_F( RuntimeAnimationFixture, ExplicitBlendSettingsOverrideTheCamFile )
+{
+	const auto cam = MakeMoveCam( { 0.5f, cmf::cam::BlendCurve::EaseInOut }, { 0.5f, cmf::cam::BlendCurve::Linear } );
+	StartRest();
+	const auto animation = Prepare( MOVE_INDEX, &cmf::cam::GetMarkerFile( cam.data() ) );
+	// The blend in is explicit, the blend out comes from the CAM file
+	Settings settings;
+	settings.blendIn = cmf::cam::BlendSettings{ 1.f };
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, animation, settings ) );
+	Update( 0.f );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.25f, EPSILON );
+	Update( 1.5f );
+	EXPECT_NEAR( Weight(), 0.5f, EPSILON );
+	// An explicit blend time of 0 doesn't blend
+	settings.blendIn = cmf::cam::BlendSettings{};
+	settings.blendOut = cmf::cam::BlendSettings{};
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, animation, settings ) );
+	Update( 0.f );
+	EXPECT_NEAR( Weight(), 1.f, EPSILON );
+	Update( 1.75f );
+	EXPECT_NEAR( Weight(), 1.f, EPSILON );
+}
+
+TEST_F( RuntimeAnimationFixture, CrossfadesUseTheBlendInOfTheCamFile )
+{
+	const auto cam = MakeMoveCam( { 1.f, cmf::cam::BlendCurve::EaseInOut } );
+	StartRest();
+	const auto slow = Prepare( SLOW_INDEX );
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, slow, MakeSettings( 0.f, 0.f, true ) ) );
+	Update( 0.f );
+	Settings settings;
+	settings.loop = true;
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX, &cmf::cam::GetMarkerFile( cam.data() ) ), settings ) );
+	Update( 0.f );
+	Update( 0.25f );
+	// Slow fades out along the blend in of Move
+	EXPECT_NEAR( Bone( ROOT_BONE ).position.z, 0.84375f * SlowPosition( 0.25f ).z, EPSILON );
+	EXPECT_NEAR( Weight(), 0.15625f, EPSILON );
+}
+
+TEST_F( RuntimeAnimationFixture, StoppingWithoutATimeUsesTheBlendOutOfTheCamFile )
+{
+	const auto cam = MakeMoveCam( {}, { 1.f, cmf::cam::BlendCurve::EaseInOut } );
+	StartRest();
+	Settings settings;
+	settings.loop = true;
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX, &cmf::cam::GetMarkerFile( cam.data() ) ), settings ) );
+	Update( 0.f );
+	// Looping animations don't fade out before they are stopped
+	Update( 3.f );
+	EXPECT_NEAR( Weight(), 1.f, EPSILON );
+	ASSERT_TRUE( instance->StopRuntimeAnimation( node ) );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.84375f, EPSILON );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.5f, EPSILON );
+	Update( 0.5f );
+	EXPECT_FALSE( instance->IsRuntimeAnimationPlaying( node ) );
+}
+
+TEST_F( RuntimeAnimationFixture, StoppingWithoutATimeUsesTheExplicitBlendOut )
+{
+	const auto cam = MakeMoveCam( {}, { 1.f, cmf::cam::BlendCurve::EaseInOut } );
+	StartRest();
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX, &cmf::cam::GetMarkerFile( cam.data() ) ), MakeSettings( 0.f, 0.5f, true ) ) );
+	Update( 0.f );
+	ASSERT_TRUE( instance->StopRuntimeAnimation( NODE_NAME ) );
+	Update( 0.25f );
+	EXPECT_NEAR( Weight(), 0.5f, EPSILON );
+	Update( 0.25f );
+	EXPECT_FALSE( instance->IsRuntimeAnimationPlaying( node ) );
+}
+
+TEST_F( RuntimeAnimationFixture, StoppingWithoutATimeOrBlendOutEndsAtOnce )
+{
+	StartRest();
+	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), MakeSettings( 0.f, 0.f, true ) ) );
+	Update( 0.5f );
+	EXPECT_FALSE( instance->StopRuntimeAnimation( "Other" ) );
+	EXPECT_FALSE( instance->StopRuntimeAnimation( node + 1 ) );
+	ASSERT_TRUE( instance->StopRuntimeAnimation( node ) );
+	Update( 0.5f );
+	EXPECT_FALSE( instance->IsRuntimeAnimationPlaying( node ) );
+	EXPECT_NEAR( ChildX(), 0.f, EPSILON );
 }
 
 TEST_F( RuntimeAnimationFixture, NodesOfReferencedNetworksPassThrough )

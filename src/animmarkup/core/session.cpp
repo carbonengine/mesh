@@ -301,6 +301,29 @@ bool EditorSession::RenameAnimation( const std::string& name, const std::string&
 	return true;
 }
 
+void EditorSession::SetBlendIn( const BlendSettings& settings )
+{
+	SetBlendSettings( &AnimationEntry::blendIn, settings );
+}
+
+void EditorSession::SetBlendOut( const BlendSettings& settings )
+{
+	SetBlendSettings( &AnimationEntry::blendOut, settings );
+}
+
+void EditorSession::SetBlendSettings( BlendSettings AnimationEntry::* member, BlendSettings settings )
+{
+	auto* animation = FindAnimation( m_data, m_animation );
+	settings.time = CleanTime( settings.time );
+	if( animation == nullptr || animation->*member == settings )
+	{
+		return;
+	}
+	const ScopedEdit edit( *this );
+	animation->*member = settings;
+	Changed();
+}
+
 uint32_t EditorSession::AddTrack()
 {
 	if( GetAnimation() == nullptr )

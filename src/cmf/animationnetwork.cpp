@@ -1077,6 +1077,16 @@ bool RuntimeAnimation::HasMarkers() const
 	return m_data->markers != nullptr;
 }
 
+cam::BlendSettings RuntimeAnimation::GetBlendIn() const
+{
+	return m_data->markers != nullptr ? m_data->markers->blendIn : cam::BlendSettings{};
+}
+
+cam::BlendSettings RuntimeAnimation::GetBlendOut() const
+{
+	return m_data->markers != nullptr ? m_data->markers->blendOut : cam::BlendSettings{};
+}
+
 AnimationNodeTypeInfo GetAnimationNodeTypeInfo( AnimationNodeType type )
 {
 	// The public socket description mirrors the internal one, so that the internal socket tables can be exposed

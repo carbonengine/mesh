@@ -103,6 +103,33 @@ TEST( MarkerData, RoundTripThroughCamFiles )
 	EXPECT_TRUE( warnings.empty() );
 }
 
+TEST( MarkerData, BlendSettingsRoundTrip )
+{
+	auto data = MakeMarkers();
+	auto* move = animmarkup::FindAnimation( data, networktest::MOVE_ANIMATION );
+	move->blendIn = { STEP_TIME, cmf::cam::BlendCurve::EaseInOut };
+	move->blendOut = { LATE_TIME, cmf::cam::BlendCurve::Linear };
+	// Animations may have blend settings without tracks
+	animmarkup::AnimationEntry slow;
+	slow.animationName = networktest::SLOW_ANIMATION;
+	slow.blendOut = { LOUDNESS, cmf::cam::BlendCurve::EaseInOut };
+	data.animations.push_back( slow );
+	const auto loaded = RoundTrip( data );
+	EXPECT_EQ( loaded, data );
+	const auto* loadedMove = animmarkup::FindAnimation( loaded, networktest::MOVE_ANIMATION );
+	ASSERT_NE( loadedMove, nullptr );
+	EXPECT_EQ( loadedMove->blendIn.curve, cmf::cam::BlendCurve::EaseInOut );
+	EXPECT_FLOAT_EQ( loadedMove->blendOut.time, LATE_TIME );
+	const auto* loadedSlow = animmarkup::FindAnimation( loaded, networktest::SLOW_ANIMATION );
+	ASSERT_NE( loadedSlow, nullptr );
+	EXPECT_TRUE( loadedSlow->tracks.empty() );
+	EXPECT_EQ( loadedSlow->blendOut, slow.blendOut );
+	// The blend settings are part of the data
+	auto changed = data;
+	animmarkup::FindAnimation( changed, networktest::LIFT_ANIMATION )->blendIn.time = STEP_TIME;
+	EXPECT_NE( changed, data );
+}
+
 TEST( MarkerData, PreviewMeshesAreAJsonArrayInTheMetadata )
 {
 	std::vector<uint8_t> file;

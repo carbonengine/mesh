@@ -25,15 +25,17 @@ namespace cmf
 * @param metadata Optional metadata to store in the file. If null, the file has no Metadata section.
 * @return An error if the CMF path or an animation name is empty, two animations have the same name, a time is negative
 * or not finite, a range ends before it begins, a curve is invalid (see cam::Curve), a curve name is empty or used by
-* two curves of an animation, or a metadata key is empty or repeated.
+* two curves of an animation, blend settings are invalid (see cam::BlendSettings), or a metadata key is empty or
+* repeated.
 */
 [[nodiscard]] CARBON_MESH_EXPORT ValidationResult SaveAnimationMarkers( const cam::MarkerFile& markers, std::vector<uint8_t>& file, const cmf::Metadata* metadata = nullptr );
 
 namespace cam
 {
 /** @brief Checks that the contents of a CAM file are well formed: header, sections, CRC, span bounds, metadata,
-* non-empty CMF path, non-empty animation names sorted without duplicates, valid times, sorted markers and ranges, and
-* valid curves (see cam::Curve) sorted by name with names unique in each animation. The CMF file is not checked.
+* non-empty CMF path, non-empty animation names sorted without duplicates, valid times, sorted markers and ranges,
+* valid curves (see cam::Curve) sorted by name with names unique in each animation, and valid blend settings: finite,
+* non-negative times, known curves and zero reserved bytes. The CMF file is not checked.
 *
 * The data must be aligned to 8 bytes.
 */

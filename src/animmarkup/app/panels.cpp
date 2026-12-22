@@ -30,6 +30,8 @@ constexpr float TIME_DRAG_SPEED = 0.005f;
 constexpr float NUMBER_DRAG_SPEED = 0.01f;
 /** Names of the interpolations of curves, by cmf::Interpolation. */
 constexpr std::array<const char*, 2> INTERPOLATION_NAMES = { "Step", "Linear" };
+/** Names of the blend curves, by cmf::cam::BlendCurve. */
+constexpr std::array<const char*, 2> BLEND_CURVE_NAMES = { "Linear", "Ease In Out" };
 /** Width of the labels of the property fields, in font sizes. */
 constexpr float LABEL_WIDTH = 9.f;
 /// Frame padding is on both sides of a button label
@@ -145,6 +147,29 @@ void KeyEndWarning( AppContext& context, float time )
 	}
 }
 
+/** Draws the time and curve fields of a blend. Returns the new settings when they changed. */
+std::optional<BlendSettings> BlendFields( AppContext& context, const char* id, const BlendSettings& current )
+{
+	ImGui::PushID( id );
+	auto settings = current;
+	bool changed = false;
+	PropertyLabel( "Time" );
+	if( const auto time = TimeField( context, "##time", settings.time ) )
+	{
+		settings.time = *time;
+		changed = true;
+	}
+	PropertyLabel( "Curve" );
+	auto curve = static_cast<int>( settings.curve );
+	if( ImGui::Combo( "##curve", &curve, BLEND_CURVE_NAMES.data(), static_cast<int>( BLEND_CURVE_NAMES.size() ) ) )
+	{
+		settings.curve = static_cast<cmf::cam::BlendCurve>( curve );
+		changed = true;
+	}
+	ImGui::PopID();
+	return changed ? std::optional<BlendSettings>( settings ) : std::nullopt;
+}
+
 /** Warns about a curve that replaces a curve of the CMF animation. */
 void OverrideWarning( AppContext& context, const std::string& name )
 {
@@ -196,6 +221,7 @@ void FilePanel::Draw( AppContext& context )
 		ImGui::TextDisabled( "Length %.3f s", static_cast<double>( animation.GetDuration() ) );
 	}
 
+	DrawBlending( context );
 	DrawPreviewMeshes( context );
 
 	if( !data.otherMetadata.empty() )
@@ -336,6 +362,35 @@ void FilePanel::DrawAnimations( AppContext& context )
 	}
 	DrawAddAnimation( *context.session, names, available );
 	DrawChangeAnimation( *context.session, available );
+}
+
+void FilePanel::DrawBlending( AppContext& context )
+{
+	auto& session = *context.session;
+	const auto* entry = session.GetAnimation();
+	if( entry == nullptr )
+	{
+		return;
+	}
+	SectionHeader( "Blending" );
+	HintText( "How animation networks fade the selected animation in and out when they play it as a runtime animation without blend settings of their own. Non-looping animations fade out before their end; all animations fade out like this when they are stopped." );
+	ImGui::TextUnformatted( "Blend In" );
+	if( const auto settings = BlendFields( context, "blendIn", entry->blendIn ) )
+	{
+		session.SetBlendIn( *settings );
+	}
+	ImGui::TextUnformatted( "Blend Out" );
+	if( const auto settings = BlendFields( context, "blendOut", entry->blendOut ) )
+	{
+		session.SetBlendOut( *settings );
+	}
+	const auto duration = context.animation->GetDuration();
+	if( context.animation->GetAnimation() != nullptr && entry->blendIn.time + entry->blendOut.time > duration )
+	{
+		ImGui::PushStyleColor( ImGuiCol_Text, WARNING_TEXT );
+		ImGui::TextWrapped( "The blend times add up to more than the length of the animation (%.3f s): played once, both are scaled down to fit it.", static_cast<double>( duration ) );
+		ImGui::PopStyleColor();
+	}
 }
 
 void FilePanel::DrawPreviewMeshes( AppContext& context )

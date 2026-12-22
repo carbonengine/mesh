@@ -322,6 +322,39 @@ TEST( AnimationMarkers, FileWithoutAnimationsOrMetadata )
 	EXPECT_EQ( cmf::cam::GetMetadata( file.data() ), nullptr );
 }
 
+TEST( AnimationMarkers, BlendSettingsRoundTrip )
+{
+	TestMarkers test;
+	test.Walk().blendIn = { 0.25f, cmf::cam::BlendCurve::EaseInOut };
+	test.Walk().blendOut = { 0.5f, cmf::cam::BlendCurve::Linear };
+	// An animation may have blend settings without markers
+	cmf::cam::AnimationMarkers run;
+	run.animationName = test.allocator.AllocateString( "Run" );
+	run.blendOut = { 1.f, cmf::cam::BlendCurve::EaseInOut };
+	cmf::Modify( test.markers.animations, test.allocator ).push_back( run );
+	const auto file = test.Save();
+	ASSERT_TRUE( cmf::cam::ValidateFile( file.data(), file.size() ) );
+	const auto& markers = cmf::cam::GetMarkerFile( file.data() );
+	const auto* walk = cmf::cam::FindAnimationMarkers( markers, ANIMATION_NAME );
+	ASSERT_NE( walk, nullptr );
+	EXPECT_FLOAT_EQ( walk->blendIn.time, 0.25f );
+	EXPECT_EQ( walk->blendIn.curve, cmf::cam::BlendCurve::EaseInOut );
+	EXPECT_FLOAT_EQ( walk->blendOut.time, 0.5f );
+	EXPECT_EQ( walk->blendOut.curve, cmf::cam::BlendCurve::Linear );
+	const auto* saved = cmf::cam::FindAnimationMarkers( markers, "Run" );
+	ASSERT_NE( saved, nullptr );
+	EXPECT_TRUE( saved->tracks.empty() );
+	EXPECT_FLOAT_EQ( saved->blendIn.time, 0.f );
+	EXPECT_EQ( saved->blendIn.curve, cmf::cam::BlendCurve::Linear );
+	EXPECT_FLOAT_EQ( saved->blendOut.time, 1.f );
+	EXPECT_EQ( saved->blendOut.curve, cmf::cam::BlendCurve::EaseInOut );
+	// Animations without blend settings have none
+	const auto* idle = cmf::cam::FindAnimationMarkers( markers, OTHER_ANIMATION_NAME );
+	ASSERT_NE( idle, nullptr );
+	EXPECT_FLOAT_EQ( idle->blendIn.time, 0.f );
+	EXPECT_FLOAT_EQ( idle->blendOut.time, 0.f );
+}
+
 TEST( AnimationMarkers, ZeroLengthRangeIsValid )
 {
 	TestMarkers test;
@@ -359,6 +392,12 @@ TEST( AnimationMarkers, SaveRejectsInvalidMarkers )
 		"one value per key" );
 	// NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): the test writes an invalid interpolation on purpose
 	ExpectSaveError( []( TestMarkers& t ) { t.Walk().tracks[0].curves[0].curve.interpolation = static_cast<cmf::Interpolation>( 7 ); }, "interpolation" );
+	ExpectSaveError( []( TestMarkers& t ) { t.Walk().blendIn.time = -0.5f; }, "Blend in" );
+	ExpectSaveError( []( TestMarkers& t ) { t.Walk().blendOut.time = nan; }, "Blend out" );
+	ExpectSaveError( []( TestMarkers& t ) { t.Walk().blendOut.time = infinity; }, "blend time" );
+	// NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): the test writes an invalid blend curve on purpose
+	ExpectSaveError( []( TestMarkers& t ) { t.Walk().blendIn.curve = static_cast<cmf::cam::BlendCurve>( 2 ); }, "unknown blend curve 2" );
+	ExpectSaveError( []( TestMarkers& t ) { t.Walk().blendOut.reserved1 = 1; }, "reserved" );
 	ExpectSaveError( []( TestMarkers& t ) { t.AddMetadata( "", "value" ); }, "metadata" );
 	ExpectSaveError( []( TestMarkers& t ) { t.AddMetadata( "author", "other" ); }, "metadata" );
 }
@@ -401,6 +440,11 @@ TEST( AnimationMarkers, ValidateRejectsInvalidContents )
 	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).tracks[0].curves[1].curve.knotCount = 4; }, "Track 0 curve 1" );
 	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).tracks[0].curves[1].curve.valueDimension = 3; }, "one value per key" );
 	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).tracks[0].curves.byteSize += sizeof( cmf::cam::Curve ) * 100; }, "Invalid marker data" );
+	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).blendIn.time = -1.f; }, "Animation 'Walk': Blend in" );
+	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).blendOut.time = std::nanf( "" ); }, "Animation 'Walk': Blend out" );
+	// NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): the test writes an invalid blend curve on purpose
+	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).blendOut.curve = static_cast<cmf::cam::BlendCurve>( 9 ); }, "unknown blend curve 9" );
+	ExpectInvalid( []( std::vector<uint8_t>& file ) { GetWalk( file ).blendIn.reserved2 = 3; }, "reserved" );
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

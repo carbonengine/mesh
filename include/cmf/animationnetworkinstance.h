@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -270,13 +271,10 @@ public:
 	* The names match BlendSmoothing, but the curves map the progress of a fade to a weight. Values that are not one of
 	* the enumerators blend like Linear.
 	*/
-	enum class BlendCurve : uint8_t
-	{
-		/** The weight changes at a constant rate. */
-		Linear,
-		/** The weight starts and ends its change slowly, following smoothstep (3t² - 2t³) over the blend time. */
-		EaseInOut,
-	};
+	using BlendCurve = cam::BlendCurve;
+
+	/** @brief A blend time and curve of a runtime animation. */
+	using BlendSettings = cam::BlendSettings;
 
 	/** @brief How PlayRuntimeAnimation plays an animation. */
 	struct RuntimeAnimationSettings
@@ -284,19 +282,16 @@ public:
 		/** Playback speed; 1 plays at the speed of the animation, negative values play it backwards. A non-looping
 		* animation played backwards ends at its start. */
 		float speed = 1.f;
-		/** Time in seconds over which the animation fades in over the pose input of the node, and over the animation
-		* the node played before; 0 starts at full weight. */
-		float blendInTime = 0.f;
-		/** How the animation fades in over blendInTime. The animation the node played before fades out with the same
-		* curve. */
-		BlendCurve blendInCurve = BlendCurve::Linear;
-		/** Time in seconds over which a non-looping animation fades out before it ends, so that it has faded out
-		* completely when it reaches its end; 0 plays it at full weight until its end. When the blend times add up to
-		* more than the playback time of the animation, both are scaled down to fit it. Looping animations play until
-		* they are stopped and ignore it. */
-		float blendOutTime = 0.f;
-		/** How the animation fades out over blendOutTime before it ends, and when StopRuntimeAnimation stops it. */
-		BlendCurve blendOutCurve = BlendCurve::Linear;
+		/** How the animation fades in over the pose input of the node, and over the animation the node played before,
+		* which fades out over the same time and along the same curve. A blend time of 0 starts at full weight. When
+		* it isn't set, the blend in of the animation is used (see RuntimeAnimation::GetBlendIn). */
+		std::optional<BlendSettings> blendIn;
+		/** How a non-looping animation fades out before it ends, so that it has faded out completely when it reaches
+		* its end; a blend time of 0 plays it at full weight until its end. When the blend times add up to more than
+		* the playback time of the animation, both are scaled down to fit it. Looping animations play until they are
+		* stopped and only use it for StopRuntimeAnimation. Its curve is also used when StopRuntimeAnimation stops the
+		* animation. When it isn't set, the blend out of the animation is used (see RuntimeAnimation::GetBlendOut). */
+		std::optional<BlendSettings> blendOut;
 		/** Time in seconds in the animation to start at; it is clamped to the duration of the animation, or wrapped
 		* for looping animations. */
 		float startTime = 0.f;
@@ -311,11 +306,13 @@ public:
 
 	/** @brief Plays an animation on a RuntimeAnimation node, starting at the next Update.
 	*
-	* The animation replaces the pose input of the node for the bones and scalar curves it animates, faded in over
-	* RuntimeAnimationSettings::blendInTime; the other bones and scalar curves keep the pose input. Scalar curves of the
+	* The animation replaces the pose input of the node for the bones and scalar curves it animates, faded in as
+	* RuntimeAnimationSettings::blendIn says; the other bones and scalar curves keep the pose input. Blend settings that
+	* aren't set fall back to those of the animation, which come from its CAM file entry (see
+	* RuntimeAnimation::GetBlendIn and RuntimeAnimation::GetBlendOut). Scalar curves of the
 	* animation that the instance doesn't have yet are added to it in the next Update, with value 0 everywhere
 	* else in the network (see GetScalarCurveName). An animation the node
-	* was playing fades out over the same time and with the same curve (RuntimeAnimationSettings::blendInCurve) while the
+	* was playing fades out over the same time and along the same curve as the blend in of the new animation while the
 	* new animation fades in. The node plays at most two animations:
 	* playing a third one while a previous one is still fading out drops the one that is fading out at once.
 	*
@@ -335,8 +332,8 @@ public:
 	CARBON_MESH_EXPORT bool PlayRuntimeAnimation( std::string_view name, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings );
 
 	/** @brief Fades out the animations a RuntimeAnimation node plays over blendOutTime seconds, starting at the next
-	* Update; 0 stops them at once. Each animation fades out from its current weight with the
-	* RuntimeAnimationSettings::blendOutCurve it was played with. Animations that already fade out and reach 0 sooner
+	* Update; 0 stops them at once. Each animation fades out from its current weight along the curve of the blend out
+	* it was played with (see RuntimeAnimationSettings::blendOut). Animations that already fade out and reach 0 sooner
 	* keep doing so; otherwise their fade restarts from their current weight.
 	* @return false if the instance is invalid or there is no such node.
 	*/
@@ -344,6 +341,18 @@ public:
 
 	/** @brief Stops the animations of the RuntimeAnimation node with a name; see the overload taking a node index. */
 	CARBON_MESH_EXPORT bool StopRuntimeAnimation( std::string_view name, float blendOutTime );
+
+	/** @brief Fades out the animations a RuntimeAnimation node plays, starting at the next Update, each with the blend
+	* out it was played with: the explicit RuntimeAnimationSettings::blendOut, or else that of the animation (see
+	* RuntimeAnimation::GetBlendOut). Unlike the end of a non-looping animation, the blend time is not scaled to the
+	* playback time, and looping animations use it too. Otherwise it works like the overload taking a blend time.
+	* @return false if the instance is invalid or there is no such node.
+	*/
+	CARBON_MESH_EXPORT bool StopRuntimeAnimation( uint32_t node );
+
+	/** @brief Stops the animations of the RuntimeAnimation node with a name with their own blend out; see the overload
+	* taking a node index. */
+	CARBON_MESH_EXPORT bool StopRuntimeAnimation( std::string_view name );
 
 	/** @brief Returns true if a RuntimeAnimation node plays an animation, including animations that fade in or out
 	* and an animation that PlayRuntimeAnimation asked it to play at the next Update. Once it returns false, the instance

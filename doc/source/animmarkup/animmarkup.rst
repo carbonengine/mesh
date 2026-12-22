@@ -1,8 +1,8 @@
 AnimMarkup
 ==========
 
-AnimMarkup is a graphical editor for animation markers: the ``.cam`` files that hold the markers, marker ranges and
-curves of the animations of a CMF file (see :doc:`../cmf/animationMarkersFormat`, :ref:`animation-markers` and
+AnimMarkup is a graphical editor for animation markers: the ``.cam`` files that hold the markers, marker ranges,
+curves and blend settings of the animations of a CMF file (see :doc:`../cmf/animationMarkersFormat`, :ref:`animation-markers` and
 :ref:`animation-cam-curves`). It shows the markers and curves of one animation at a time on a timeline next to a 3D
 preview of the animation, so that they can be placed on the frames where things happen, such as the frames where a
 foot touches the ground.
@@ -23,6 +23,7 @@ Window Layout
    | File              |                                  | Properties          |
    |  CMF file         |           3D preview             |  (selected marker,  |
    |  animations       |                                  |   range or track)   |
+   |  blending         |                                  |                     |
    |  preview meshes   |                                  |                     |
    +-------------------+----------------------------------+---------------------+
    | |< < Play > >|  Loop  Speed   0.42 s / 1.20 s     Add Marker Add Range Fit |
@@ -75,6 +76,22 @@ Animations that the CMF file doesn't have are shown in red; networks play the re
 animations of the CMF file without markers in the file as if the CMF file was referenced directly. Adding, changing and
 removing animations can be undone like other edits. Dropping a ``.cam`` file on the window opens it. Dropping a ``.cmf`` file sets the CMF file of an untitled
 file, or adds a preview mesh otherwise.
+
+Blending
+--------
+
+The **Blending** section of the **File** panel sets how the selected animation fades in and out when an animation
+network plays it as a runtime animation (see :ref:`animation-runtime-blend-settings`). The code that plays the
+animation can override them; these are the defaults of the animation.
+
+* **Blend In** is the time over which the animation fades in, and the **Curve** of the fade: **Linear** changes the
+  weight at a constant rate, **Ease In Out** starts and ends the change slowly.
+* **Blend Out** is the time over which the animation fades out before its end when it is played once, and when it is
+  stopped, with its curve.
+
+A time of 0 doesn't blend; this is the default. When the two times add up to more than the length of the animation,
+the panel warns that networks scale them down to fit when the animation is played once. Changing the blend settings
+can be undone like other edits; copying and pasting markers doesn't copy them.
 
 Preview
 -------

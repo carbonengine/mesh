@@ -1175,20 +1175,22 @@ any number of instances by the name of the node:
     const uint32_t upperBody = instance.FindRuntimeAnimationNode( "UpperBody" ); // look up once
 
     cmf::AnimationNetworkInstance::RuntimeAnimationSettings settings;
-    settings.blendInTime = 0.2f;
-    settings.blendOutTime = 0.3f;
-    settings.blendInCurve = cmf::AnimationNetworkInstance::BlendCurve::EaseInOut; // optional, Linear by default
+    settings.blendIn = cmf::cam::BlendSettings{ 0.2f, cmf::cam::BlendCurve::EaseInOut };
+    // blendOut isn't set: the blend out of the CAM file entry of the animation is used
     instance.PlayRuntimeAnimation( upperBody, wave, settings );
 
-    // Later, for example when the player moves
+    // Later, for example when the player moves: fade out over 0.3 seconds...
     instance.StopRuntimeAnimation( upperBody, 0.3f );
+    // ...or with the blend out the animation was played with
+    instance.StopRuntimeAnimation( upperBody );
 
 Preparing binds the curves of the animation to the bones and scalar curves of the network by name; curves of unknown
 bones are ignored, and scalar curves the network doesn't animate are added to the instances that play the animation
 (see `Scalar Curves of Runtime Animations`_). It returns nullptr, with a warning, if the network isn't ready or the
 animation animates none of its bones and no scalar curve. With a CAM file, the markers and curves of the entry named
 like the animation are used, and its curves replace the ``Other`` channels of the animation with the same names (see
-`Scalar Curves`_); without such an entry the animation plays without markers, with a warning. A prepared animation doesn't change,
+`Scalar Curves`_), and its blend settings are the defaults of the animation (see `Blend Settings of Runtime
+Animations`_); without such an entry the animation plays without markers, with a warning. A prepared animation doesn't change,
 so instances on several threads can play it at the same time. It only fits the network that prepared it, until the
 network loads another file: ``PlayRuntimeAnimation`` rejects other animations and returns false.
 
@@ -1197,20 +1199,21 @@ Playback follows these rules:
 * ``PlayRuntimeAnimation`` and ``StopRuntimeAnimation`` take effect at the next ``Update``; when they are called
   several times on a node before it, only the last call counts. The update that starts an animation shows it at its
   start time without advancing it.
-* The animation replaces the bones and scalar curves it animates; the others keep ``pose``. It fades in over
-  ``blendInTime``. A non-looping animation fades out over ``blendOutTime`` so that it reaches weight 0 at its end; if
-  the blend times add up to more than its playback time, both are scaled down to fit. A looping animation plays until
-  it is stopped or replaced. ``StopRuntimeAnimation`` fades it out from its current weight over the given time. If it
-  is fading out already and would reach 0 sooner that way, it keeps doing so; otherwise the fade restarts from its
-  current weight.
-* ``blendInCurve`` and ``blendOutCurve`` shape the fades: ``Linear`` (the default) changes the weight at a constant
-  rate, and ``EaseInOut`` starts and ends the change slowly (smoothstep). The fade-in uses ``blendInCurve``; the fade-out
-  at the end and the one started by ``StopRuntimeAnimation`` use ``blendOutCurve``. When the two fades overlap, the
-  lower weight counts.
+* The animation replaces the bones and scalar curves it animates; the others keep ``pose``. It fades in over the time
+  of ``blendIn``. A non-looping animation fades out over the time of ``blendOut`` so that it reaches weight 0 at its
+  end; if the blend times add up to more than its playback time, both are scaled down to fit. A looping animation
+  plays until it is stopped or replaced. ``StopRuntimeAnimation`` fades it out from its current weight over the given
+  time, or, without a time, over the time of the ``blendOut`` it was played with, not scaled down and also for
+  looping animations. If it is fading out already and would reach 0 sooner that way, it keeps doing so; otherwise the
+  fade restarts from its current weight.
+* The curves of ``blendIn`` and ``blendOut`` shape the fades: ``Linear`` (the default) changes the weight at a
+  constant rate, and ``EaseInOut`` starts and ends the change slowly (smoothstep). The fade-in uses the curve of
+  ``blendIn``; the fade-out at the end and the one started by ``StopRuntimeAnimation`` use the curve of ``blendOut``.
+  When the two fades overlap, the lower weight counts.
 * ``speed`` scales the playback like the speed of AnimationSample nodes; a negative speed plays backwards, and a
   non-looping animation then ends at its start. ``startTime`` is clamped to the animation, or wrapped if it loops.
-* Playing another animation on a node fades the previous one out over the ``blendInTime`` and with the
-  ``blendInCurve`` of the new one. A node plays at most two animations: a third one drops the one that is fading out
+* Playing another animation on a node fades the previous one out over the time and along the curve of the
+  ``blendIn`` of the new one. A node plays at most two animations: a third one drops the one that is fading out
   at once.
 * The animation keeps playing while the node doesn't contribute to the pose. Runtime animations don't count as
   finishing an animation cycle (for RandomSwitch nodes) and don't join sync groups.
@@ -1221,6 +1224,30 @@ Playback follows these rules:
 ``IsRuntimeAnimationPlaying`` tells whether a node plays an animation, including one that is fading in or out or
 starts at the next update, and ``AnimationNetworkDebugView::GetRuntimeAnimationState`` returns the animation a node started last with its local
 time and weight. The instance keeps a reference to the animations it plays until they have faded out.
+
+.. _animation-runtime-blend-settings:
+
+Blend Settings of Runtime Animations
+""""""""""""""""""""""""""""""""""""
+
+How an animation fades in and out usually depends on the animation, not on the code that plays it: a quick gesture
+needs shorter blends than a long emote. The entry of an animation in a CAM file can hold its blend in and blend out
+(``cam::AnimationMarkers::blendIn`` and ``blendOut``, authored in AnimMarkup), and ``RuntimeAnimationSettings`` only sets
+them where the game wants something else:
+
+* ``RuntimeAnimationSettings::blendIn`` and ``blendOut`` are ``std::optional<cam::BlendSettings>``, a blend time with a
+  curve. Each one that is set is used as it is, including a time of 0, which doesn't blend.
+* Each one that isn't set comes from the animation: ``RuntimeAnimation::GetBlendIn`` and ``GetBlendOut`` return the
+  blend settings of the CAM file entry the animation was prepared with, or no blend (0 seconds, ``Linear``) without one.
+* ``StopRuntimeAnimation`` without a blend time uses the ``blendOut`` each animation was played with, after this
+  fallback.
+
+.. code-block:: cpp
+
+    // The CAM file says how the emote blends; this call only makes it fade in faster
+    cmf::AnimationNetworkInstance::RuntimeAnimationSettings settings;
+    settings.blendIn = cmf::cam::BlendSettings{ 0.1f };
+    instance.PlayRuntimeAnimation( upperBody, emote, settings );
 
 Scalar Curves of Runtime Animations
 """""""""""""""""""""""""""""""""""

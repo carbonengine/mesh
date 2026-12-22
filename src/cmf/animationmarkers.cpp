@@ -196,6 +196,24 @@ std::string ValidateCurveNames( const cam::AnimationMarkers& animation )
 	return {};
 }
 
+// Checks the blend settings of an animation; kind names them in the error
+std::string ValidateBlendSettings( const cam::BlendSettings& settings, const char* kind )
+{
+	if( !IsValidTime( settings.time ) )
+	{
+		return std::string( kind ) + ": the blend time must be finite and not negative";
+	}
+	if( settings.curve != cam::BlendCurve::Linear && settings.curve != cam::BlendCurve::EaseInOut )
+	{
+		return std::string( kind ) + ": unknown blend curve " + std::to_string( static_cast<uint32_t>( settings.curve ) );
+	}
+	if( settings.reserved0 != 0 || settings.reserved1 != 0 || settings.reserved2 != 0 )
+	{
+		return std::string( kind ) + ": the reserved bytes must be 0";
+	}
+	return {};
+}
+
 // Checks the names of the animations: not empty, unique and, if requireSorted is set, sorted
 std::string ValidateAnimationNames( const cam::MarkerFile& file, bool requireSorted )
 {
@@ -233,6 +251,11 @@ std::string ValidateContents( const cam::MarkerFile& file, bool requireSorted )
 	}
 	for( const auto& animation : file.animations )
 	{
+		error = ValidateBlendSettings( animation.blendIn, "Blend in" );
+		if( error.empty() )
+		{
+			error = ValidateBlendSettings( animation.blendOut, "Blend out" );
+		}
 		for( size_t i = 0; i < animation.tracks.size() && error.empty(); ++i )
 		{
 			error = ValidateTrack( animation.tracks[i], i, requireSorted );

@@ -125,12 +125,47 @@ struct Track
 	}
 };
 
-/** @brief The markers of one animation of the CMF file. */
+/** @brief How the weight of an animation changes over a blend time while it fades in or out. */
+enum class BlendCurve : uint8_t
+{
+	/** The weight changes at a constant rate. */
+	Linear,
+	/** The weight starts and ends its change slowly, following smoothstep (3t² - 2t³) over the blend time. */
+	EaseInOut,
+};
+
+/** @brief How an animation fades in or out: over how long and along which curve. */
+struct BlendSettings
+{
+	/** Blend time in seconds. Finite and not negative; 0 means no blend. */
+	float time = 0.f;
+	BlendCurve curve = BlendCurve::Linear;
+	/** Reserved, always 0. Keeps the structure free of implicit padding. */
+	uint8_t reserved0 = 0;
+	uint8_t reserved1 = 0;
+	uint8_t reserved2 = 0;
+
+	static constexpr std::string_view TypeName = "BlendSettings";
+	template <typename T>
+	constexpr void EnumerateMembers( T&& visitor )
+	{
+		visitor( *this, time, "time" );
+		visitor( *this, curve, "curve" );
+	}
+};
+
+/** @brief The markers and blend settings of one animation of the CMF file. */
 struct AnimationMarkers
 {
 	/** Name of the animation in the CMF file. Never empty, and unique in the file. */
 	String animationName;
 	Span<Track> tracks;
+	/** How the animation fades in when it is played as a runtime animation of an animation network, unless the call
+	* that plays it says otherwise (see AnimationNetworkInstance::RuntimeAnimationSettings::blendIn). */
+	BlendSettings blendIn;
+	/** How the animation fades out when it is played as a runtime animation of an animation network, unless the call
+	* that plays it says otherwise (see AnimationNetworkInstance::RuntimeAnimationSettings::blendOut). */
+	BlendSettings blendOut;
 
 	static constexpr std::string_view TypeName = "AnimationMarkers";
 	template <typename T>
@@ -138,6 +173,8 @@ struct AnimationMarkers
 	{
 		visitor( *this, animationName, "animationName" );
 		visitor( *this, tracks, "tracks" );
+		visitor( *this, blendIn, "blendIn" );
+		visitor( *this, blendOut, "blendOut" );
 	}
 };
 
@@ -147,8 +184,8 @@ struct MarkerFile
 {
 	/** Path of the CMF file containing the animations, resolved by the asset loader. Never empty. */
 	String cmfPath;
-	/** Markers of the animations, sorted by animation name. Animations of the CMF file without markers have no
-	* entry. */
+	/** Markers and blend settings of the animations, sorted by animation name. Animations of the CMF file without
+	* markers, ranges, curves or blend settings have no entry. */
 	Span<AnimationMarkers> animations;
 
 	static constexpr std::string_view TypeName = "MarkerFile";
@@ -163,6 +200,8 @@ struct MarkerFile
 static_assert( sizeof( Marker ) == offsetof( Marker, stringArgument ) + sizeof( String ) && offsetof( Marker, name ) == offsetof( Marker, numericArgument ) + sizeof( float ), "Marker must not have implicit padding" );
 static_assert( sizeof( MarkerRange ) == offsetof( MarkerRange, stringArgument ) + sizeof( String ) && offsetof( MarkerRange, name ) == offsetof( MarkerRange, reserved ) + sizeof( uint32_t ), "MarkerRange must not have implicit padding" );
 static_assert( sizeof( Curve ) == offsetof( Curve, curve ) + sizeof( AnimationCurve ) && offsetof( Curve, curve ) == sizeof( String ), "Curve must not have implicit padding" );
+static_assert( sizeof( BlendSettings ) == offsetof( BlendSettings, reserved2 ) + sizeof( uint8_t ) && offsetof( BlendSettings, curve ) == sizeof( float ), "BlendSettings must not have implicit padding" );
+static_assert( sizeof( AnimationMarkers ) == offsetof( AnimationMarkers, blendOut ) + sizeof( BlendSettings ) && offsetof( AnimationMarkers, blendIn ) == offsetof( AnimationMarkers, tracks ) + sizeof( Span<Track> ), "AnimationMarkers must not have implicit padding" );
 
 enum class SectionType : uint8_t
 {

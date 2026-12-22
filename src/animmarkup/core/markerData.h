@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <cmf/cam.h>
 #include <cmf/cmf.h>
 
 #include <cstdint>
@@ -87,12 +88,25 @@ struct Track
 	bool operator!=( const Track& other ) const;
 };
 
-/** The markers of one animation of the CMF file. */
+/** How an animation fades in or out when an animation network plays it as a runtime animation. */
+struct BlendSettings
+{
+	/** Seconds; 0 doesn't blend. Never negative. */
+	float time = 0.f;
+	cmf::cam::BlendCurve curve = cmf::cam::BlendCurve::Linear;
+
+	bool operator==( const BlendSettings& other ) const;
+	bool operator!=( const BlendSettings& other ) const;
+};
+
+/** The markers and blend settings of one animation of the CMF file. */
 struct AnimationEntry
 {
 	/** Name of the animation in the CMF file. Not empty, and unique in the file. */
 	std::string animationName;
 	std::vector<Track> tracks;
+	BlendSettings blendIn;
+	BlendSettings blendOut;
 
 	bool operator==( const AnimationEntry& other ) const;
 	bool operator!=( const AnimationEntry& other ) const;
