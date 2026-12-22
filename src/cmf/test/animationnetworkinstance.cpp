@@ -568,6 +568,22 @@ TEST_F( InstanceFixture, InstancesAreIndependent )
 	ExpectPose( moved, Sample( MOVE_INDEX, 1.f ) );
 }
 
+TEST_F( InstanceFixture, MovedFromInstanceIsInvalid )
+{
+	LoadNetwork( graph.AddNode( cmf::AnimationNodeType::RestPose ) );
+	cmf::AnimationNetworkInstance instance( network );
+	const auto moved = std::move( instance );
+	EXPECT_TRUE( moved.IsValid() );
+
+	// The moved-from instance behaves like an instance of a network that isn't ready
+	EXPECT_FALSE( instance.IsValid() ); // NOLINT(bugprone-use-after-move,clang-analyzer-cplusplus.Move): testing the moved-from state
+	instance.Update( HALF );
+	EXPECT_FALSE( instance.Evaluate() );
+	EXPECT_EQ( instance.GetLocalTransforms(), nullptr );
+	EXPECT_EQ( instance.FindParameter( "speed" ), cmf::AnimationNetworkInstance::INVALID_PARAMETER );
+	EXPECT_FALSE( instance.GetDebugView().IsValid() );
+}
+
 TEST_F( InstanceFixture, ReloadingTheNetworkInvalidatesInstances )
 {
 	LoadNetwork( graph.AddNode( cmf::AnimationNodeType::RestPose ) );

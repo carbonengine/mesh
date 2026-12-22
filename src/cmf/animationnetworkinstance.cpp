@@ -416,7 +416,264 @@ float EstimateTravel( float from, float to, float duration, bool loop )
 }
 }
 
-AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& network, uint32_t seed ) :
+namespace detail
+{
+/** Implementation of AnimationNetworkInstance; the public methods have the same meaning as those of
+* AnimationNetworkInstance. */
+class AnimationNetworkInstanceImpl
+{
+public:
+	using ListenerId = AnimationNetworkInstance::ListenerId;
+	using MarkerListener = AnimationNetworkInstance::MarkerListener;
+	using RangeListener = AnimationNetworkInstance::RangeListener;
+	using BlendCurve = AnimationNetworkInstance::BlendCurve;
+	using RuntimeAnimationSettings = AnimationNetworkInstance::RuntimeAnimationSettings;
+	static constexpr uint32_t INVALID_PARAMETER = AnimationNetworkInstance::INVALID_PARAMETER;
+	static constexpr uint32_t INVALID_SIGNAL = AnimationNetworkInstance::INVALID_SIGNAL;
+	static constexpr uint32_t INVALID_RUNTIME_NODE = AnimationNetworkInstance::INVALID_RUNTIME_NODE;
+
+	AnimationNetworkInstanceImpl( const AnimationNetwork& network, uint32_t seed );
+	~AnimationNetworkInstanceImpl() = default;
+
+	AnimationNetworkInstanceImpl( const AnimationNetworkInstanceImpl& ) = delete;
+	AnimationNetworkInstanceImpl( AnimationNetworkInstanceImpl&& ) = delete;
+	AnimationNetworkInstanceImpl& operator=( const AnimationNetworkInstanceImpl& ) = delete;
+	AnimationNetworkInstanceImpl& operator=( AnimationNetworkInstanceImpl&& ) = delete;
+
+	[[nodiscard]] bool IsValid() const;
+	[[nodiscard]] uint32_t FindParameter( std::string_view name ) const;
+	void SetParameter( uint32_t index, float value );
+	[[nodiscard]] float GetParameter( uint32_t index ) const;
+	[[nodiscard]] uint32_t FindSignal( std::string_view name ) const;
+	void TriggerSignal( uint32_t index, float argument0, float argument1, float argument2 );
+	void Update( float deltaTime );
+	bool Evaluate();
+	[[nodiscard]] float GetTime() const;
+	[[nodiscard]] uint32_t GetBoneCount() const;
+	[[nodiscard]] const Transform* GetLocalTransforms() const;
+	void GetPose( SkeletonPose& pose ) const;
+	[[nodiscard]] uint32_t GetScalarCurveCount() const;
+	[[nodiscard]] std::string_view GetScalarCurveName( uint32_t index ) const;
+	[[nodiscard]] AnimationChannelTargetType GetScalarCurveType( uint32_t index ) const;
+	[[nodiscard]] const float* GetScalarCurveValues() const;
+	ListenerId AddMarkerListener( MarkerListener listener );
+	[[nodiscard]] uint32_t FindRuntimeAnimationNode( std::string_view name ) const;
+	bool PlayRuntimeAnimation( uint32_t node, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings );
+	bool StopRuntimeAnimation( uint32_t node, float blendOutTime );
+	bool StopRuntimeAnimation( uint32_t node );
+	[[nodiscard]] bool IsRuntimeAnimationPlaying( uint32_t node ) const;
+	bool RemoveMarkerListener( ListenerId id );
+	ListenerId AddRangeBeginListener( RangeListener listener );
+	bool RemoveRangeBeginListener( ListenerId id );
+	ListenerId AddRangeEndListener( RangeListener listener );
+	bool RemoveRangeEndListener( ListenerId id );
+	void EndAllRanges();
+	/** Starts recording the data returned by AnimationNetworkDebugView, if the instance is valid. */
+	void RecordDebugData();
+
+private:
+	friend class cmf::AnimationNetworkDebugView;
+
+	void EvaluateFloats();
+	/** Functions implementing one pose operation type. */
+	struct OperationHandlers
+	{
+		/** Marks the inputs the operation needs; called for all operations, needed or not, in reverse order. */
+		void ( AnimationNetworkInstanceImpl::*markInputs )( uint32_t opIndex, bool needed ) = nullptr;
+		/** Returns true if the output of a needed operation finishes an animation cycle in this update; called in
+		* evaluation order. */
+		bool ( AnimationNetworkInstanceImpl::*cycles )( uint32_t opIndex ) = nullptr;
+		/** Computes the output of a needed operation. */
+		void ( AnimationNetworkInstanceImpl::*execute )( uint32_t opIndex ) = nullptr;
+	};
+
+	static OperationHandlers GetOperationHandlers( detail::PoseOpType type );
+	static const OperationHandlers& GetHandlers( detail::PoseOpType type );
+
+	void AdvancePlayheads( float deltaTime );
+	void AdvancePlayhead( uint32_t sampleIndex, float timeDelta, bool loop );
+	void UpdateBlendSpaces( float deltaTime );
+	void SmoothBlendSpaceInput( uint32_t blendIndex, float deltaTime );
+	void UpdateBlendSpaceWeights( uint32_t blendIndex );
+	void AdvanceSynchronizedBlendSpace( uint32_t blendIndex, float timeDelta, bool loop );
+	void ResetBlendSpace( uint32_t blendIndex );
+	[[nodiscard]] uint32_t GetBlendSpaceDominantEntry( uint32_t blendIndex ) const;
+	[[nodiscard]] uint32_t FindBlendSpace( uint32_t graphIndex, uint32_t nodeIndex, uint32_t dimensions ) const;
+	[[nodiscard]] bool IsBlendSpaceFinished( uint32_t blendIndex ) const;
+	void MarkNeededOperations();
+	void PropagateCycles();
+	void ExecuteOperations();
+	[[nodiscard]] Transform* GetPoseSlot( uint32_t slot ) const;
+	[[nodiscard]] float* GetCurveSlot( uint32_t slot );
+	/** Bone transforms and scalar curve values of the output of an operation. */
+	[[nodiscard]] const Transform* GetOutputTransforms( uint32_t opIndex ) const;
+	[[nodiscard]] const float* GetOutputCurves( uint32_t opIndex ) const;
+	[[nodiscard]] const Transform* GetSlotTransforms( uint32_t slot ) const;
+	[[nodiscard]] const float* GetSlotCurves( uint32_t slot ) const;
+	/** Weight array of an operation with bone weights, or nullptr. */
+	[[nodiscard]] const float* GetBoneWeights( uint32_t opIndex ) const;
+	void MarkInput( uint32_t inputOpIndex, float weight );
+	void MarkOpInput( uint32_t opIndex, uint32_t input, float weight );
+	void MarkSwitchInput( uint32_t opIndex, uint32_t input, float weight );
+	void MarkLink( uint32_t link, float weight );
+	void RecordEdgeWeights();
+	void SynchronizeGroups();
+	void ChooseSyncLeaders();
+	void FollowLeader( uint32_t sampleIndex, float phase, bool leaderCycled );
+	[[nodiscard]] float GetSamplePhase( uint32_t sampleIndex ) const;
+	void PassThrough( uint32_t opIndex, uint32_t inputOpIndex );
+	[[nodiscard]] bool InputCycles( uint32_t inputOpIndex ) const;
+	[[nodiscard]] uint32_t GetTopLayerInput( uint32_t opIndex ) const;
+
+	void MarkNoInputs( uint32_t opIndex, bool needed );
+	void MarkBlendInputs( uint32_t opIndex, bool needed );
+	void MarkAdditiveBlendInputs( uint32_t opIndex, bool needed );
+	void MarkSwitchInputs( uint32_t opIndex, bool needed );
+	void MarkRandomSwitchInputs( uint32_t opIndex, bool needed );
+	void MarkStateMachineInputs( uint32_t opIndex, bool needed );
+	void MarkBlendSpaceInputs( uint32_t opIndex, bool needed );
+	void MarkRuntimeAnimationInputs( uint32_t opIndex, bool needed );
+
+	bool SampleCycles( uint32_t opIndex );
+	bool NeverCycles( uint32_t opIndex );
+	bool BlendCycles( uint32_t opIndex );
+	bool AdditiveBlendCycles( uint32_t opIndex );
+	bool SelectionCycles( uint32_t opIndex );
+	bool RandomSwitchCycles( uint32_t opIndex );
+	bool StateMachineCycles( uint32_t opIndex );
+	bool BlendSpaceCycles( uint32_t opIndex );
+	bool RuntimeAnimationCycles( uint32_t opIndex );
+
+	void ExecuteSample( uint32_t opIndex );
+	void ExecuteRestPose( uint32_t opIndex );
+	void ExecuteBlend( uint32_t opIndex );
+	void ExecuteAdditiveBlend( uint32_t opIndex );
+	void ExecuteSelection( uint32_t opIndex );
+	void ExecuteStateMachine( uint32_t opIndex );
+	void ExecuteBlendSpace( uint32_t opIndex );
+	void ExecuteRuntimeAnimation( uint32_t opIndex );
+	static void ApplyRuntimeSlot( detail::RuntimeSlot& slot, float weight, Transform* output, float* curves );
+	[[nodiscard]] bool CoversPose( const detail::RuntimeSlot& slot ) const;
+	void AddScalarCurves( detail::RuntimeSlot& slot );
+	/** Weight of an operation with bone weights for the scalar curves added by runtime animations, 1 without. */
+	[[nodiscard]] float GetExtraCurveWeight( uint32_t opIndex ) const;
+	void ExecuteAdditiveBlendSpace( uint32_t opIndex );
+	void ExecuteAdditiveBlendSpaceCurves( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha );
+	void UpdateStateMachines( float deltaTime );
+	void HandleSignals();
+	void SetSignalArguments( const detail::TriggeredSignal& signal );
+	[[nodiscard]] bool IsSignalConditionSatisfied( const detail::TransitionInfo& transition );
+	[[nodiscard]] bool IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex );
+	void EnterState( uint32_t machineIndex, uint32_t state, float duration, uint32_t transition );
+	void SampleAnimation( uint32_t sampleIndex, Transform* output, float* curves );
+	[[nodiscard]] detail::SampleEventState* GetEventState( uint32_t sampleIndex ) const;
+	void BeginEventTracking();
+	void CollectEvents();
+	void CollectSampleEvents( uint32_t sampleIndex );
+	void NumberMarkerCrossings( size_t firstEvent );
+	[[nodiscard]] detail::EventSource GetSampleEventSource( uint32_t sampleIndex );
+	[[nodiscard]] static detail::EventSource GetRuntimeEventSource( const detail::CompiledNetwork& compiled, detail::RuntimeSlot& slot );
+	void WalkMarkers( const detail::EventSource& source, float start, float distance, bool closedStart, float fractionOffset, float fractionScale );
+	void CollectCrossedMarkers( const detail::EventSource& source, const detail::MarkerWalk& walk );
+	void CollectCrossedRanges( const detail::EventSource& source, const detail::MarkerWalk& walk );
+	void JoinRanges( const detail::EventSource& source, float time, float fraction );
+	void ReleaseRanges( const detail::EventSource& source, float fraction );
+	void SetRangeHeld( const detail::EventSource& source, uint32_t rangeIndex, bool held, float fraction );
+	[[nodiscard]] uint32_t& GetRangeCount( const detail::EventRecord& event );
+	void ApplyRuntimeCommands();
+	void StartRuntimeAnimation( uint32_t nodeIndex );
+	static void StopRuntimeSlot( detail::RuntimeSlot& slot, float time, BlendCurve curve );
+	void DropRuntimeSlot( detail::RuntimeNodeState& node, uint32_t slotIndex );
+	void AdvanceRuntimeAnimations( float deltaTime );
+	void CollectRuntimeEvents();
+	void ReleaseRuntimeSlots();
+	[[nodiscard]] static const detail::RuntimeAnimationData& GetRuntimeData( const RuntimeAnimation& animation );
+	[[nodiscard]] detail::RuntimeNodeState* GetRuntimeNode( uint32_t node );
+	[[nodiscard]] const detail::RuntimeNodeState* GetRuntimeNode( uint32_t node ) const;
+	void ApplyEvents();
+	void DispatchEvents();
+	ListenerId AddListener( detail::EventKind kind, MarkerListener markerListener, RangeListener rangeListener );
+	bool RemoveListener( detail::EventKind kind, ListenerId id );
+	[[nodiscard]] float GetSampleTime( uint32_t sampleIndex ) const;
+	[[nodiscard]] uint32_t GetSwitchSelection( uint32_t opIndex ) const;
+	void Reroll( uint32_t randomSwitchIndex );
+	uint32_t NextRandom();
+
+	const AnimationNetwork* m_network = nullptr;
+	const detail::CompiledNetwork* m_compiled = nullptr;
+	uint32_t m_loadId = 0;
+	std::unique_ptr<std::byte[]> m_block; // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays): owner of the raw memory block
+	/** Parameter values set by SetParameter; Update copies them to the float slots. */
+	float* m_parameters = nullptr;
+	float* m_floats = nullptr;
+	detail::Playhead* m_playheads = nullptr;
+	CurveEvaluationCache<Vector3>* m_vectorCaches = nullptr;
+	CurveEvaluationCache<Vector4>* m_quaternionCaches = nullptr;
+	detail::RandomSwitchState* m_randomStates = nullptr;
+	detail::StateMachineState* m_stateMachineStates = nullptr;
+	detail::StateMachineLayer* m_stateMachineLayers = nullptr;
+	detail::BlendSpaceState* m_blendSpaceStates = nullptr;
+	/** Pose slot holding the output of each operation: its own slot, the slot of an input it passes through, or
+	* REST_POSE_SLOT. */
+	uint32_t* m_opOutputs = nullptr;
+	uint8_t* m_opFlags = nullptr;
+	/** Switch, RandomSwitch: the input selected by the last Update. */
+	uint32_t* m_opSelections = nullptr;
+	/** Weight of the output of each operation in the pose decided by the last Update. */
+	float* m_opWeights = nullptr;
+	detail::SyncGroupState* m_syncGroups = nullptr;
+	Transform* m_poseSlots = nullptr;
+	/** Number of scalar curves of the instance: the ones of the network, then m_extraCurveNames. */
+	uint32_t m_scalarCurveCount = 0;
+	/** Names and types of the scalar curves that runtime animations added, in the order they were added. */
+	std::vector<std::string> m_extraCurveNames;
+	std::vector<AnimationChannelTargetType> m_extraCurveTypes;
+	/** Scalar curve values of each pose slot, m_scalarCurveCount each. */
+	std::vector<float> m_curveSlots;
+	/** Scalar curve values of the rest pose: m_scalarCurveCount zeros. */
+	std::vector<float> m_restCurves;
+	CurveEvaluationCache<float>* m_floatCurveCaches = nullptr;
+	/** Event tracking state of each sample, or nullptr if the network has no markers. */
+	detail::SampleEventState* m_sampleEvents = nullptr;
+	/** For each range of the marker set of each sample (see detail::SampleInfo::firstRangeState), 1 if the sample is
+	* inside the range. */
+	uint8_t* m_rangeStates = nullptr;
+	/** For each range of the network, the number of samples inside it. */
+	uint32_t* m_rangeCounts = nullptr;
+	/** For each parameter of a referenced network that signal actions set, 1 if an action set it in the current
+	* update. */
+	uint8_t* m_overrides = nullptr;
+	/** Signals triggered since the last Update. */
+	std::vector<detail::TriggeredSignal> m_pendingSignals;
+	/** Signals handled by the last Update. */
+	std::vector<detail::TriggeredSignal> m_signals;
+	/** State of each RuntimeAnimation node of the network. */
+	std::vector<detail::RuntimeNodeState> m_runtimeNodes;
+	/** Number of samples and runtime animations inside each range of runtime animations that don't use the marker sets
+	* of the network, by animation and range index. */
+	std::vector<std::pair<std::pair<const detail::RuntimeAnimationData*, uint32_t>, uint32_t>> m_runtimeRangeCounts;
+	/** Runtime animations dropped in the current update; they are released once their events are reported. */
+	std::vector<std::shared_ptr<const RuntimeAnimation>> m_droppedRuntimeAnimations;
+	/** Events of the current update: collected per sample, then sorted and turned into the events listeners receive. */
+	std::vector<detail::EventRecord> m_collectedEvents;
+	std::vector<detail::EventRecord> m_events;
+	std::vector<std::unique_ptr<detail::EventListener>> m_listeners;
+	ListenerId m_nextListenerId = 1;
+	/** Listeners are being called; removed listeners are erased afterwards. */
+	bool m_dispatching = false;
+	void* m_arena = nullptr;
+	/** Pose slot of the output computed by the last Evaluate call, or can::NO_INDEX before the first one. */
+	uint32_t m_output = can::NO_INDEX;
+	float m_time = 0.f;
+	uint32_t m_random = 0;
+	/** Update has been called at least once, so the operations to evaluate are decided. */
+	bool m_updated = false;
+	/** Debugging data, recorded once GetDebugView was called; nullptr before. */
+	std::unique_ptr<detail::DebugData> m_debug;
+};
+}
+
+detail::AnimationNetworkInstanceImpl::AnimationNetworkInstanceImpl( const AnimationNetwork& network, uint32_t seed ) :
 	m_network( &network ),
 	m_random( seed == 0 ? DEFAULT_SEED : seed )
 {
@@ -477,18 +734,12 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 	m_runtimeNodes.resize( compiled.runtimeNodeCount );
 }
 
-AnimationNetworkInstance::~AnimationNetworkInstance() = default;
-
-AnimationNetworkInstance::AnimationNetworkInstance( AnimationNetworkInstance&& ) noexcept = default;
-
-AnimationNetworkInstance& AnimationNetworkInstance::operator=( AnimationNetworkInstance&& ) noexcept = default;
-
-bool AnimationNetworkInstance::IsValid() const
+bool detail::AnimationNetworkInstanceImpl::IsValid() const
 {
 	return m_compiled && detail::NetworkAccess::GetLoadId( *m_network ) == m_loadId;
 }
 
-uint32_t AnimationNetworkInstance::FindParameter( std::string_view name ) const
+uint32_t detail::AnimationNetworkInstanceImpl::FindParameter( std::string_view name ) const
 {
 	if( !m_compiled )
 	{
@@ -504,7 +755,7 @@ uint32_t AnimationNetworkInstance::FindParameter( std::string_view name ) const
 	return INVALID_PARAMETER;
 }
 
-void AnimationNetworkInstance::SetParameter( uint32_t index, float value )
+void detail::AnimationNetworkInstanceImpl::SetParameter( uint32_t index, float value )
 {
 	if( !m_compiled || index >= m_compiled->parameterCount )
 	{
@@ -514,7 +765,7 @@ void AnimationNetworkInstance::SetParameter( uint32_t index, float value )
 	m_parameters[index] = std::clamp( value, parameter.minValue, parameter.maxValue );
 }
 
-float AnimationNetworkInstance::GetParameter( uint32_t index ) const
+float detail::AnimationNetworkInstanceImpl::GetParameter( uint32_t index ) const
 {
 	if( !m_compiled || index >= m_compiled->parameterCount )
 	{
@@ -523,7 +774,7 @@ float AnimationNetworkInstance::GetParameter( uint32_t index ) const
 	return m_parameters[index];
 }
 
-uint32_t AnimationNetworkInstance::FindSignal( std::string_view name ) const
+uint32_t detail::AnimationNetworkInstanceImpl::FindSignal( std::string_view name ) const
 {
 	if( !m_compiled )
 	{
@@ -534,7 +785,7 @@ uint32_t AnimationNetworkInstance::FindSignal( std::string_view name ) const
 	return it == signals.end() ? INVALID_SIGNAL : static_cast<uint32_t>( it - signals.begin() );
 }
 
-void AnimationNetworkInstance::TriggerSignal( uint32_t index, float argument0, float argument1, float argument2 )
+void detail::AnimationNetworkInstanceImpl::TriggerSignal( uint32_t index, float argument0, float argument1, float argument2 )
 {
 	if( !IsValid() || index >= m_compiled->signals.size() )
 	{
@@ -544,7 +795,7 @@ void AnimationNetworkInstance::TriggerSignal( uint32_t index, float argument0, f
 }
 
 // Executes the actions of the signals triggered since the last update in the order they were triggered
-void AnimationNetworkInstance::HandleSignals()
+void detail::AnimationNetworkInstanceImpl::HandleSignals()
 {
 	const auto& compiled = *m_compiled;
 	m_signals.swap( m_pendingSignals );
@@ -576,14 +827,14 @@ void AnimationNetworkInstance::HandleSignals()
 	}
 }
 
-void AnimationNetworkInstance::SetSignalArguments( const detail::TriggeredSignal& signal )
+void detail::AnimationNetworkInstanceImpl::SetSignalArguments( const detail::TriggeredSignal& signal )
 {
 	std::copy( signal.arguments.begin(), signal.arguments.end(), m_floats + m_compiled->signalArgumentSlot );
 }
 
 // A Signal condition is satisfied if its signal was handled by the current update and the guard, if any, is not zero for
 // one of the times it was triggered
-bool AnimationNetworkInstance::IsSignalConditionSatisfied( const detail::TransitionInfo& transition )
+bool detail::AnimationNetworkInstanceImpl::IsSignalConditionSatisfied( const detail::TransitionInfo& transition )
 {
 	std::array<void*, 1> externData = { m_floats };
 	for( const auto& triggered : m_signals )
@@ -605,7 +856,7 @@ bool AnimationNetworkInstance::IsSignalConditionSatisfied( const detail::Transit
 	return false;
 }
 
-void AnimationNetworkInstance::Update( float deltaTime )
+void detail::AnimationNetworkInstanceImpl::Update( float deltaTime )
 {
 	if( !IsValid() )
 	{
@@ -641,7 +892,7 @@ void AnimationNetworkInstance::Update( float deltaTime )
 	ReleaseRuntimeSlots();
 }
 
-void AnimationNetworkInstance::AdvancePlayheads( float deltaTime )
+void detail::AnimationNetworkInstanceImpl::AdvancePlayheads( float deltaTime )
 {
 	for( uint32_t i = 0; i < m_compiled->sampleCount; ++i )
 	{
@@ -658,7 +909,7 @@ void AnimationNetworkInstance::AdvancePlayheads( float deltaTime )
 	}
 }
 
-void AnimationNetworkInstance::AdvancePlayhead( uint32_t sampleIndex, float timeDelta, bool loop )
+void detail::AnimationNetworkInstanceImpl::AdvancePlayhead( uint32_t sampleIndex, float timeDelta, bool loop )
 {
 	const auto& sample = m_compiled->samples[sampleIndex];
 	auto& playhead = m_playheads[sampleIndex];
@@ -689,7 +940,7 @@ void AnimationNetworkInstance::AdvancePlayhead( uint32_t sampleIndex, float time
 
 // Smooths the inputs of the blend spaces, finds the animations that contribute to the pose and advances their
 // playheads
-void AnimationNetworkInstance::UpdateBlendSpaces( float deltaTime )
+void detail::AnimationNetworkInstanceImpl::UpdateBlendSpaces( float deltaTime )
 {
 	const auto& compiled = *m_compiled;
 	for( uint32_t b = 0; b < compiled.blendSpaceCount; ++b )
@@ -727,7 +978,7 @@ void AnimationNetworkInstance::UpdateBlendSpaces( float deltaTime )
 
 // Moves the smoothed values of a blend space towards its inputs, each axis on its own. Inactive nodes take the input
 // values directly, so that a node starts from the current values when it becomes active.
-void AnimationNetworkInstance::SmoothBlendSpaceInput( uint32_t blendIndex, float deltaTime )
+void detail::AnimationNetworkInstanceImpl::SmoothBlendSpaceInput( uint32_t blendIndex, float deltaTime )
 {
 	const auto& info = m_compiled->blendSpaces[blendIndex];
 	auto& state = m_blendSpaceStates[blendIndex];
@@ -745,7 +996,7 @@ void AnimationNetworkInstance::SmoothBlendSpaceInput( uint32_t blendIndex, float
 	SmoothAxis( state.y, state.velocityY, state.targetY, info.smoothingY, info.smoothingTimeY, info.maxY - info.minY, deltaTime );
 }
 
-void AnimationNetworkInstance::UpdateBlendSpaceWeights( uint32_t blendIndex )
+void detail::AnimationNetworkInstanceImpl::UpdateBlendSpaceWeights( uint32_t blendIndex )
 {
 	const auto& compiled = *m_compiled;
 	const auto& info = compiled.blendSpaces[blendIndex];
@@ -765,7 +1016,7 @@ void AnimationNetworkInstance::UpdateBlendSpaceWeights( uint32_t blendIndex )
 
 // Advances the shared phase of a synchronized blend space. The cycle length is the duration of the contributing
 // animations, weighted by their contribution; all animations play at the same phase.
-void AnimationNetworkInstance::AdvanceSynchronizedBlendSpace( uint32_t blendIndex, float timeDelta, bool loop )
+void detail::AnimationNetworkInstanceImpl::AdvanceSynchronizedBlendSpace( uint32_t blendIndex, float timeDelta, bool loop )
 {
 	const auto& compiled = *m_compiled;
 	const auto& info = compiled.blendSpaces[blendIndex];
@@ -824,7 +1075,7 @@ void AnimationNetworkInstance::AdvanceSynchronizedBlendSpace( uint32_t blendInde
 }
 
 // Restarts a blend space: its smoothed values take the input values and a synchronized node starts at phase 0
-void AnimationNetworkInstance::ResetBlendSpace( uint32_t blendIndex )
+void detail::AnimationNetworkInstanceImpl::ResetBlendSpace( uint32_t blendIndex )
 {
 	const auto& info = m_compiled->blendSpaces[blendIndex];
 	auto& state = m_blendSpaceStates[blendIndex];
@@ -836,7 +1087,7 @@ void AnimationNetworkInstance::ResetBlendSpace( uint32_t blendIndex )
 	UpdateBlendSpaceWeights( blendIndex );
 }
 
-void AnimationNetworkInstance::UpdateStateMachines( float deltaTime )
+void detail::AnimationNetworkInstanceImpl::UpdateStateMachines( float deltaTime )
 {
 	for( uint32_t m = 0; m < m_compiled->stateMachineCount; ++m )
 	{
@@ -857,7 +1108,7 @@ void AnimationNetworkInstance::UpdateStateMachines( float deltaTime )
 	}
 }
 
-bool AnimationNetworkInstance::Evaluate()
+bool detail::AnimationNetworkInstanceImpl::Evaluate()
 {
 	if( !IsValid() || !m_updated )
 	{
@@ -868,17 +1119,17 @@ bool AnimationNetworkInstance::Evaluate()
 	return true;
 }
 
-float AnimationNetworkInstance::GetTime() const
+float detail::AnimationNetworkInstanceImpl::GetTime() const
 {
 	return m_time;
 }
 
-uint32_t AnimationNetworkInstance::GetBoneCount() const
+uint32_t detail::AnimationNetworkInstanceImpl::GetBoneCount() const
 {
 	return m_compiled ? m_compiled->boneCount : 0;
 }
 
-const Transform* AnimationNetworkInstance::GetLocalTransforms() const
+const Transform* detail::AnimationNetworkInstanceImpl::GetLocalTransforms() const
 {
 	if( m_output == can::NO_INDEX || m_compiled->boneCount == 0 )
 	{
@@ -887,7 +1138,7 @@ const Transform* AnimationNetworkInstance::GetLocalTransforms() const
 	return GetSlotTransforms( m_output );
 }
 
-void AnimationNetworkInstance::GetPose( SkeletonPose& pose ) const
+void detail::AnimationNetworkInstanceImpl::GetPose( SkeletonPose& pose ) const
 {
 	if( m_output == can::NO_INDEX )
 	{
@@ -903,12 +1154,12 @@ void AnimationNetworkInstance::GetPose( SkeletonPose& pose ) const
 	pose.boneTransforms.assign( transforms, transforms + m_compiled->boneCount );
 }
 
-uint32_t AnimationNetworkInstance::GetScalarCurveCount() const
+uint32_t detail::AnimationNetworkInstanceImpl::GetScalarCurveCount() const
 {
 	return IsValid() ? m_scalarCurveCount : 0;
 }
 
-std::string_view AnimationNetworkInstance::GetScalarCurveName( uint32_t index ) const
+std::string_view detail::AnimationNetworkInstanceImpl::GetScalarCurveName( uint32_t index ) const
 {
 	if( !IsValid() || index >= m_scalarCurveCount )
 	{
@@ -918,7 +1169,7 @@ std::string_view AnimationNetworkInstance::GetScalarCurveName( uint32_t index ) 
 	return index < networkCount ? std::string_view( m_compiled->scalarCurveKeys[index].name ) : std::string_view( m_extraCurveNames[index - networkCount] );
 }
 
-AnimationChannelTargetType AnimationNetworkInstance::GetScalarCurveType( uint32_t index ) const
+AnimationChannelTargetType detail::AnimationNetworkInstanceImpl::GetScalarCurveType( uint32_t index ) const
 {
 	if( !IsValid() || index >= m_scalarCurveCount )
 	{
@@ -928,7 +1179,7 @@ AnimationChannelTargetType AnimationNetworkInstance::GetScalarCurveType( uint32_
 	return index < networkCount ? m_compiled->scalarCurveKeys[index].type : m_extraCurveTypes[index - networkCount];
 }
 
-const float* AnimationNetworkInstance::GetScalarCurveValues() const
+const float* detail::AnimationNetworkInstanceImpl::GetScalarCurveValues() const
 {
 	if( m_output == can::NO_INDEX || m_scalarCurveCount == 0 )
 	{
@@ -937,7 +1188,7 @@ const float* AnimationNetworkInstance::GetScalarCurveValues() const
 	return GetSlotCurves( m_output );
 }
 
-void AnimationNetworkInstance::EvaluateFloats()
+void detail::AnimationNetworkInstanceImpl::EvaluateFloats()
 {
 	const auto& compiled = *m_compiled;
 	std::array<void*, 1> externData = { m_floats };
@@ -956,9 +1207,9 @@ void AnimationNetworkInstance::EvaluateFloats()
 	}
 }
 
-AnimationNetworkInstance::OperationHandlers AnimationNetworkInstance::GetOperationHandlers( detail::PoseOpType type )
+detail::AnimationNetworkInstanceImpl::OperationHandlers detail::AnimationNetworkInstanceImpl::GetOperationHandlers( detail::PoseOpType type )
 {
-	using Instance = AnimationNetworkInstance;
+	using Instance = detail::AnimationNetworkInstanceImpl;
 	// Every operation type needs a case; there is deliberately no default case
 	switch( type )
 	{
@@ -986,7 +1237,7 @@ AnimationNetworkInstance::OperationHandlers AnimationNetworkInstance::GetOperati
 	return {};
 }
 
-const AnimationNetworkInstance::OperationHandlers& AnimationNetworkInstance::GetHandlers( detail::PoseOpType type )
+const detail::AnimationNetworkInstanceImpl::OperationHandlers& detail::AnimationNetworkInstanceImpl::GetHandlers( detail::PoseOpType type )
 {
 	static const auto handlers = [] {
 		std::array<OperationHandlers, static_cast<size_t>( detail::PoseOpType::Count )> result;
@@ -1000,7 +1251,7 @@ const AnimationNetworkInstance::OperationHandlers& AnimationNetworkInstance::Get
 }
 
 // Walks the operations from the output back to the inputs and marks the ones that contribute to the result
-void AnimationNetworkInstance::MarkNeededOperations()
+void detail::AnimationNetworkInstanceImpl::MarkNeededOperations()
 {
 	const auto& compiled = *m_compiled;
 	std::fill( m_opFlags, m_opFlags + compiled.poseOpCount, static_cast<uint8_t>( 0 ) );
@@ -1025,7 +1276,7 @@ void AnimationNetworkInstance::MarkNeededOperations()
 }
 
 // Adds the weights of the debug links to the edges they follow
-void AnimationNetworkInstance::RecordEdgeWeights()
+void detail::AnimationNetworkInstanceImpl::RecordEdgeWeights()
 {
 	const auto& compiled = *m_compiled;
 	auto& debug = *m_debug;
@@ -1050,7 +1301,7 @@ void AnimationNetworkInstance::RecordEdgeWeights()
 
 // Finds the needed operations whose output finishes an animation cycle in this update, in evaluation order so that
 // the signal flows from the samples to the operations that use them
-void AnimationNetworkInstance::PropagateCycles()
+void detail::AnimationNetworkInstanceImpl::PropagateCycles()
 {
 	const auto& compiled = *m_compiled;
 	for( uint32_t i = 0; i < compiled.poseOpCount; ++i )
@@ -1062,7 +1313,7 @@ void AnimationNetworkInstance::PropagateCycles()
 	}
 }
 
-void AnimationNetworkInstance::ExecuteOperations()
+void detail::AnimationNetworkInstanceImpl::ExecuteOperations()
 {
 	const auto& compiled = *m_compiled;
 	for( uint32_t i = 0; i < compiled.poseOpCount; ++i )
@@ -1075,14 +1326,14 @@ void AnimationNetworkInstance::ExecuteOperations()
 }
 
 // Marks an input as needed and adds the weight of its contribution to the pose
-void AnimationNetworkInstance::MarkInput( uint32_t inputOpIndex, float weight )
+void detail::AnimationNetworkInstanceImpl::MarkInput( uint32_t inputOpIndex, float weight )
 {
 	m_opFlags[inputOpIndex] |= OP_NEEDED;
 	m_opWeights[inputOpIndex] += weight;
 }
 
 // Marks a fixed pose input of an operation (see detail::PoseOp::inputs) and records its debug link
-void AnimationNetworkInstance::MarkOpInput( uint32_t opIndex, uint32_t input, float weight )
+void detail::AnimationNetworkInstanceImpl::MarkOpInput( uint32_t opIndex, uint32_t input, float weight )
 {
 	MarkInput( *( m_compiled->poseOps[opIndex].inputs.data() + input ), weight );
 	if( m_debug != nullptr )
@@ -1092,7 +1343,7 @@ void AnimationNetworkInstance::MarkOpInput( uint32_t opIndex, uint32_t input, fl
 }
 
 // Marks an input of an operation in CompiledNetwork::switchInputs and records its debug link
-void AnimationNetworkInstance::MarkSwitchInput( uint32_t opIndex, uint32_t input, float weight )
+void detail::AnimationNetworkInstanceImpl::MarkSwitchInput( uint32_t opIndex, uint32_t input, float weight )
 {
 	const auto index = m_compiled->poseOps[opIndex].firstInput + input;
 	MarkInput( m_compiled->switchInputs[index], weight );
@@ -1102,7 +1353,7 @@ void AnimationNetworkInstance::MarkSwitchInput( uint32_t opIndex, uint32_t input
 	}
 }
 
-void AnimationNetworkInstance::MarkLink( uint32_t link, float weight )
+void detail::AnimationNetworkInstanceImpl::MarkLink( uint32_t link, float weight )
 {
 	if( link != can::NO_INDEX )
 	{
@@ -1111,11 +1362,11 @@ void AnimationNetworkInstance::MarkLink( uint32_t link, float weight )
 	}
 }
 
-void AnimationNetworkInstance::MarkNoInputs( uint32_t /*opIndex*/, bool /*needed*/ )
+void detail::AnimationNetworkInstanceImpl::MarkNoInputs( uint32_t /*opIndex*/, bool /*needed*/ )
 {
 }
 
-void AnimationNetworkInstance::MarkBlendInputs( uint32_t opIndex, bool needed )
+void detail::AnimationNetworkInstanceImpl::MarkBlendInputs( uint32_t opIndex, bool needed )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	if( !needed )
@@ -1135,7 +1386,7 @@ void AnimationNetworkInstance::MarkBlendInputs( uint32_t opIndex, bool needed )
 	}
 }
 
-void AnimationNetworkInstance::MarkAdditiveBlendInputs( uint32_t opIndex, bool needed )
+void detail::AnimationNetworkInstanceImpl::MarkAdditiveBlendInputs( uint32_t opIndex, bool needed )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	if( !needed )
@@ -1153,7 +1404,7 @@ void AnimationNetworkInstance::MarkAdditiveBlendInputs( uint32_t opIndex, bool n
 	}
 }
 
-void AnimationNetworkInstance::MarkSwitchInputs( uint32_t opIndex, bool needed )
+void detail::AnimationNetworkInstanceImpl::MarkSwitchInputs( uint32_t opIndex, bool needed )
 {
 	if( needed )
 	{
@@ -1162,7 +1413,7 @@ void AnimationNetworkInstance::MarkSwitchInputs( uint32_t opIndex, bool needed )
 	}
 }
 
-void AnimationNetworkInstance::MarkRandomSwitchInputs( uint32_t opIndex, bool needed )
+void detail::AnimationNetworkInstanceImpl::MarkRandomSwitchInputs( uint32_t opIndex, bool needed )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	auto& state = m_randomStates[op.data];
@@ -1181,7 +1432,7 @@ void AnimationNetworkInstance::MarkRandomSwitchInputs( uint32_t opIndex, bool ne
 
 // Takes the state machine transitions and marks the states that contribute to its pose. Operations are marked in
 // reverse order, so a state machine decides before the state machines nested in its states.
-void AnimationNetworkInstance::MarkStateMachineInputs( uint32_t opIndex, bool needed )
+void detail::AnimationNetworkInstanceImpl::MarkStateMachineInputs( uint32_t opIndex, bool needed )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
@@ -1241,7 +1492,7 @@ void AnimationNetworkInstance::MarkStateMachineInputs( uint32_t opIndex, bool ne
 	}
 }
 
-void AnimationNetworkInstance::MarkBlendSpaceInputs( uint32_t opIndex, bool needed )
+void detail::AnimationNetworkInstanceImpl::MarkBlendSpaceInputs( uint32_t opIndex, bool needed )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
@@ -1270,7 +1521,7 @@ void AnimationNetworkInstance::MarkBlendSpaceInputs( uint32_t opIndex, bool need
 	}
 }
 
-bool AnimationNetworkInstance::IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex )
+bool detail::AnimationNetworkInstanceImpl::IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex )
 {
 	const auto& compiled = *m_compiled;
 	const auto& transition = compiled.transitions[transitionIndex];
@@ -1308,7 +1559,7 @@ bool AnimationNetworkInstance::IsTransitionSatisfied( uint32_t machineIndex, uin
 }
 
 // Makes a state the current state: restarts its animations and adds a layer fading it in over the duration
-void AnimationNetworkInstance::EnterState( uint32_t machineIndex, uint32_t stateIndex, float duration, uint32_t transition )
+void detail::AnimationNetworkInstanceImpl::EnterState( uint32_t machineIndex, uint32_t stateIndex, float duration, uint32_t transition )
 {
 	const auto& compiled = *m_compiled;
 	const auto& machine = compiled.stateMachines[machineIndex];
@@ -1349,7 +1600,7 @@ void AnimationNetworkInstance::EnterState( uint32_t machineIndex, uint32_t state
 	layers[state.layerCount++] = { stateIndex, 0.f, duration, transition };
 }
 
-uint32_t AnimationNetworkInstance::GetTopLayerInput( uint32_t opIndex ) const
+uint32_t detail::AnimationNetworkInstanceImpl::GetTopLayerInput( uint32_t opIndex ) const
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
@@ -1358,40 +1609,40 @@ uint32_t AnimationNetworkInstance::GetTopLayerInput( uint32_t opIndex ) const
 	return compiled.switchInputs[op.firstInput + layers[state.layerCount - 1].state];
 }
 
-bool AnimationNetworkInstance::InputCycles( uint32_t inputOpIndex ) const
+bool detail::AnimationNetworkInstanceImpl::InputCycles( uint32_t inputOpIndex ) const
 {
 	return ( m_opFlags[inputOpIndex] & OP_CYCLED ) != 0;
 }
 
-bool AnimationNetworkInstance::SampleCycles( uint32_t opIndex )
+bool detail::AnimationNetworkInstanceImpl::SampleCycles( uint32_t opIndex )
 {
 	return m_playheads[m_compiled->poseOps[opIndex].data].cycled;
 }
 
-bool AnimationNetworkInstance::NeverCycles( uint32_t /*opIndex*/ ) // NOLINT(readability-convert-member-functions-to-static): called through a member function pointer
+bool detail::AnimationNetworkInstanceImpl::NeverCycles( uint32_t /*opIndex*/ ) // NOLINT(readability-convert-member-functions-to-static): called through a member function pointer
 {
 	return false;
 }
 
-bool AnimationNetworkInstance::BlendCycles( uint32_t opIndex )
+bool detail::AnimationNetworkInstanceImpl::BlendCycles( uint32_t opIndex )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	// The cycle signal comes from the input with the larger contribution
 	return InputCycles( Clamp01( m_floats[op.floatSlot] ) < HALF ? op.inputs[0] : op.inputs[1] );
 }
 
-bool AnimationNetworkInstance::AdditiveBlendCycles( uint32_t opIndex )
+bool detail::AnimationNetworkInstanceImpl::AdditiveBlendCycles( uint32_t opIndex )
 {
 	return InputCycles( m_compiled->poseOps[opIndex].inputs[0] );
 }
 
-bool AnimationNetworkInstance::SelectionCycles( uint32_t opIndex )
+bool detail::AnimationNetworkInstanceImpl::SelectionCycles( uint32_t opIndex )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	return InputCycles( m_compiled->switchInputs[op.firstInput + m_opSelections[opIndex]] );
 }
 
-bool AnimationNetworkInstance::RandomSwitchCycles( uint32_t opIndex )
+bool detail::AnimationNetworkInstanceImpl::RandomSwitchCycles( uint32_t opIndex )
 {
 	const bool cycled = SelectionCycles( opIndex );
 	if( cycled )
@@ -1402,14 +1653,14 @@ bool AnimationNetworkInstance::RandomSwitchCycles( uint32_t opIndex )
 	return cycled;
 }
 
-bool AnimationNetworkInstance::StateMachineCycles( uint32_t opIndex )
+bool detail::AnimationNetworkInstanceImpl::StateMachineCycles( uint32_t opIndex )
 {
 	return InputCycles( GetTopLayerInput( opIndex ) );
 }
 
 // Returns the index within its node of the animation with the largest contribution to a blend space; ties go to the
 // later contributor
-uint32_t AnimationNetworkInstance::GetBlendSpaceDominantEntry( uint32_t blendIndex ) const
+uint32_t detail::AnimationNetworkInstanceImpl::GetBlendSpaceDominantEntry( uint32_t blendIndex ) const
 {
 	const auto& contributors = m_blendSpaceStates[blendIndex].contributors;
 	const auto* dominant = contributors.begin();
@@ -1423,7 +1674,7 @@ uint32_t AnimationNetworkInstance::GetBlendSpaceDominantEntry( uint32_t blendInd
 	return dominant->entry;
 }
 
-bool AnimationNetworkInstance::BlendSpaceCycles( uint32_t opIndex )
+bool detail::AnimationNetworkInstanceImpl::BlendSpaceCycles( uint32_t opIndex )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	if( m_compiled->blendSpaces[op.data].additive )
@@ -1441,7 +1692,7 @@ bool AnimationNetworkInstance::BlendSpaceCycles( uint32_t opIndex )
 
 // A synchronized node finishes when its phase reaches the end; otherwise it finishes with the animation that has the
 // largest contribution
-bool AnimationNetworkInstance::IsBlendSpaceFinished( uint32_t blendIndex ) const
+bool detail::AnimationNetworkInstanceImpl::IsBlendSpaceFinished( uint32_t blendIndex ) const
 {
 	const auto& compiled = *m_compiled;
 	const auto& info = compiled.blendSpaces[blendIndex];
@@ -1454,7 +1705,7 @@ bool AnimationNetworkInstance::IsBlendSpaceFinished( uint32_t blendIndex ) const
 }
 
 // Blends the contributing animations: the first two by their relative weights, then the third one by its weight
-void AnimationNetworkInstance::ExecuteBlendSpace( uint32_t opIndex )
+void detail::AnimationNetworkInstanceImpl::ExecuteBlendSpace( uint32_t opIndex )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
@@ -1489,7 +1740,7 @@ void AnimationNetworkInstance::ExecuteBlendSpace( uint32_t opIndex )
 
 // Blends the differences of the contributing animations to their base poses like ExecuteBlendSpace blends the
 // animations, and adds the result to the pose input, scaled by alpha and the bone weights
-void AnimationNetworkInstance::ExecuteAdditiveBlendSpace( uint32_t opIndex )
+void detail::AnimationNetworkInstanceImpl::ExecuteAdditiveBlendSpace( uint32_t opIndex )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
@@ -1542,7 +1793,7 @@ void AnimationNetworkInstance::ExecuteAdditiveBlendSpace( uint32_t opIndex )
 
 // The scalar curve part of ExecuteAdditiveBlendSpace: the differences of the values of the contributing animations to
 // the values of their base poses are blended and added to the values of the pose input
-void AnimationNetworkInstance::ExecuteAdditiveBlendSpaceCurves( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha )
+void detail::AnimationNetworkInstanceImpl::ExecuteAdditiveBlendSpaceCurves( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
@@ -1591,7 +1842,7 @@ void AnimationNetworkInstance::ExecuteAdditiveBlendSpaceCurves( uint32_t opIndex
 	}
 }
 
-uint32_t AnimationNetworkInstance::FindBlendSpace( uint32_t graphIndex, uint32_t nodeIndex, uint32_t dimensions ) const
+uint32_t detail::AnimationNetworkInstanceImpl::FindBlendSpace( uint32_t graphIndex, uint32_t nodeIndex, uint32_t dimensions ) const
 {
 	if( !IsValid() || !m_updated )
 	{
@@ -1608,7 +1859,7 @@ uint32_t AnimationNetworkInstance::FindBlendSpace( uint32_t graphIndex, uint32_t
 	return can::NO_INDEX;
 }
 
-void AnimationNetworkInstance::ExecuteStateMachine( uint32_t opIndex )
+void detail::AnimationNetworkInstanceImpl::ExecuteStateMachine( uint32_t opIndex )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
@@ -1637,28 +1888,28 @@ void AnimationNetworkInstance::ExecuteStateMachine( uint32_t opIndex )
 	m_opOutputs[opIndex] = op.outputSlot;
 }
 
-void AnimationNetworkInstance::ExecuteRestPose( uint32_t opIndex )
+void detail::AnimationNetworkInstanceImpl::ExecuteRestPose( uint32_t opIndex )
 {
 	m_opOutputs[opIndex] = detail::REST_POSE_SLOT;
 }
 
-void AnimationNetworkInstance::ExecuteSelection( uint32_t opIndex )
+void detail::AnimationNetworkInstanceImpl::ExecuteSelection( uint32_t opIndex )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	PassThrough( opIndex, m_compiled->switchInputs[op.firstInput + m_opSelections[opIndex]] );
 }
 
-Transform* AnimationNetworkInstance::GetPoseSlot( uint32_t slot ) const
+Transform* detail::AnimationNetworkInstanceImpl::GetPoseSlot( uint32_t slot ) const
 {
 	return m_poseSlots + static_cast<size_t>( slot ) * m_compiled->boneCount;
 }
 
-float* AnimationNetworkInstance::GetCurveSlot( uint32_t slot )
+float* detail::AnimationNetworkInstanceImpl::GetCurveSlot( uint32_t slot )
 {
 	return m_curveSlots.data() + static_cast<size_t>( slot ) * m_scalarCurveCount;
 }
 
-const Transform* AnimationNetworkInstance::GetSlotTransforms( uint32_t slot ) const
+const Transform* detail::AnimationNetworkInstanceImpl::GetSlotTransforms( uint32_t slot ) const
 {
 	if( slot == detail::REST_POSE_SLOT )
 	{
@@ -1667,47 +1918,47 @@ const Transform* AnimationNetworkInstance::GetSlotTransforms( uint32_t slot ) co
 	return GetPoseSlot( slot );
 }
 
-const float* AnimationNetworkInstance::GetSlotCurves( uint32_t slot ) const
+const float* detail::AnimationNetworkInstanceImpl::GetSlotCurves( uint32_t slot ) const
 {
 	return slot == detail::REST_POSE_SLOT ? m_restCurves.data() : m_curveSlots.data() + static_cast<size_t>( slot ) * m_scalarCurveCount;
 }
 
-const Transform* AnimationNetworkInstance::GetOutputTransforms( uint32_t opIndex ) const
+const Transform* detail::AnimationNetworkInstanceImpl::GetOutputTransforms( uint32_t opIndex ) const
 {
 	return GetSlotTransforms( m_opOutputs[opIndex] );
 }
 
-const float* AnimationNetworkInstance::GetOutputCurves( uint32_t opIndex ) const
+const float* detail::AnimationNetworkInstanceImpl::GetOutputCurves( uint32_t opIndex ) const
 {
 	return GetSlotCurves( m_opOutputs[opIndex] );
 }
 
-const float* AnimationNetworkInstance::GetBoneWeights( uint32_t opIndex ) const
+const float* detail::AnimationNetworkInstanceImpl::GetBoneWeights( uint32_t opIndex ) const
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	return op.boneWeights == can::NO_INDEX ? nullptr : m_compiled->boneWeights + op.boneWeights * m_compiled->GetWeightStride();
 }
 
-float AnimationNetworkInstance::GetExtraCurveWeight( uint32_t opIndex ) const
+float detail::AnimationNetworkInstanceImpl::GetExtraCurveWeight( uint32_t opIndex ) const
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	return op.boneWeights == can::NO_INDEX ? 1.f : m_compiled->curveDefaultWeights[op.boneWeights];
 }
 
 // Uses the output of an input operation as the output of an operation
-void AnimationNetworkInstance::PassThrough( uint32_t opIndex, uint32_t inputOpIndex )
+void detail::AnimationNetworkInstanceImpl::PassThrough( uint32_t opIndex, uint32_t inputOpIndex )
 {
 	m_opOutputs[opIndex] = m_opOutputs[inputOpIndex];
 }
 
-void AnimationNetworkInstance::ExecuteSample( uint32_t opIndex )
+void detail::AnimationNetworkInstanceImpl::ExecuteSample( uint32_t opIndex )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	SampleAnimation( op.data, GetPoseSlot( op.outputSlot ), GetCurveSlot( op.outputSlot ) );
 	m_opOutputs[opIndex] = op.outputSlot;
 }
 
-void AnimationNetworkInstance::ExecuteBlend( uint32_t opIndex )
+void detail::AnimationNetworkInstanceImpl::ExecuteBlend( uint32_t opIndex )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
@@ -1744,7 +1995,7 @@ void AnimationNetworkInstance::ExecuteBlend( uint32_t opIndex )
 	m_opOutputs[opIndex] = op.outputSlot;
 }
 
-void AnimationNetworkInstance::ExecuteAdditiveBlend( uint32_t opIndex )
+void detail::AnimationNetworkInstanceImpl::ExecuteAdditiveBlend( uint32_t opIndex )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
@@ -1777,7 +2028,7 @@ void AnimationNetworkInstance::ExecuteAdditiveBlend( uint32_t opIndex )
 	m_opOutputs[opIndex] = op.outputSlot;
 }
 
-void AnimationNetworkInstance::SampleAnimation( uint32_t sampleIndex, Transform* output, float* curves )
+void detail::AnimationNetworkInstanceImpl::SampleAnimation( uint32_t sampleIndex, Transform* output, float* curves )
 {
 	const auto& compiled = *m_compiled;
 	const auto& sample = compiled.samples[sampleIndex];
@@ -1810,7 +2061,7 @@ void AnimationNetworkInstance::SampleAnimation( uint32_t sampleIndex, Transform*
 	}
 }
 
-float AnimationNetworkInstance::GetSampleTime( uint32_t sampleIndex ) const
+float detail::AnimationNetworkInstanceImpl::GetSampleTime( uint32_t sampleIndex ) const
 {
 	const auto& sample = m_compiled->samples[sampleIndex];
 	if( !sample.timeConnected )
@@ -1821,7 +2072,7 @@ float AnimationNetworkInstance::GetSampleTime( uint32_t sampleIndex ) const
 }
 
 // Position of a sample in its animation, from 0 at the start to 1 at the end
-float AnimationNetworkInstance::GetSamplePhase( uint32_t sampleIndex ) const
+float detail::AnimationNetworkInstanceImpl::GetSamplePhase( uint32_t sampleIndex ) const
 {
 	const auto& sample = m_compiled->samples[sampleIndex];
 	if( !sample.timeConnected && m_playheads[sampleIndex].ended )
@@ -1833,7 +2084,7 @@ float AnimationNetworkInstance::GetSamplePhase( uint32_t sampleIndex ) const
 
 // Among the active members of each sync group, a Leader wins over a WeightedLeader, which wins over a Follower; a
 // larger weight wins within a role and ties go to the first sample
-void AnimationNetworkInstance::ChooseSyncLeaders()
+void detail::AnimationNetworkInstanceImpl::ChooseSyncLeaders()
 {
 	const auto& compiled = *m_compiled;
 	for( uint32_t g = 0; g < compiled.syncGroupCount; ++g )
@@ -1864,7 +2115,7 @@ void AnimationNetworkInstance::ChooseSyncLeaders()
 
 // Chooses the leader of each sync group among the members that contribute to the pose and moves the playheads of the
 // other members to the phase of the leader
-void AnimationNetworkInstance::SynchronizeGroups()
+void detail::AnimationNetworkInstanceImpl::SynchronizeGroups()
 {
 	const auto& compiled = *m_compiled;
 	if( compiled.syncGroupCount == 0 )
@@ -1911,7 +2162,7 @@ void AnimationNetworkInstance::SynchronizeGroups()
 }
 
 // Moves the playhead of a sample to the phase of the leader of its group, replacing the advance by its own speed
-void AnimationNetworkInstance::FollowLeader( uint32_t sampleIndex, float phase, bool leaderCycled )
+void detail::AnimationNetworkInstanceImpl::FollowLeader( uint32_t sampleIndex, float phase, bool leaderCycled )
 {
 	const auto& sample = m_compiled->samples[sampleIndex];
 	auto& playhead = m_playheads[sampleIndex];
@@ -1934,22 +2185,22 @@ void AnimationNetworkInstance::FollowLeader( uint32_t sampleIndex, float phase, 
 	playhead.time = ended ? sample.duration : phase * sample.duration;
 }
 
-const detail::RuntimeAnimationData& AnimationNetworkInstance::GetRuntimeData( const RuntimeAnimation& animation )
+const detail::RuntimeAnimationData& detail::AnimationNetworkInstanceImpl::GetRuntimeData( const RuntimeAnimation& animation )
 {
-	return *animation.m_data;
+	return detail::NetworkAccess::GetRuntimeData( animation );
 }
 
-detail::RuntimeNodeState* AnimationNetworkInstance::GetRuntimeNode( uint32_t node )
-{
-	return IsValid() && node < m_runtimeNodes.size() ? &m_runtimeNodes[node] : nullptr;
-}
-
-const detail::RuntimeNodeState* AnimationNetworkInstance::GetRuntimeNode( uint32_t node ) const
+detail::RuntimeNodeState* detail::AnimationNetworkInstanceImpl::GetRuntimeNode( uint32_t node )
 {
 	return IsValid() && node < m_runtimeNodes.size() ? &m_runtimeNodes[node] : nullptr;
 }
 
-uint32_t AnimationNetworkInstance::FindRuntimeAnimationNode( std::string_view name ) const
+const detail::RuntimeNodeState* detail::AnimationNetworkInstanceImpl::GetRuntimeNode( uint32_t node ) const
+{
+	return IsValid() && node < m_runtimeNodes.size() ? &m_runtimeNodes[node] : nullptr;
+}
+
+uint32_t detail::AnimationNetworkInstanceImpl::FindRuntimeAnimationNode( std::string_view name ) const
 {
 	if( !m_compiled )
 	{
@@ -1965,7 +2216,7 @@ uint32_t AnimationNetworkInstance::FindRuntimeAnimationNode( std::string_view na
 	return INVALID_RUNTIME_NODE;
 }
 
-bool AnimationNetworkInstance::PlayRuntimeAnimation( uint32_t node, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings )
+bool detail::AnimationNetworkInstanceImpl::PlayRuntimeAnimation( uint32_t node, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings )
 {
 	auto* state = GetRuntimeNode( node );
 	if( state == nullptr || animation == nullptr )
@@ -1983,7 +2234,7 @@ bool AnimationNetworkInstance::PlayRuntimeAnimation( uint32_t node, const std::s
 	return true;
 }
 
-bool AnimationNetworkInstance::StopRuntimeAnimation( uint32_t node, float blendOutTime )
+bool detail::AnimationNetworkInstanceImpl::StopRuntimeAnimation( uint32_t node, float blendOutTime )
 {
 	auto* state = GetRuntimeNode( node );
 	if( state == nullptr )
@@ -1996,7 +2247,7 @@ bool AnimationNetworkInstance::StopRuntimeAnimation( uint32_t node, float blendO
 	return true;
 }
 
-bool AnimationNetworkInstance::StopRuntimeAnimation( uint32_t node )
+bool detail::AnimationNetworkInstanceImpl::StopRuntimeAnimation( uint32_t node )
 {
 	auto* state = GetRuntimeNode( node );
 	if( state == nullptr )
@@ -2009,14 +2260,14 @@ bool AnimationNetworkInstance::StopRuntimeAnimation( uint32_t node )
 	return true;
 }
 
-bool AnimationNetworkInstance::IsRuntimeAnimationPlaying( uint32_t node ) const
+bool detail::AnimationNetworkInstanceImpl::IsRuntimeAnimationPlaying( uint32_t node ) const
 {
 	const auto* state = GetRuntimeNode( node );
 	return state != nullptr && ( state->command == detail::RuntimeNodeState::Command::Play || state->slotCount > 0 );
 }
 
 // Applies the Play and Stop calls made since the last update
-void AnimationNetworkInstance::ApplyRuntimeCommands()
+void detail::AnimationNetworkInstanceImpl::ApplyRuntimeCommands()
 {
 	for( uint32_t n = 0; n < m_runtimeNodes.size(); ++n )
 	{
@@ -2042,7 +2293,7 @@ void AnimationNetworkInstance::ApplyRuntimeCommands()
 }
 
 // Starts the pending animation of a node: the animations the node plays fade out while it fades in
-void AnimationNetworkInstance::StartRuntimeAnimation( uint32_t nodeIndex )
+void detail::AnimationNetworkInstanceImpl::StartRuntimeAnimation( uint32_t nodeIndex )
 {
 	auto& node = m_runtimeNodes[nodeIndex];
 	const auto settings = node.pendingSettings;
@@ -2107,7 +2358,7 @@ void AnimationNetworkInstance::StartRuntimeAnimation( uint32_t nodeIndex )
 
 // Adds the scalar curves of a runtime animation that the instance doesn't have yet, and finds the instance indices of
 // all scalar curves the animation adds
-void AnimationNetworkInstance::AddScalarCurves( detail::RuntimeSlot& slot )
+void detail::AnimationNetworkInstanceImpl::AddScalarCurves( detail::RuntimeSlot& slot )
 {
 	const auto& data = GetRuntimeData( *slot.animation );
 	const auto networkCount = m_compiled->scalarCurveCount;
@@ -2145,7 +2396,7 @@ void AnimationNetworkInstance::AddScalarCurves( detail::RuntimeSlot& slot )
 
 // An animation that animates every bone and scalar curve of the instance hides the pose input of its node at full
 // weight
-bool AnimationNetworkInstance::CoversPose( const detail::RuntimeSlot& slot ) const
+bool detail::AnimationNetworkInstanceImpl::CoversPose( const detail::RuntimeSlot& slot ) const
 {
 	const auto& data = GetRuntimeData( *slot.animation );
 	// The scalar curves an animation adds are different from each other, and the instance has all of them
@@ -2154,7 +2405,7 @@ bool AnimationNetworkInstance::CoversPose( const detail::RuntimeSlot& slot ) con
 
 // Fades an animation out along a curve over a time, from its current weight; an animation fading out that reaches 0
 // sooner keeps doing so
-void AnimationNetworkInstance::StopRuntimeSlot( detail::RuntimeSlot& slot, float time, BlendCurve curve )
+void detail::AnimationNetworkInstanceImpl::StopRuntimeSlot( detail::RuntimeSlot& slot, float time, BlendCurve curve )
 {
 	if( !slot.stopping )
 	{
@@ -2184,7 +2435,7 @@ void AnimationNetworkInstance::StopRuntimeSlot( detail::RuntimeSlot& slot, float
 
 // Removes an animation from a node at once. It leaves its ranges, and the instance keeps the animation until the
 // events of the update are reported.
-void AnimationNetworkInstance::DropRuntimeSlot( detail::RuntimeNodeState& node, uint32_t slotIndex )
+void detail::AnimationNetworkInstanceImpl::DropRuntimeSlot( detail::RuntimeNodeState& node, uint32_t slotIndex )
 {
 	auto& slot = *( node.slots.data() + slotIndex );
 	if( GetRuntimeData( *slot.animation ).markers )
@@ -2253,7 +2504,7 @@ float GetRuntimeSlotWeight( const detail::RuntimeSlot& slot, float duration )
 }
 
 // Advances the runtime animations and decides their weights over the pose inputs of their nodes
-void AnimationNetworkInstance::AdvanceRuntimeAnimations( float deltaTime )
+void detail::AnimationNetworkInstanceImpl::AdvanceRuntimeAnimations( float deltaTime )
 {
 	for( auto& node : m_runtimeNodes )
 	{
@@ -2269,7 +2520,7 @@ void AnimationNetworkInstance::AdvanceRuntimeAnimations( float deltaTime )
 }
 
 // Releases the animations that have faded out, once their events are reported
-void AnimationNetworkInstance::ReleaseRuntimeSlots()
+void detail::AnimationNetworkInstanceImpl::ReleaseRuntimeSlots()
 {
 	for( auto& node : m_runtimeNodes )
 	{
@@ -2295,7 +2546,7 @@ void AnimationNetworkInstance::ReleaseRuntimeSlots()
 // The input of a RuntimeAnimation node contributes where the animations don't cover it. Animations that animate the
 // whole pose hide the input by their weight; the others only replace a part of it, so the input keeps its weight for
 // the markers of its animations.
-void AnimationNetworkInstance::MarkRuntimeAnimationInputs( uint32_t opIndex, bool needed )
+void detail::AnimationNetworkInstanceImpl::MarkRuntimeAnimationInputs( uint32_t opIndex, bool needed )
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	auto& node = m_runtimeNodes[op.data];
@@ -2317,13 +2568,13 @@ void AnimationNetworkInstance::MarkRuntimeAnimationInputs( uint32_t opIndex, boo
 	}
 }
 
-bool AnimationNetworkInstance::RuntimeAnimationCycles( uint32_t opIndex )
+bool detail::AnimationNetworkInstanceImpl::RuntimeAnimationCycles( uint32_t opIndex )
 {
 	// Runtime animations never finish a cycle of the network
 	return InputCycles( m_compiled->poseOps[opIndex].inputs[0] );
 }
 
-void AnimationNetworkInstance::ExecuteRuntimeAnimation( uint32_t opIndex )
+void detail::AnimationNetworkInstanceImpl::ExecuteRuntimeAnimation( uint32_t opIndex )
 {
 	const auto& compiled = *m_compiled;
 	const auto& op = compiled.poseOps[opIndex];
@@ -2365,7 +2616,7 @@ void AnimationNetworkInstance::ExecuteRuntimeAnimation( uint32_t opIndex )
 }
 
 // Blends the bones and scalar curves a runtime animation animates towards their values in the animation
-void AnimationNetworkInstance::ApplyRuntimeSlot( detail::RuntimeSlot& slot, float weight, Transform* output, float* curves )
+void detail::AnimationNetworkInstanceImpl::ApplyRuntimeSlot( detail::RuntimeSlot& slot, float weight, Transform* output, float* curves )
 {
 	const auto& data = GetRuntimeData( *slot.animation );
 	const float time = slot.time;
@@ -2400,7 +2651,7 @@ void AnimationNetworkInstance::ApplyRuntimeSlot( detail::RuntimeSlot& slot, floa
 	}
 }
 
-uint32_t AnimationNetworkInstance::GetSwitchSelection( uint32_t opIndex ) const
+uint32_t detail::AnimationNetworkInstanceImpl::GetSwitchSelection( uint32_t opIndex ) const
 {
 	const auto& op = m_compiled->poseOps[opIndex];
 	const float value = m_floats[op.floatSlot];
@@ -2412,7 +2663,7 @@ uint32_t AnimationNetworkInstance::GetSwitchSelection( uint32_t opIndex ) const
 	return static_cast<uint32_t>( std::min( value, static_cast<float>( op.inputCount - 1 ) ) );
 }
 
-void AnimationNetworkInstance::Reroll( uint32_t randomSwitchIndex )
+void detail::AnimationNetworkInstanceImpl::Reroll( uint32_t randomSwitchIndex )
 {
 	const auto& info = m_compiled->randomSwitches[randomSwitchIndex];
 	const float value = static_cast<float>( NextRandom() >> RANDOM_SHIFT ) * RANDOM_SCALE;
@@ -2421,7 +2672,7 @@ void AnimationNetworkInstance::Reroll( uint32_t randomSwitchIndex )
 	m_randomStates[randomSwitchIndex].selected = std::min( static_cast<uint32_t>( selected - thresholds ), info.inputCount - 1 );
 }
 
-detail::SampleEventState* AnimationNetworkInstance::GetEventState( uint32_t sampleIndex ) const
+detail::SampleEventState* detail::AnimationNetworkInstanceImpl::GetEventState( uint32_t sampleIndex ) const
 {
 	if( m_sampleEvents == nullptr || m_compiled->samples[sampleIndex].markerSet == can::NO_INDEX )
 	{
@@ -2431,7 +2682,7 @@ detail::SampleEventState* AnimationNetworkInstance::GetEventState( uint32_t samp
 }
 
 // Prepares the samples with markers for recording how far their playheads move in the update
-void AnimationNetworkInstance::BeginEventTracking()
+void detail::AnimationNetworkInstanceImpl::BeginEventTracking()
 {
 	for( uint32_t i = 0; i < m_compiled->sampleCount; ++i )
 	{
@@ -2452,7 +2703,7 @@ void AnimationNetworkInstance::BeginEventTracking()
 	}
 }
 
-void AnimationNetworkInstance::CollectEvents()
+void detail::AnimationNetworkInstanceImpl::CollectEvents()
 {
 	if( m_sampleEvents != nullptr )
 	{
@@ -2467,7 +2718,7 @@ void AnimationNetworkInstance::CollectEvents()
 	CollectRuntimeEvents();
 }
 
-detail::EventSource AnimationNetworkInstance::GetSampleEventSource( uint32_t sampleIndex )
+detail::EventSource detail::AnimationNetworkInstanceImpl::GetSampleEventSource( uint32_t sampleIndex )
 {
 	const auto& compiled = *m_compiled;
 	const auto& sample = compiled.samples[sampleIndex];
@@ -2486,7 +2737,7 @@ detail::EventSource AnimationNetworkInstance::GetSampleEventSource( uint32_t sam
 	return source;
 }
 
-detail::EventSource AnimationNetworkInstance::GetRuntimeEventSource( const detail::CompiledNetwork& compiled, detail::RuntimeSlot& slot )
+detail::EventSource detail::AnimationNetworkInstanceImpl::GetRuntimeEventSource( const detail::CompiledNetwork& compiled, detail::RuntimeSlot& slot )
 {
 	const auto& data = GetRuntimeData( *slot.animation );
 	detail::EventSource source;
@@ -2517,7 +2768,7 @@ detail::EventSource AnimationNetworkInstance::GetRuntimeEventSource( const detai
 
 // Collects the markers a sample crossed and the ranges it entered and left in the update. Samples that don't
 // contribute to the pose are outside all ranges and cross no markers.
-void AnimationNetworkInstance::CollectSampleEvents( uint32_t sampleIndex )
+void detail::AnimationNetworkInstanceImpl::CollectSampleEvents( uint32_t sampleIndex )
 {
 	const auto& sample = m_compiled->samples[sampleIndex];
 	auto& events = m_sampleEvents[sampleIndex];
@@ -2571,7 +2822,7 @@ void AnimationNetworkInstance::CollectSampleEvents( uint32_t sampleIndex )
 
 // Collects the events of the runtime animations with markers, like CollectSampleEvents. Runtime animations move by
 // their own speed only, so the distance they moved is exact.
-void AnimationNetworkInstance::CollectRuntimeEvents()
+void detail::AnimationNetworkInstanceImpl::CollectRuntimeEvents()
 {
 	for( auto& node : m_runtimeNodes )
 	{
@@ -2618,7 +2869,7 @@ void AnimationNetworkInstance::CollectRuntimeEvents()
 
 // Numbers the crossings of each marker among the events collected for a sample, so that crossings of the same marker by
 // different samples are merged by number
-void AnimationNetworkInstance::NumberMarkerCrossings( size_t firstEvent )
+void detail::AnimationNetworkInstanceImpl::NumberMarkerCrossings( size_t firstEvent )
 {
 	const auto first = m_collectedEvents.begin() + static_cast<std::ptrdiff_t>( firstEvent );
 	for( auto it = first; it != m_collectedEvents.end(); ++it )
@@ -2637,7 +2888,7 @@ void AnimationNetworkInstance::NumberMarkerCrossings( size_t firstEvent )
 // enters and leaves. Looping animations are walked in unwrapped time, where cycle k covers [k * duration, (k + 1) *
 // duration]. A closed start crosses the markers and enters the ranges at the start time. Events get the fraction
 // fractionOffset + fractionScale * (part of the distance moved).
-void AnimationNetworkInstance::WalkMarkers( const detail::EventSource& source, float start, float distance, bool closedStart, float fractionOffset, float fractionScale )
+void detail::AnimationNetworkInstanceImpl::WalkMarkers( const detail::EventSource& source, float start, float distance, bool closedStart, float fractionOffset, float fractionScale )
 {
 	detail::MarkerWalk walk;
 	walk.start = start;
@@ -2667,7 +2918,7 @@ void AnimationNetworkInstance::WalkMarkers( const detail::EventSource& source, f
 	CollectCrossedRanges( source, walk );
 }
 
-void AnimationNetworkInstance::CollectCrossedMarkers( const detail::EventSource& source, const detail::MarkerWalk& walk )
+void detail::AnimationNetworkInstanceImpl::CollectCrossedMarkers( const detail::EventSource& source, const detail::MarkerWalk& walk )
 {
 	for( int step = 0; step < walk.GetCycleCount(); ++step )
 	{
@@ -2690,7 +2941,7 @@ void AnimationNetworkInstance::CollectCrossedMarkers( const detail::EventSource&
 	}
 }
 
-void AnimationNetworkInstance::CollectCrossedRanges( const detail::EventSource& source, const detail::MarkerWalk& walk )
+void detail::AnimationNetworkInstanceImpl::CollectCrossedRanges( const detail::EventSource& source, const detail::MarkerWalk& walk )
 {
 	for( uint32_t r = 0; r < source.rangeCount; ++r )
 	{
@@ -2720,7 +2971,7 @@ void AnimationNetworkInstance::CollectCrossedRanges( const detail::EventSource& 
 }
 
 // Enters the ranges of an animation that contain a time
-void AnimationNetworkInstance::JoinRanges( const detail::EventSource& source, float time, float fraction )
+void detail::AnimationNetworkInstanceImpl::JoinRanges( const detail::EventSource& source, float time, float fraction )
 {
 	for( uint32_t r = 0; r < source.rangeCount; ++r )
 	{
@@ -2733,7 +2984,7 @@ void AnimationNetworkInstance::JoinRanges( const detail::EventSource& source, fl
 }
 
 // Leaves all ranges of an animation
-void AnimationNetworkInstance::ReleaseRanges( const detail::EventSource& source, float fraction )
+void detail::AnimationNetworkInstanceImpl::ReleaseRanges( const detail::EventSource& source, float fraction )
 {
 	for( uint32_t r = 0; r < source.rangeCount; ++r )
 	{
@@ -2742,7 +2993,7 @@ void AnimationNetworkInstance::ReleaseRanges( const detail::EventSource& source,
 }
 
 // Records that an animation entered or left one of its ranges, if that changes whether it is inside
-void AnimationNetworkInstance::SetRangeHeld( const detail::EventSource& source, uint32_t rangeIndex, bool held, float fraction )
+void detail::AnimationNetworkInstanceImpl::SetRangeHeld( const detail::EventSource& source, uint32_t rangeIndex, bool held, float fraction )
 {
 	auto& state = source.held[rangeIndex];
 	if( ( state != 0 ) == held )
@@ -2759,7 +3010,7 @@ void AnimationNetworkInstance::SetRangeHeld( const detail::EventSource& source, 
 }
 
 // Number of samples and runtime animations inside the range of an Enter or Leave event
-uint32_t& AnimationNetworkInstance::GetRangeCount( const detail::EventRecord& event )
+uint32_t& detail::AnimationNetworkInstanceImpl::GetRangeCount( const detail::EventRecord& event )
 {
 	if( event.runtime == nullptr )
 	{
@@ -2777,7 +3028,7 @@ uint32_t& AnimationNetworkInstance::GetRangeCount( const detail::EventRecord& ev
 
 // Turns the collected events into the events listeners receive, in the order they happened: crossings of the same
 // marker are merged, and a range begins when the first animation enters it and ends when the last one leaves it
-void AnimationNetworkInstance::ApplyEvents()
+void detail::AnimationNetworkInstanceImpl::ApplyEvents()
 {
 	m_events.clear();
 	std::stable_sort( m_collectedEvents.begin(), m_collectedEvents.end(), []( const detail::EventRecord& a, const detail::EventRecord& b ) { return a.fraction < b.fraction; } );
@@ -2820,7 +3071,7 @@ void AnimationNetworkInstance::ApplyEvents()
 	m_runtimeRangeCounts.erase( std::remove_if( m_runtimeRangeCounts.begin(), m_runtimeRangeCounts.end(), []( const auto& entry ) { return entry.second == 0; } ), m_runtimeRangeCounts.end() );
 }
 
-void AnimationNetworkInstance::DispatchEvents()
+void detail::AnimationNetworkInstanceImpl::DispatchEvents()
 {
 	if( m_events.empty() || m_listeners.empty() )
 	{
@@ -2874,7 +3125,7 @@ void AnimationNetworkInstance::DispatchEvents()
 	m_listeners.erase( std::remove_if( m_listeners.begin(), m_listeners.end(), []( const auto& listener ) { return listener->removed; } ), m_listeners.end() );
 }
 
-void AnimationNetworkInstance::EndAllRanges()
+void detail::AnimationNetworkInstanceImpl::EndAllRanges()
 {
 	if( !IsValid() || m_dispatching )
 	{
@@ -2906,7 +3157,7 @@ void AnimationNetworkInstance::EndAllRanges()
 	DispatchEvents();
 }
 
-AnimationNetworkInstance::ListenerId AnimationNetworkInstance::AddListener( detail::EventKind kind, MarkerListener markerListener, RangeListener rangeListener )
+AnimationNetworkInstance::ListenerId detail::AnimationNetworkInstanceImpl::AddListener( detail::EventKind kind, MarkerListener markerListener, RangeListener rangeListener )
 {
 	auto listener = std::make_unique<detail::EventListener>();
 	listener->id = m_nextListenerId++;
@@ -2918,7 +3169,7 @@ AnimationNetworkInstance::ListenerId AnimationNetworkInstance::AddListener( deta
 	return id;
 }
 
-bool AnimationNetworkInstance::RemoveListener( detail::EventKind kind, ListenerId id )
+bool detail::AnimationNetworkInstanceImpl::RemoveListener( detail::EventKind kind, ListenerId id )
 {
 	const auto it = std::find_if( m_listeners.begin(), m_listeners.end(), [kind, id]( const auto& listener ) { return listener->id == id && listener->kind == kind && !listener->removed; } );
 	if( it == m_listeners.end() )
@@ -2937,37 +3188,37 @@ bool AnimationNetworkInstance::RemoveListener( detail::EventKind kind, ListenerI
 	return true;
 }
 
-AnimationNetworkInstance::ListenerId AnimationNetworkInstance::AddMarkerListener( MarkerListener listener )
+AnimationNetworkInstance::ListenerId detail::AnimationNetworkInstanceImpl::AddMarkerListener( MarkerListener listener )
 {
 	return AddListener( detail::EventKind::Marker, std::move( listener ), {} );
 }
 
-bool AnimationNetworkInstance::RemoveMarkerListener( ListenerId id )
+bool detail::AnimationNetworkInstanceImpl::RemoveMarkerListener( ListenerId id )
 {
 	return RemoveListener( detail::EventKind::Marker, id );
 }
 
-AnimationNetworkInstance::ListenerId AnimationNetworkInstance::AddRangeBeginListener( RangeListener listener )
+AnimationNetworkInstance::ListenerId detail::AnimationNetworkInstanceImpl::AddRangeBeginListener( RangeListener listener )
 {
 	return AddListener( detail::EventKind::RangeBegin, {}, std::move( listener ) );
 }
 
-bool AnimationNetworkInstance::RemoveRangeBeginListener( ListenerId id )
+bool detail::AnimationNetworkInstanceImpl::RemoveRangeBeginListener( ListenerId id )
 {
 	return RemoveListener( detail::EventKind::RangeBegin, id );
 }
 
-AnimationNetworkInstance::ListenerId AnimationNetworkInstance::AddRangeEndListener( RangeListener listener )
+AnimationNetworkInstance::ListenerId detail::AnimationNetworkInstanceImpl::AddRangeEndListener( RangeListener listener )
 {
 	return AddListener( detail::EventKind::RangeEnd, {}, std::move( listener ) );
 }
 
-bool AnimationNetworkInstance::RemoveRangeEndListener( ListenerId id )
+bool detail::AnimationNetworkInstanceImpl::RemoveRangeEndListener( ListenerId id )
 {
 	return RemoveListener( detail::EventKind::RangeEnd, id );
 }
 
-uint32_t AnimationNetworkInstance::NextRandom()
+uint32_t detail::AnimationNetworkInstanceImpl::NextRandom()
 {
 	// xorshift32
 	constexpr uint32_t shiftA = 13;
@@ -2979,7 +3230,7 @@ uint32_t AnimationNetworkInstance::NextRandom()
 	return m_random;
 }
 
-AnimationNetworkDebugView AnimationNetworkInstance::GetDebugView()
+void detail::AnimationNetworkInstanceImpl::RecordDebugData()
 {
 	if( m_debug == nullptr && IsValid() )
 	{
@@ -2991,12 +3242,186 @@ AnimationNetworkDebugView AnimationNetworkInstance::GetDebugView()
 		m_debug->edgeEvaluated.resize( compiled.debugEdges.size() );
 		m_debug->machines.resize( compiled.stateMachineCount );
 	}
-	return AnimationNetworkDebugView( this );
+}
+
+AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& network, uint32_t seed ) :
+	m_impl( std::make_unique<detail::AnimationNetworkInstanceImpl>( network, seed ) )
+{
+}
+
+AnimationNetworkInstance::~AnimationNetworkInstance() = default;
+
+AnimationNetworkInstance::AnimationNetworkInstance( AnimationNetworkInstance&& ) noexcept = default;
+
+AnimationNetworkInstance& AnimationNetworkInstance::operator=( AnimationNetworkInstance&& ) noexcept = default;
+
+bool AnimationNetworkInstance::IsValid() const
+{
+	return m_impl != nullptr && m_impl->IsValid();
+}
+
+uint32_t AnimationNetworkInstance::FindParameter( std::string_view name ) const
+{
+	return m_impl != nullptr ? m_impl->FindParameter( name ) : INVALID_PARAMETER;
+}
+
+void AnimationNetworkInstance::SetParameter( uint32_t index, float value )
+{
+	if( m_impl != nullptr )
+	{
+		m_impl->SetParameter( index, value );
+	}
+}
+
+float AnimationNetworkInstance::GetParameter( uint32_t index ) const
+{
+	return m_impl != nullptr ? m_impl->GetParameter( index ) : 0.f;
+}
+
+uint32_t AnimationNetworkInstance::FindSignal( std::string_view name ) const
+{
+	return m_impl != nullptr ? m_impl->FindSignal( name ) : INVALID_SIGNAL;
+}
+
+void AnimationNetworkInstance::TriggerSignal( uint32_t index, float argument0, float argument1, float argument2 )
+{
+	if( m_impl != nullptr )
+	{
+		m_impl->TriggerSignal( index, argument0, argument1, argument2 );
+	}
+}
+
+void AnimationNetworkInstance::Update( float deltaTime )
+{
+	if( m_impl != nullptr )
+	{
+		m_impl->Update( deltaTime );
+	}
+}
+
+bool AnimationNetworkInstance::Evaluate()
+{
+	return m_impl != nullptr ? m_impl->Evaluate() : false;
+}
+
+float AnimationNetworkInstance::GetTime() const
+{
+	return m_impl != nullptr ? m_impl->GetTime() : 0.f;
+}
+
+uint32_t AnimationNetworkInstance::GetBoneCount() const
+{
+	return m_impl != nullptr ? m_impl->GetBoneCount() : 0;
+}
+
+const Transform* AnimationNetworkInstance::GetLocalTransforms() const
+{
+	return m_impl != nullptr ? m_impl->GetLocalTransforms() : nullptr;
+}
+
+void AnimationNetworkInstance::GetPose( SkeletonPose& pose ) const
+{
+	if( m_impl != nullptr )
+	{
+		m_impl->GetPose( pose );
+	}
+}
+
+uint32_t AnimationNetworkInstance::GetScalarCurveCount() const
+{
+	return m_impl != nullptr ? m_impl->GetScalarCurveCount() : 0;
+}
+
+std::string_view AnimationNetworkInstance::GetScalarCurveName( uint32_t index ) const
+{
+	return m_impl != nullptr ? m_impl->GetScalarCurveName( index ) : std::string_view();
+}
+
+AnimationChannelTargetType AnimationNetworkInstance::GetScalarCurveType( uint32_t index ) const
+{
+	return m_impl != nullptr ? m_impl->GetScalarCurveType( index ) : AnimationChannelTargetType::Other;
+}
+
+const float* AnimationNetworkInstance::GetScalarCurveValues() const
+{
+	return m_impl != nullptr ? m_impl->GetScalarCurveValues() : nullptr;
+}
+
+AnimationNetworkInstance::ListenerId AnimationNetworkInstance::AddMarkerListener( MarkerListener listener )
+{
+	return m_impl != nullptr ? m_impl->AddMarkerListener( std::move( listener ) ) : 0;
+}
+
+uint32_t AnimationNetworkInstance::FindRuntimeAnimationNode( std::string_view name ) const
+{
+	return m_impl != nullptr ? m_impl->FindRuntimeAnimationNode( name ) : INVALID_RUNTIME_NODE;
+}
+
+bool AnimationNetworkInstance::PlayRuntimeAnimation( uint32_t node, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings )
+{
+	return m_impl != nullptr ? m_impl->PlayRuntimeAnimation( node, animation, settings ) : false;
+}
+
+bool AnimationNetworkInstance::StopRuntimeAnimation( uint32_t node, float blendOutTime )
+{
+	return m_impl != nullptr ? m_impl->StopRuntimeAnimation( node, blendOutTime ) : false;
+}
+
+bool AnimationNetworkInstance::StopRuntimeAnimation( uint32_t node )
+{
+	return m_impl != nullptr ? m_impl->StopRuntimeAnimation( node ) : false;
+}
+
+bool AnimationNetworkInstance::IsRuntimeAnimationPlaying( uint32_t node ) const
+{
+	return m_impl != nullptr ? m_impl->IsRuntimeAnimationPlaying( node ) : false;
+}
+
+bool AnimationNetworkInstance::RemoveMarkerListener( ListenerId id )
+{
+	return m_impl != nullptr ? m_impl->RemoveMarkerListener( id ) : false;
+}
+
+AnimationNetworkInstance::ListenerId AnimationNetworkInstance::AddRangeBeginListener( RangeListener listener )
+{
+	return m_impl != nullptr ? m_impl->AddRangeBeginListener( std::move( listener ) ) : 0;
+}
+
+bool AnimationNetworkInstance::RemoveRangeBeginListener( ListenerId id )
+{
+	return m_impl != nullptr ? m_impl->RemoveRangeBeginListener( id ) : false;
+}
+
+AnimationNetworkInstance::ListenerId AnimationNetworkInstance::AddRangeEndListener( RangeListener listener )
+{
+	return m_impl != nullptr ? m_impl->AddRangeEndListener( std::move( listener ) ) : 0;
+}
+
+bool AnimationNetworkInstance::RemoveRangeEndListener( ListenerId id )
+{
+	return m_impl != nullptr ? m_impl->RemoveRangeEndListener( id ) : false;
+}
+
+void AnimationNetworkInstance::EndAllRanges()
+{
+	if( m_impl != nullptr )
+	{
+		m_impl->EndAllRanges();
+	}
+}
+
+AnimationNetworkDebugView AnimationNetworkInstance::GetDebugView()
+{
+	if( m_impl != nullptr )
+	{
+		m_impl->RecordDebugData();
+	}
+	return AnimationNetworkDebugView( m_impl.get() );
 }
 
 bool AnimationNetworkDebugView::IsValid() const
 {
-	return m_instance != nullptr && m_instance->IsValid();
+	return m_impl != nullptr && m_impl->IsValid();
 }
 
 uint32_t AnimationNetworkDebugView::GetCurrentState( uint32_t graphIndex, uint32_t nodeIndex ) const
@@ -3005,18 +3430,18 @@ uint32_t AnimationNetworkDebugView::GetCurrentState( uint32_t graphIndex, uint32
 	{
 		return INVALID_STATE;
 	}
-	const auto& compiled = *m_instance->m_compiled;
+	const auto& compiled = *m_impl->m_compiled;
 	for( uint32_t m = 0; m < compiled.stateMachineCount; ++m )
 	{
 		const auto& machine = compiled.stateMachines[m];
 		if( machine.graph == graphIndex && machine.node == nodeIndex )
 		{
-			const auto& state = m_instance->m_stateMachineStates[m];
+			const auto& state = m_impl->m_stateMachineStates[m];
 			if( state.layerCount == 0 )
 			{
 				return INVALID_STATE;
 			}
-			return m_instance->m_stateMachineLayers[static_cast<size_t>( m ) * detail::MAX_STATE_MACHINE_LAYERS + state.layerCount - 1].state;
+			return m_impl->m_stateMachineLayers[static_cast<size_t>( m ) * detail::MAX_STATE_MACHINE_LAYERS + state.layerCount - 1].state;
 		}
 	}
 	return INVALID_STATE;
@@ -3024,7 +3449,7 @@ uint32_t AnimationNetworkDebugView::GetCurrentState( uint32_t graphIndex, uint32
 
 bool AnimationNetworkDebugView::HasData() const
 {
-	return IsValid() && m_instance->m_debug != nullptr && m_instance->m_debug->recorded;
+	return IsValid() && m_impl->m_debug != nullptr && m_impl->m_debug->recorded;
 }
 
 AnimationNetworkDebugView::InputWeight AnimationNetworkDebugView::GetInputWeight( uint32_t graphIndex, uint32_t nodeIndex, uint32_t socket ) const
@@ -3033,7 +3458,7 @@ AnimationNetworkDebugView::InputWeight AnimationNetworkDebugView::GetInputWeight
 	{
 		return {};
 	}
-	const auto& edges = m_instance->m_compiled->debugEdges;
+	const auto& edges = m_impl->m_compiled->debugEdges;
 	const detail::DebugEdge key = { graphIndex, nodeIndex, socket };
 	const auto it = std::lower_bound( edges.begin(), edges.end(), key );
 	if( it == edges.end() || !( *it == key ) )
@@ -3041,18 +3466,18 @@ AnimationNetworkDebugView::InputWeight AnimationNetworkDebugView::GetInputWeight
 		return {};
 	}
 	const auto index = static_cast<size_t>( it - edges.begin() );
-	const auto& debug = *m_instance->m_debug;
+	const auto& debug = *m_impl->m_debug;
 	return { debug.edgeWeights[index], debug.edgeEvaluated[index] != 0 };
 }
 
 bool AnimationNetworkDebugView::GetStateMachineState( uint32_t graphIndex, uint32_t nodeIndex, StateMachineState& state ) const
 {
 	static_assert( MAX_STATE_MACHINE_LAYERS == detail::MAX_STATE_MACHINE_LAYERS, "The public and internal layer limits must match" );
-	if( !IsValid() || !m_instance->m_updated )
+	if( !IsValid() || !m_impl->m_updated )
 	{
 		return false;
 	}
-	const auto& compiled = *m_instance->m_compiled;
+	const auto& compiled = *m_impl->m_compiled;
 	for( uint32_t m = 0; m < compiled.stateMachineCount; ++m )
 	{
 		const auto& machine = compiled.stateMachines[m];
@@ -3060,8 +3485,8 @@ bool AnimationNetworkDebugView::GetStateMachineState( uint32_t graphIndex, uint3
 		{
 			continue;
 		}
-		const auto& machineState = m_instance->m_stateMachineStates[m];
-		const auto* layers = m_instance->m_stateMachineLayers + static_cast<size_t>( m ) * detail::MAX_STATE_MACHINE_LAYERS;
+		const auto& machineState = m_impl->m_stateMachineStates[m];
+		const auto* layers = m_impl->m_stateMachineLayers + static_cast<size_t>( m ) * detail::MAX_STATE_MACHINE_LAYERS;
 		state = {};
 		state.layerCount = machineState.layerCount;
 		for( uint32_t i = 0; i < machineState.layerCount; ++i )
@@ -3072,10 +3497,10 @@ bool AnimationNetworkDebugView::GetStateMachineState( uint32_t graphIndex, uint3
 			target.transition = layer.transition == can::NO_INDEX ? INVALID_TRANSITION : compiled.transitions[layer.transition].fileIndex;
 			target.progress = layer.progress;
 		}
-		state.weight = machineState.active ? m_instance->m_opWeights[machine.poseOp] : 0.f;
-		if( m_instance->m_debug != nullptr )
+		state.weight = machineState.active ? m_impl->m_opWeights[machine.poseOp] : 0.f;
+		if( m_impl->m_debug != nullptr )
 		{
-			const auto& record = m_instance->m_debug->machines[m];
+			const auto& record = m_impl->m_debug->machines[m];
 			state.lastTransition = record.lastTransition;
 			state.transitionCount = record.transitionCount;
 		}
@@ -3090,13 +3515,13 @@ bool AnimationNetworkDebugView::IsSyncLeader( uint32_t graphIndex, uint32_t node
 	{
 		return false;
 	}
-	const auto& compiled = *m_instance->m_compiled;
+	const auto& compiled = *m_impl->m_compiled;
 	for( uint32_t i = 0; i < compiled.sampleCount; ++i )
 	{
 		const auto& sample = compiled.samples[i];
 		if( sample.graph == graphIndex && sample.node == nodeIndex )
 		{
-			return sample.syncGroup != can::NO_INDEX && m_instance->m_syncGroups[sample.syncGroup].leader == i;
+			return sample.syncGroup != can::NO_INDEX && m_impl->m_syncGroups[sample.syncGroup].leader == i;
 		}
 	}
 	return false;
@@ -3104,50 +3529,50 @@ bool AnimationNetworkDebugView::IsSyncLeader( uint32_t graphIndex, uint32_t node
 
 bool AnimationNetworkDebugView::GetBlend1DInput( uint32_t graphIndex, uint32_t nodeIndex, float& value, float& target ) const
 {
-	if( m_instance == nullptr )
+	if( m_impl == nullptr )
 	{
 		return false;
 	}
-	const auto index = m_instance->FindBlendSpace( graphIndex, nodeIndex, 1 );
+	const auto index = m_impl->FindBlendSpace( graphIndex, nodeIndex, 1 );
 	if( index == can::NO_INDEX )
 	{
 		return false;
 	}
-	value = m_instance->m_blendSpaceStates[index].x;
-	target = m_instance->m_blendSpaceStates[index].targetX;
+	value = m_impl->m_blendSpaceStates[index].x;
+	target = m_impl->m_blendSpaceStates[index].targetX;
 	return true;
 }
 
 bool AnimationNetworkDebugView::GetBlend2DInput( uint32_t graphIndex, uint32_t nodeIndex, Blend2DInput& input ) const
 {
-	if( m_instance == nullptr )
+	if( m_impl == nullptr )
 	{
 		return false;
 	}
-	const auto index = m_instance->FindBlendSpace( graphIndex, nodeIndex, 2 );
+	const auto index = m_impl->FindBlendSpace( graphIndex, nodeIndex, 2 );
 	if( index == can::NO_INDEX )
 	{
 		return false;
 	}
-	const auto& state = m_instance->m_blendSpaceStates[index];
+	const auto& state = m_impl->m_blendSpaceStates[index];
 	input = { state.x, state.y, state.targetX, state.targetY };
 	return true;
 }
 
 bool AnimationNetworkDebugView::GetSampleState( uint32_t graphIndex, uint32_t nodeIndex, SampleState& state ) const
 {
-	if( !IsValid() || !m_instance->m_updated )
+	if( !IsValid() || !m_impl->m_updated )
 	{
 		return false;
 	}
-	const auto& compiled = *m_instance->m_compiled;
+	const auto& compiled = *m_impl->m_compiled;
 	for( uint32_t i = 0; i < compiled.sampleCount; ++i )
 	{
 		const auto& sample = compiled.samples[i];
 		if( sample.graph == graphIndex && sample.node == nodeIndex )
 		{
-			state.time = m_instance->GetSampleTime( i );
-			state.weight = m_instance->m_opWeights[sample.poseOp];
+			state.time = m_impl->GetSampleTime( i );
+			state.weight = m_impl->m_opWeights[sample.poseOp];
 			return true;
 		}
 	}
@@ -3156,7 +3581,7 @@ bool AnimationNetworkDebugView::GetSampleState( uint32_t graphIndex, uint32_t no
 
 bool AnimationNetworkDebugView::GetRuntimeAnimationState( uint32_t node, RuntimeAnimationState& state ) const
 {
-	const auto* runtime = m_instance == nullptr ? nullptr : m_instance->GetRuntimeNode( node );
+	const auto* runtime = m_impl == nullptr ? nullptr : m_impl->GetRuntimeNode( node );
 	if( runtime == nullptr )
 	{
 		return false;

@@ -12,6 +12,11 @@ namespace cmf
 
 class AnimationNetworkInstance;
 
+namespace detail
+{
+class AnimationNetworkInstanceImpl;
+}
+
 /** @brief Inspects the playback state of an AnimationNetworkInstance, for example to show it in an editor.
 *
 * Get a view with AnimationNetworkInstance::GetDebugView. The view is a small handle that refers to the instance; copy
@@ -196,12 +201,12 @@ public:
 private:
 	friend class AnimationNetworkInstance;
 
-	explicit AnimationNetworkDebugView( const AnimationNetworkInstance* instance ) :
-		m_instance( instance )
+	explicit AnimationNetworkDebugView( const detail::AnimationNetworkInstanceImpl* impl ) :
+		m_impl( impl )
 	{
 	}
 
-	const AnimationNetworkInstance* m_instance = nullptr;
+	const detail::AnimationNetworkInstanceImpl* m_impl = nullptr;
 };
 
 }

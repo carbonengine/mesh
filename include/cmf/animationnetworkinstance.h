@@ -6,39 +6,18 @@
 #include "animationnetwork.h"
 #include "animationnetworkdebugview.h"
 
-#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
-#include <string>
 #include <string_view>
-#include <vector>
 
 namespace cmf
 {
 
 namespace detail
 {
-struct CompiledNetwork;
-struct DebugData;
-struct EventListener;
-enum class EventKind : uint8_t;
-struct EventRecord;
-struct MarkerWalk;
-struct SampleEventState;
-struct Playhead;
-struct RandomSwitchState;
-struct StateMachineState;
-struct StateMachineLayer;
-struct TransitionInfo;
-struct SyncGroupState;
-struct BlendSpaceState;
-struct RuntimeNodeState;
-struct RuntimeSlot;
-struct EventSource;
-struct TriggeredSignal;
-enum class PoseOpType : uint8_t;
+class AnimationNetworkInstanceImpl;
 }
 
 /** @brief A marker crossed by an animation played with a CAM file; see AnimationNetworkInstance::AddMarkerListener.
@@ -120,7 +99,8 @@ public:
 	CARBON_MESH_EXPORT AnimationNetworkInstance( AnimationNetworkInstance&& ) noexcept;
 	CARBON_MESH_EXPORT AnimationNetworkInstance& operator=( AnimationNetworkInstance&& ) noexcept;
 
-	/** @brief Returns true if the instance was created for a ready network that hasn't been reloaded since. */
+	/** @brief Returns true if the instance was created for a ready network that hasn't been reloaded since. An
+	* instance that was moved from is invalid. */
 	[[nodiscard]] CARBON_MESH_EXPORT bool IsValid() const;
 
 	/** @brief Returns the index of a control parameter, or INVALID_PARAMETER. Look up indices once and use them
@@ -391,204 +371,7 @@ public:
 	CARBON_MESH_EXPORT void EndAllRanges();
 
 private:
-	friend class AnimationNetworkDebugView;
-
-	void EvaluateFloats();
-	/** Functions implementing one pose operation type. */
-	struct OperationHandlers
-	{
-		/** Marks the inputs the operation needs; called for all operations, needed or not, in reverse order. */
-		void ( AnimationNetworkInstance::*markInputs )( uint32_t opIndex, bool needed ) = nullptr;
-		/** Returns true if the output of a needed operation finishes an animation cycle in this update; called in
-		* evaluation order. */
-		bool ( AnimationNetworkInstance::*cycles )( uint32_t opIndex ) = nullptr;
-		/** Computes the output of a needed operation. */
-		void ( AnimationNetworkInstance::*execute )( uint32_t opIndex ) = nullptr;
-	};
-
-	static OperationHandlers GetOperationHandlers( detail::PoseOpType type );
-	static const OperationHandlers& GetHandlers( detail::PoseOpType type );
-
-	void AdvancePlayheads( float deltaTime );
-	void AdvancePlayhead( uint32_t sampleIndex, float timeDelta, bool loop );
-	void UpdateBlendSpaces( float deltaTime );
-	void SmoothBlendSpaceInput( uint32_t blendIndex, float deltaTime );
-	void UpdateBlendSpaceWeights( uint32_t blendIndex );
-	void AdvanceSynchronizedBlendSpace( uint32_t blendIndex, float timeDelta, bool loop );
-	void ResetBlendSpace( uint32_t blendIndex );
-	[[nodiscard]] uint32_t GetBlendSpaceDominantEntry( uint32_t blendIndex ) const;
-	[[nodiscard]] uint32_t FindBlendSpace( uint32_t graphIndex, uint32_t nodeIndex, uint32_t dimensions ) const;
-	[[nodiscard]] bool IsBlendSpaceFinished( uint32_t blendIndex ) const;
-	void MarkNeededOperations();
-	void PropagateCycles();
-	void ExecuteOperations();
-	[[nodiscard]] Transform* GetPoseSlot( uint32_t slot ) const;
-	[[nodiscard]] float* GetCurveSlot( uint32_t slot );
-	/** Bone transforms and scalar curve values of the output of an operation. */
-	[[nodiscard]] const Transform* GetOutputTransforms( uint32_t opIndex ) const;
-	[[nodiscard]] const float* GetOutputCurves( uint32_t opIndex ) const;
-	[[nodiscard]] const Transform* GetSlotTransforms( uint32_t slot ) const;
-	[[nodiscard]] const float* GetSlotCurves( uint32_t slot ) const;
-	/** Weight array of an operation with bone weights, or nullptr. */
-	[[nodiscard]] const float* GetBoneWeights( uint32_t opIndex ) const;
-	void MarkInput( uint32_t inputOpIndex, float weight );
-	void MarkOpInput( uint32_t opIndex, uint32_t input, float weight );
-	void MarkSwitchInput( uint32_t opIndex, uint32_t input, float weight );
-	void MarkLink( uint32_t link, float weight );
-	void RecordEdgeWeights();
-	void SynchronizeGroups();
-	void ChooseSyncLeaders();
-	void FollowLeader( uint32_t sampleIndex, float phase, bool leaderCycled );
-	[[nodiscard]] float GetSamplePhase( uint32_t sampleIndex ) const;
-	void PassThrough( uint32_t opIndex, uint32_t inputOpIndex );
-	[[nodiscard]] bool InputCycles( uint32_t inputOpIndex ) const;
-	[[nodiscard]] uint32_t GetTopLayerInput( uint32_t opIndex ) const;
-
-	void MarkNoInputs( uint32_t opIndex, bool needed );
-	void MarkBlendInputs( uint32_t opIndex, bool needed );
-	void MarkAdditiveBlendInputs( uint32_t opIndex, bool needed );
-	void MarkSwitchInputs( uint32_t opIndex, bool needed );
-	void MarkRandomSwitchInputs( uint32_t opIndex, bool needed );
-	void MarkStateMachineInputs( uint32_t opIndex, bool needed );
-	void MarkBlendSpaceInputs( uint32_t opIndex, bool needed );
-	void MarkRuntimeAnimationInputs( uint32_t opIndex, bool needed );
-
-	bool SampleCycles( uint32_t opIndex );
-	bool NeverCycles( uint32_t opIndex );
-	bool BlendCycles( uint32_t opIndex );
-	bool AdditiveBlendCycles( uint32_t opIndex );
-	bool SelectionCycles( uint32_t opIndex );
-	bool RandomSwitchCycles( uint32_t opIndex );
-	bool StateMachineCycles( uint32_t opIndex );
-	bool BlendSpaceCycles( uint32_t opIndex );
-	bool RuntimeAnimationCycles( uint32_t opIndex );
-
-	void ExecuteSample( uint32_t opIndex );
-	void ExecuteRestPose( uint32_t opIndex );
-	void ExecuteBlend( uint32_t opIndex );
-	void ExecuteAdditiveBlend( uint32_t opIndex );
-	void ExecuteSelection( uint32_t opIndex );
-	void ExecuteStateMachine( uint32_t opIndex );
-	void ExecuteBlendSpace( uint32_t opIndex );
-	void ExecuteRuntimeAnimation( uint32_t opIndex );
-	static void ApplyRuntimeSlot( detail::RuntimeSlot& slot, float weight, Transform* output, float* curves );
-	[[nodiscard]] bool CoversPose( const detail::RuntimeSlot& slot ) const;
-	void AddScalarCurves( detail::RuntimeSlot& slot );
-	/** Weight of an operation with bone weights for the scalar curves added by runtime animations, 1 without. */
-	[[nodiscard]] float GetExtraCurveWeight( uint32_t opIndex ) const;
-	void ExecuteAdditiveBlendSpace( uint32_t opIndex );
-	void ExecuteAdditiveBlendSpaceCurves( uint32_t opIndex, float alpha, float secondAlpha, float thirdAlpha );
-	void UpdateStateMachines( float deltaTime );
-	void HandleSignals();
-	void SetSignalArguments( const detail::TriggeredSignal& signal );
-	[[nodiscard]] bool IsSignalConditionSatisfied( const detail::TransitionInfo& transition );
-	[[nodiscard]] bool IsTransitionSatisfied( uint32_t machineIndex, uint32_t transitionIndex );
-	void EnterState( uint32_t machineIndex, uint32_t state, float duration, uint32_t transition );
-	void SampleAnimation( uint32_t sampleIndex, Transform* output, float* curves );
-	[[nodiscard]] detail::SampleEventState* GetEventState( uint32_t sampleIndex ) const;
-	void BeginEventTracking();
-	void CollectEvents();
-	void CollectSampleEvents( uint32_t sampleIndex );
-	void NumberMarkerCrossings( size_t firstEvent );
-	[[nodiscard]] detail::EventSource GetSampleEventSource( uint32_t sampleIndex );
-	[[nodiscard]] static detail::EventSource GetRuntimeEventSource( const detail::CompiledNetwork& compiled, detail::RuntimeSlot& slot );
-	void WalkMarkers( const detail::EventSource& source, float start, float distance, bool closedStart, float fractionOffset, float fractionScale );
-	void CollectCrossedMarkers( const detail::EventSource& source, const detail::MarkerWalk& walk );
-	void CollectCrossedRanges( const detail::EventSource& source, const detail::MarkerWalk& walk );
-	void JoinRanges( const detail::EventSource& source, float time, float fraction );
-	void ReleaseRanges( const detail::EventSource& source, float fraction );
-	void SetRangeHeld( const detail::EventSource& source, uint32_t rangeIndex, bool held, float fraction );
-	[[nodiscard]] uint32_t& GetRangeCount( const detail::EventRecord& event );
-	void ApplyRuntimeCommands();
-	void StartRuntimeAnimation( uint32_t nodeIndex );
-	static void StopRuntimeSlot( detail::RuntimeSlot& slot, float time, BlendCurve curve );
-	void DropRuntimeSlot( detail::RuntimeNodeState& node, uint32_t slotIndex );
-	void AdvanceRuntimeAnimations( float deltaTime );
-	void CollectRuntimeEvents();
-	void ReleaseRuntimeSlots();
-	[[nodiscard]] static const detail::RuntimeAnimationData& GetRuntimeData( const RuntimeAnimation& animation );
-	[[nodiscard]] detail::RuntimeNodeState* GetRuntimeNode( uint32_t node );
-	[[nodiscard]] const detail::RuntimeNodeState* GetRuntimeNode( uint32_t node ) const;
-	void ApplyEvents();
-	void DispatchEvents();
-	ListenerId AddListener( detail::EventKind kind, MarkerListener markerListener, RangeListener rangeListener );
-	bool RemoveListener( detail::EventKind kind, ListenerId id );
-	[[nodiscard]] float GetSampleTime( uint32_t sampleIndex ) const;
-	[[nodiscard]] uint32_t GetSwitchSelection( uint32_t opIndex ) const;
-	void Reroll( uint32_t randomSwitchIndex );
-	uint32_t NextRandom();
-
-	const AnimationNetwork* m_network = nullptr;
-	const detail::CompiledNetwork* m_compiled = nullptr;
-	uint32_t m_loadId = 0;
-	std::unique_ptr<std::byte[]> m_block; // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays): owner of the raw memory block
-	/** Parameter values set by SetParameter; Update copies them to the float slots. */
-	float* m_parameters = nullptr;
-	float* m_floats = nullptr;
-	detail::Playhead* m_playheads = nullptr;
-	CurveEvaluationCache<Vector3>* m_vectorCaches = nullptr;
-	CurveEvaluationCache<Vector4>* m_quaternionCaches = nullptr;
-	detail::RandomSwitchState* m_randomStates = nullptr;
-	detail::StateMachineState* m_stateMachineStates = nullptr;
-	detail::StateMachineLayer* m_stateMachineLayers = nullptr;
-	detail::BlendSpaceState* m_blendSpaceStates = nullptr;
-	/** Pose slot holding the output of each operation: its own slot, the slot of an input it passes through, or
-	* REST_POSE_SLOT. */
-	uint32_t* m_opOutputs = nullptr;
-	uint8_t* m_opFlags = nullptr;
-	/** Switch, RandomSwitch: the input selected by the last Update. */
-	uint32_t* m_opSelections = nullptr;
-	/** Weight of the output of each operation in the pose decided by the last Update. */
-	float* m_opWeights = nullptr;
-	detail::SyncGroupState* m_syncGroups = nullptr;
-	Transform* m_poseSlots = nullptr;
-	/** Number of scalar curves of the instance: the ones of the network, then m_extraCurveNames. */
-	uint32_t m_scalarCurveCount = 0;
-	/** Names and types of the scalar curves that runtime animations added, in the order they were added. */
-	std::vector<std::string> m_extraCurveNames;
-	std::vector<AnimationChannelTargetType> m_extraCurveTypes;
-	/** Scalar curve values of each pose slot, m_scalarCurveCount each. */
-	std::vector<float> m_curveSlots;
-	/** Scalar curve values of the rest pose: m_scalarCurveCount zeros. */
-	std::vector<float> m_restCurves;
-	CurveEvaluationCache<float>* m_floatCurveCaches = nullptr;
-	/** Event tracking state of each sample, or nullptr if the network has no markers. */
-	detail::SampleEventState* m_sampleEvents = nullptr;
-	/** For each range of the marker set of each sample (see detail::SampleInfo::firstRangeState), 1 if the sample is
-	* inside the range. */
-	uint8_t* m_rangeStates = nullptr;
-	/** For each range of the network, the number of samples inside it. */
-	uint32_t* m_rangeCounts = nullptr;
-	/** For each parameter of a referenced network that signal actions set, 1 if an action set it in the current
-	* update. */
-	uint8_t* m_overrides = nullptr;
-	/** Signals triggered since the last Update. */
-	std::vector<detail::TriggeredSignal> m_pendingSignals;
-	/** Signals handled by the last Update. */
-	std::vector<detail::TriggeredSignal> m_signals;
-	/** State of each RuntimeAnimation node of the network. */
-	std::vector<detail::RuntimeNodeState> m_runtimeNodes;
-	/** Number of samples and runtime animations inside each range of runtime animations that don't use the marker sets
-	* of the network, by animation and range index. */
-	std::vector<std::pair<std::pair<const detail::RuntimeAnimationData*, uint32_t>, uint32_t>> m_runtimeRangeCounts;
-	/** Runtime animations dropped in the current update; they are released once their events are reported. */
-	std::vector<std::shared_ptr<const RuntimeAnimation>> m_droppedRuntimeAnimations;
-	/** Events of the current update: collected per sample, then sorted and turned into the events listeners receive. */
-	std::vector<detail::EventRecord> m_collectedEvents;
-	std::vector<detail::EventRecord> m_events;
-	std::vector<std::unique_ptr<detail::EventListener>> m_listeners;
-	ListenerId m_nextListenerId = 1;
-	/** Listeners are being called; removed listeners are erased afterwards. */
-	bool m_dispatching = false;
-	void* m_arena = nullptr;
-	/** Pose slot of the output computed by the last Evaluate call, or can::NO_INDEX before the first one. */
-	uint32_t m_output = can::NO_INDEX;
-	float m_time = 0.f;
-	uint32_t m_random = 0;
-	/** Update has been called at least once, so the operations to evaluate are decided. */
-	bool m_updated = false;
-	/** Debugging data, recorded once GetDebugView was called; nullptr before. */
-	std::unique_ptr<detail::DebugData> m_debug;
+	std::unique_ptr<detail::AnimationNetworkInstanceImpl> m_impl;
 };
 
 }

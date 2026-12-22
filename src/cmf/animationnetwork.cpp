@@ -1441,5 +1441,10 @@ uint32_t NetworkAccess::GetLoadId( const AnimationNetwork& network )
 {
 	return network.m_impl->GetLoadId();
 }
+
+const RuntimeAnimationData& NetworkAccess::GetRuntimeData( const RuntimeAnimation& animation )
+{
+	return *animation.m_data;
+}
 }
 }

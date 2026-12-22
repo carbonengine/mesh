@@ -883,6 +883,8 @@ struct NetworkAccess
 	/** Returns the identifier of the current Load call of a network; instances and runtime animations created before
 	* the network was loaded again are invalid. */
 	static uint32_t GetLoadId( const AnimationNetwork& network );
+	/** Returns the data of a prepared runtime animation. */
+	static const RuntimeAnimationData& GetRuntimeData( const RuntimeAnimation& animation );
 };
 
 /** Checks the syntax of the expressions of a network: Expression nodes, transition expressions and guards and signal

@@ -71,7 +71,7 @@ public:
 
 private:
 	friend class AnimationNetwork;
-	friend class AnimationNetworkInstance;
+	friend struct detail::NetworkAccess;
 
 	explicit RuntimeAnimation( std::unique_ptr<detail::RuntimeAnimationData> data );
 
