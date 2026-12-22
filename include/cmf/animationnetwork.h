@@ -21,9 +21,6 @@ namespace cmf
 
 namespace detail
 {
-struct CompiledNetwork;
-struct LoadedNetwork;
-struct LoadedNetworkFile;
 struct NetworkAccess;
 struct RuntimeAnimationData;
 }
@@ -467,50 +464,11 @@ public:
 	[[nodiscard]] CARBON_MESH_EXPORT bool IsReady() const;
 
 private:
-	struct Problems;
+	class Impl;
 
-	friend class AnimationNetworkInstance;
 	friend struct detail::NetworkAccess;
 
-	void Unload();
-	void CompileIfReady();
-	void AddFileNetworks( uint32_t fileIndex, const can::Networks& networks );
-	void RequestAssets( uint32_t networkIndex );
-	void OnAssetLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cmf::Data* data );
-	void OnMarkersLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cam::MarkerFile* markers );
-	void RequestCmf( uint32_t networkIndex, uint32_t assetIndex, std::string_view path );
-	void OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, const can::Networks* networks );
-	[[nodiscard]] const cmf::Data* GetAssetData( uint32_t networkIndex, uint32_t assetIndex ) const;
-	[[nodiscard]] const cam::MarkerFile* GetAssetMarkers( uint32_t networkIndex, uint32_t assetIndex ) const;
-	[[nodiscard]] const Animation* GetAnimation( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName ) const;
-	[[nodiscard]] uint32_t GetReferencedNetwork( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;
-	[[nodiscard]] std::string GetReferencedNetworkName( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;
-	[[nodiscard]] bool IsPlayable( uint32_t networkIndex ) const;
-	void CollectProblems( std::vector<std::string>* errors, std::vector<std::string>* warnings ) const;
-	void CollectNetworkProblems( uint32_t networkIndex, std::vector<uint32_t>& stack, Problems& problems ) const;
-	void ValidateNode( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
-	void ValidateAnimationReference( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName, const std::string& prefix, std::vector<std::string>& warnings ) const;
-	void ValidateBlendSpace( uint32_t networkIndex, const can::Graph& graph, const can::Node& node, const std::string& prefix, Problems& problems ) const;
-	void ValidateNetworkReference( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
-
-	AnimationAssetLoader* m_loader = nullptr;
-	/** Expires when the network is destroyed, so that late loader callbacks are ignored. */
-	std::shared_ptr<bool> m_aliveToken;
-	/** Identifies the current Load call, so that callbacks for a previously loaded file are ignored. */
-	uint32_t m_loadId = 0;
-	/** Nonzero while assets are requested, so that callbacks invoked during the requests don't compile the network
-	* before all requests are made. */
-	uint32_t m_requestDepth = 0;
-	std::vector<uint8_t> m_file;
-	const can::NetworkData* m_data = nullptr;
-	/** The networks of the loaded file (the root network first) followed by the networks of the referenced files. */
-	std::vector<detail::LoadedNetwork> m_networks;
-	/** The loaded file followed by the referenced CAN files, each path once. */
-	std::vector<detail::LoadedNetworkFile> m_files;
-	/** Evaluation data shared by all instances; created when the network becomes ready. */
-	std::unique_ptr<detail::CompiledNetwork> m_compiled;
-	/** Problems found while preparing the network for evaluation. */
-	std::vector<std::string> m_compileErrors;
+	std::unique_ptr<Impl> m_impl;
 };
 
 }

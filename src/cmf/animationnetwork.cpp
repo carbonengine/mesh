@@ -223,7 +223,10 @@ void ValidateStateMachine( const can::NetworkData& data, const can::StateMachine
 }
 }
 
-struct AnimationNetwork::Problems
+namespace
+{
+/** Problems found while validating a network and the networks it references. */
+struct Problems
 {
 	std::vector<std::string> errors;
 	std::vector<std::string> warnings;
@@ -232,19 +235,104 @@ struct AnimationNetwork::Problems
 	/** AnimationSample nodes with a sync group, including the nodes of played referenced networks. */
 	std::vector<detail::SyncGroupMember> syncMembers;
 };
+}
 
-AnimationNetwork::AnimationNetwork( AnimationAssetLoader& loader ) :
+/** Implementation of AnimationNetwork: the loaded file, the loading state of its assets and referenced networks, and
+* the evaluation data shared by all instances. */
+class AnimationNetwork::Impl
+{
+public:
+	Impl( const AnimationNetwork& owner, AnimationAssetLoader& loader );
+	~Impl();
+
+	Impl( const Impl& ) = delete;
+	Impl( Impl&& ) = delete;
+	Impl& operator=( const Impl& ) = delete;
+	Impl& operator=( Impl&& ) = delete;
+
+	ValidationResult Load( std::vector<uint8_t> file );
+	[[nodiscard]] const can::NetworkData* GetData() const;
+	[[nodiscard]] const cmf::Metadata* GetMetadata() const;
+	[[nodiscard]] const cmf::Data* GetAssetData( uint32_t assetIndex ) const;
+	[[nodiscard]] const cmf::Data* GetAssetData( uint32_t networkIndex, uint32_t assetIndex ) const;
+	[[nodiscard]] const cam::MarkerFile* GetAssetMarkers( uint32_t assetIndex ) const;
+	[[nodiscard]] const cam::MarkerFile* GetAssetMarkers( uint32_t networkIndex, uint32_t assetIndex ) const;
+	[[nodiscard]] const Skeleton* GetSkeleton() const;
+	[[nodiscard]] uint32_t GetScalarCurveCount() const;
+	[[nodiscard]] std::string_view GetScalarCurveName( uint32_t index ) const;
+	[[nodiscard]] AnimationChannelTargetType GetScalarCurveType( uint32_t index ) const;
+	[[nodiscard]] uint32_t GetSignalCount() const;
+	[[nodiscard]] std::string_view GetSignalName( uint32_t index ) const;
+	[[nodiscard]] uint32_t GetSignalArgumentCount( uint32_t index ) const;
+	[[nodiscard]] std::string_view GetSignalArgumentName( uint32_t index, uint32_t argument ) const;
+	[[nodiscard]] const Animation* GetAnimation( const can::AnimationSampleNode& node ) const;
+	[[nodiscard]] const Animation* GetAnimation( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName ) const;
+	[[nodiscard]] bool HasPendingAssets() const;
+	[[nodiscard]] std::vector<std::string> GetErrors() const;
+	[[nodiscard]] std::vector<std::string> GetWarnings() const;
+	[[nodiscard]] bool IsReady() const;
+
+	/** Returns the description of a loaded network; 0 is the root network. */
+	[[nodiscard]] const can::NetworkData& GetNetworkData( uint32_t networkIndex ) const;
+	[[nodiscard]] uint32_t GetReferencedNetwork( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;
+	[[nodiscard]] bool IsPlayable( uint32_t networkIndex ) const;
+	/** Returns the evaluation data, or nullptr if the network isn't ready. */
+	[[nodiscard]] const detail::CompiledNetwork* GetCompiled() const;
+	/** Returns the identifier of the current Load call. */
+	[[nodiscard]] uint32_t GetLoadId() const;
+
+private:
+	void Unload();
+	void CompileIfReady();
+	void AddFileNetworks( uint32_t fileIndex, const can::Networks& networks );
+	void RequestAssets( uint32_t networkIndex );
+	void OnAssetLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cmf::Data* data );
+	void OnMarkersLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cam::MarkerFile* markers );
+	void RequestCmf( uint32_t networkIndex, uint32_t assetIndex, std::string_view path );
+	void OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, const can::Networks* networks );
+	[[nodiscard]] std::string GetReferencedNetworkName( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const;
+	void CollectProblems( std::vector<std::string>* errors, std::vector<std::string>* warnings ) const;
+	void CollectNetworkProblems( uint32_t networkIndex, std::vector<uint32_t>& stack, Problems& problems ) const;
+	void ValidateNode( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
+	void ValidateAnimationReference( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName, const std::string& prefix, std::vector<std::string>& warnings ) const;
+	void ValidateBlendSpace( uint32_t networkIndex, const can::Graph& graph, const can::Node& node, const std::string& prefix, Problems& problems ) const;
+	void ValidateNetworkReference( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const;
+
+	/** The network this implements; the compiler reads the loaded networks through it. */
+	const AnimationNetwork* m_owner = nullptr;
+	AnimationAssetLoader* m_loader = nullptr;
+	/** Expires when the network is destroyed, so that late loader callbacks are ignored. */
+	std::shared_ptr<bool> m_aliveToken;
+	/** Identifies the current Load call, so that callbacks for a previously loaded file are ignored. */
+	uint32_t m_loadId = 0;
+	/** Nonzero while assets are requested, so that callbacks invoked during the requests don't compile the network
+	* before all requests are made. */
+	uint32_t m_requestDepth = 0;
+	std::vector<uint8_t> m_file;
+	const can::NetworkData* m_data = nullptr;
+	/** The networks of the loaded file (the root network first) followed by the networks of the referenced files. */
+	std::vector<detail::LoadedNetwork> m_networks;
+	/** The loaded file followed by the referenced CAN files, each path once. */
+	std::vector<detail::LoadedNetworkFile> m_files;
+	/** Evaluation data shared by all instances; created when the network becomes ready. */
+	std::unique_ptr<detail::CompiledNetwork> m_compiled;
+	/** Problems found while preparing the network for evaluation. */
+	std::vector<std::string> m_compileErrors;
+};
+
+AnimationNetwork::Impl::Impl( const AnimationNetwork& owner, AnimationAssetLoader& loader ) :
+	m_owner( &owner ),
 	m_loader( &loader ),
 	m_aliveToken( std::make_shared<bool>( true ) )
 {
 }
 
-AnimationNetwork::~AnimationNetwork()
+AnimationNetwork::Impl::~Impl()
 {
 	Unload();
 }
 
-ValidationResult AnimationNetwork::Load( std::vector<uint8_t> file )
+ValidationResult AnimationNetwork::Impl::Load( std::vector<uint8_t> file )
 {
 	Unload();
 	auto result = detail::ValidateCanFile( file.data(), file.size() );
@@ -263,7 +351,7 @@ ValidationResult AnimationNetwork::Load( std::vector<uint8_t> file )
 	return result;
 }
 
-void AnimationNetwork::AddFileNetworks( uint32_t fileIndex, const can::Networks& networks )
+void AnimationNetwork::Impl::AddFileNetworks( uint32_t fileIndex, const can::Networks& networks )
 {
 	const auto first = static_cast<uint32_t>( m_networks.size() );
 	m_files[fileIndex].firstNetwork = first;
@@ -288,7 +376,7 @@ void AnimationNetwork::AddFileNetworks( uint32_t fileIndex, const can::Networks&
 	}
 }
 
-void AnimationNetwork::RequestAssets( uint32_t networkIndex )
+void AnimationNetwork::Impl::RequestAssets( uint32_t networkIndex )
 {
 	const auto& data = *m_networks[networkIndex].data;
 	const auto assetCount = static_cast<uint32_t>( data.assets.size() );
@@ -342,7 +430,7 @@ void AnimationNetwork::RequestAssets( uint32_t networkIndex )
 	}
 }
 
-void AnimationNetwork::RequestCmf( uint32_t networkIndex, uint32_t assetIndex, std::string_view path )
+void AnimationNetwork::Impl::RequestCmf( uint32_t networkIndex, uint32_t assetIndex, std::string_view path )
 {
 	std::weak_ptr<bool> alive = m_aliveToken;
 	const auto loadId = m_loadId;
@@ -355,7 +443,7 @@ void AnimationNetwork::RequestCmf( uint32_t networkIndex, uint32_t assetIndex, s
 	} );
 }
 
-void AnimationNetwork::OnMarkersLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cam::MarkerFile* markers )
+void AnimationNetwork::Impl::OnMarkersLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cam::MarkerFile* markers )
 {
 	if( loadId != m_loadId )
 	{
@@ -372,7 +460,7 @@ void AnimationNetwork::OnMarkersLoaded( uint32_t loadId, uint32_t networkIndex, 
 	RequestCmf( networkIndex, assetIndex, ToStdStringView( markers->cmfPath ) );
 }
 
-void AnimationNetwork::Unload()
+void AnimationNetwork::Impl::Unload()
 {
 	if( !m_data )
 	{
@@ -415,7 +503,7 @@ void AnimationNetwork::Unload()
 	m_file.clear();
 }
 
-void AnimationNetwork::OnAssetLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cmf::Data* data )
+void AnimationNetwork::Impl::OnAssetLoaded( uint32_t loadId, uint32_t networkIndex, uint32_t assetIndex, const cmf::Data* data )
 {
 	if( loadId != m_loadId )
 	{
@@ -427,7 +515,7 @@ void AnimationNetwork::OnAssetLoaded( uint32_t loadId, uint32_t networkIndex, ui
 	CompileIfReady();
 }
 
-void AnimationNetwork::OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, const can::Networks* networks )
+void AnimationNetwork::Impl::OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, const can::Networks* networks )
 {
 	if( loadId != m_loadId )
 	{
@@ -449,32 +537,32 @@ void AnimationNetwork::OnNetworkLoaded( uint32_t loadId, uint32_t fileIndex, con
 	CompileIfReady();
 }
 
-void AnimationNetwork::CompileIfReady()
+void AnimationNetwork::Impl::CompileIfReady()
 {
 	// Callbacks may arrive while assets are still being requested, before all entries are set up
 	if( !m_data || m_requestDepth > 0 || m_compiled || HasPendingAssets() || !m_compileErrors.empty() || !GetErrors().empty() )
 	{
 		return;
 	}
-	m_compiled = detail::CompileNetwork( *this, m_compileErrors );
+	m_compiled = detail::CompileNetwork( *m_owner, m_compileErrors );
 }
 
-const can::NetworkData* AnimationNetwork::GetData() const
+const can::NetworkData* AnimationNetwork::Impl::GetData() const
 {
 	return m_data;
 }
 
-const cmf::Metadata* AnimationNetwork::GetMetadata() const
+const cmf::Metadata* AnimationNetwork::Impl::GetMetadata() const
 {
 	return m_data ? detail::GetMetadata( m_file.data() ) : nullptr;
 }
 
-const cmf::Data* AnimationNetwork::GetAssetData( uint32_t assetIndex ) const
+const cmf::Data* AnimationNetwork::Impl::GetAssetData( uint32_t assetIndex ) const
 {
 	return m_data ? GetAssetData( 0, assetIndex ) : nullptr;
 }
 
-const cmf::Data* AnimationNetwork::GetAssetData( uint32_t networkIndex, uint32_t assetIndex ) const
+const cmf::Data* AnimationNetwork::Impl::GetAssetData( uint32_t networkIndex, uint32_t assetIndex ) const
 {
 	const auto& network = m_networks[networkIndex];
 	if( assetIndex >= network.assetStates.size() || network.assetStates[assetIndex] != detail::LoadState::Loaded )
@@ -484,12 +572,12 @@ const cmf::Data* AnimationNetwork::GetAssetData( uint32_t networkIndex, uint32_t
 	return network.assetData[assetIndex];
 }
 
-const cam::MarkerFile* AnimationNetwork::GetAssetMarkers( uint32_t assetIndex ) const
+const cam::MarkerFile* AnimationNetwork::Impl::GetAssetMarkers( uint32_t assetIndex ) const
 {
 	return m_data ? GetAssetMarkers( 0, assetIndex ) : nullptr;
 }
 
-const cam::MarkerFile* AnimationNetwork::GetAssetMarkers( uint32_t networkIndex, uint32_t assetIndex ) const
+const cam::MarkerFile* AnimationNetwork::Impl::GetAssetMarkers( uint32_t networkIndex, uint32_t assetIndex ) const
 {
 	const auto& network = m_networks[networkIndex];
 	if( assetIndex >= network.assetStates.size() || network.assetStates[assetIndex] != detail::LoadState::Loaded )
@@ -499,7 +587,7 @@ const cam::MarkerFile* AnimationNetwork::GetAssetMarkers( uint32_t networkIndex,
 	return network.assetMarkers[assetIndex];
 }
 
-const Skeleton* AnimationNetwork::GetSkeleton() const
+const Skeleton* AnimationNetwork::Impl::GetSkeleton() const
 {
 	if( !m_data )
 	{
@@ -517,12 +605,12 @@ const Skeleton* AnimationNetwork::GetSkeleton() const
 	return data ? detail::FindSkeleton( *data, ToStdStringView( m_data->skeletonName ) ) : nullptr;
 }
 
-uint32_t AnimationNetwork::GetScalarCurveCount() const
+uint32_t AnimationNetwork::Impl::GetScalarCurveCount() const
 {
 	return m_compiled ? m_compiled->scalarCurveCount : 0;
 }
 
-std::string_view AnimationNetwork::GetScalarCurveName( uint32_t index ) const
+std::string_view AnimationNetwork::Impl::GetScalarCurveName( uint32_t index ) const
 {
 	if( !m_compiled || index >= m_compiled->scalarCurveCount )
 	{
@@ -531,7 +619,7 @@ std::string_view AnimationNetwork::GetScalarCurveName( uint32_t index ) const
 	return m_compiled->scalarCurveKeys[index].name;
 }
 
-AnimationChannelTargetType AnimationNetwork::GetScalarCurveType( uint32_t index ) const
+AnimationChannelTargetType AnimationNetwork::Impl::GetScalarCurveType( uint32_t index ) const
 {
 	if( !m_compiled || index >= m_compiled->scalarCurveCount )
 	{
@@ -540,12 +628,12 @@ AnimationChannelTargetType AnimationNetwork::GetScalarCurveType( uint32_t index 
 	return m_compiled->scalarCurveKeys[index].type;
 }
 
-uint32_t AnimationNetwork::GetSignalCount() const
+uint32_t AnimationNetwork::Impl::GetSignalCount() const
 {
 	return m_compiled ? static_cast<uint32_t>( m_compiled->signals.size() ) : 0;
 }
 
-std::string_view AnimationNetwork::GetSignalName( uint32_t index ) const
+std::string_view AnimationNetwork::Impl::GetSignalName( uint32_t index ) const
 {
 	if( index >= GetSignalCount() )
 	{
@@ -554,7 +642,7 @@ std::string_view AnimationNetwork::GetSignalName( uint32_t index ) const
 	return m_compiled->signals[index].name;
 }
 
-uint32_t AnimationNetwork::GetSignalArgumentCount( uint32_t index ) const
+uint32_t AnimationNetwork::Impl::GetSignalArgumentCount( uint32_t index ) const
 {
 	if( index >= GetSignalCount() )
 	{
@@ -563,7 +651,7 @@ uint32_t AnimationNetwork::GetSignalArgumentCount( uint32_t index ) const
 	return m_compiled->signals[index].argumentCount;
 }
 
-std::string_view AnimationNetwork::GetSignalArgumentName( uint32_t index, uint32_t argument ) const
+std::string_view AnimationNetwork::Impl::GetSignalArgumentName( uint32_t index, uint32_t argument ) const
 {
 	if( argument >= GetSignalArgumentCount( index ) )
 	{
@@ -572,12 +660,12 @@ std::string_view AnimationNetwork::GetSignalArgumentName( uint32_t index, uint32
 	return m_compiled->signals[index].argumentNames[argument]; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): argument is below the argument count, at most the array size
 }
 
-const Animation* AnimationNetwork::GetAnimation( const can::AnimationSampleNode& node ) const
+const Animation* AnimationNetwork::Impl::GetAnimation( const can::AnimationSampleNode& node ) const
 {
 	return m_data ? GetAnimation( 0, node.assetIndex, node.embeddedAnimation, ToStdStringView( node.animationName ) ) : nullptr;
 }
 
-const Animation* AnimationNetwork::GetAnimation( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName ) const
+const Animation* AnimationNetwork::Impl::GetAnimation( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName ) const
 {
 	if( embeddedAnimation != can::NO_INDEX )
 	{
@@ -591,7 +679,7 @@ const Animation* AnimationNetwork::GetAnimation( uint32_t networkIndex, uint32_t
 	return detail::FindAnimation( *data, animationName );
 }
 
-uint32_t AnimationNetwork::GetReferencedNetwork( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const
+uint32_t AnimationNetwork::Impl::GetReferencedNetwork( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const
 {
 	const auto& network = m_networks[networkIndex];
 	if( node.embeddedNetwork != can::NO_INDEX )
@@ -606,7 +694,7 @@ uint32_t AnimationNetwork::GetReferencedNetwork( uint32_t networkIndex, const ca
 	return file.state == detail::LoadState::Loaded ? file.firstNetwork : can::NO_INDEX;
 }
 
-std::string AnimationNetwork::GetReferencedNetworkName( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const
+std::string AnimationNetwork::Impl::GetReferencedNetworkName( uint32_t networkIndex, const can::NetworkReferenceNode& node ) const
 {
 	if( node.embeddedNetwork != can::NO_INDEX )
 	{
@@ -615,7 +703,7 @@ std::string AnimationNetwork::GetReferencedNetworkName( uint32_t networkIndex, c
 	return "network '" + ToStdString( m_networks[networkIndex].data->assets[node.assetIndex].path ) + "'";
 }
 
-bool AnimationNetwork::IsPlayable( uint32_t networkIndex ) const
+bool AnimationNetwork::Impl::IsPlayable( uint32_t networkIndex ) const
 {
 	std::vector<uint32_t> stack = { networkIndex };
 	Problems problems;
@@ -623,28 +711,28 @@ bool AnimationNetwork::IsPlayable( uint32_t networkIndex ) const
 	return problems.errors.empty() && problems.cycle.empty();
 }
 
-bool AnimationNetwork::HasPendingAssets() const
+bool AnimationNetwork::Impl::HasPendingAssets() const
 {
 	const auto pending = []( detail::LoadState state ) { return state == detail::LoadState::Pending; };
 	return std::any_of( m_files.begin(), m_files.end(), [&pending]( const detail::LoadedNetworkFile& file ) { return pending( file.state ); } ) ||
 		std::any_of( m_networks.begin(), m_networks.end(), [&pending]( const detail::LoadedNetwork& network ) { return std::any_of( network.assetStates.begin(), network.assetStates.end(), pending ); } );
 }
 
-std::vector<std::string> AnimationNetwork::GetErrors() const
+std::vector<std::string> AnimationNetwork::Impl::GetErrors() const
 {
 	std::vector<std::string> errors;
 	CollectProblems( &errors, nullptr );
 	return errors;
 }
 
-std::vector<std::string> AnimationNetwork::GetWarnings() const
+std::vector<std::string> AnimationNetwork::Impl::GetWarnings() const
 {
 	std::vector<std::string> warnings;
 	CollectProblems( nullptr, &warnings );
 	return warnings;
 }
 
-void AnimationNetwork::CollectProblems( std::vector<std::string>* errorsOut, std::vector<std::string>* warningsOut ) const
+void AnimationNetwork::Impl::CollectProblems( std::vector<std::string>* errorsOut, std::vector<std::string>* warningsOut ) const
 {
 	if( !m_data )
 	{
@@ -690,7 +778,7 @@ void AnimationNetwork::CollectProblems( std::vector<std::string>* errorsOut, std
 }
 
 // Referenced networks are validated recursively; stack ends the recursion at reference cycles
-void AnimationNetwork::CollectNetworkProblems( uint32_t networkIndex, std::vector<uint32_t>& stack, Problems& problems ) const // NOLINT(misc-no-recursion): bounded by the reference cycle check
+void AnimationNetwork::Impl::CollectNetworkProblems( uint32_t networkIndex, std::vector<uint32_t>& stack, Problems& problems ) const // NOLINT(misc-no-recursion): bounded by the reference cycle check
 {
 	const auto& data = *m_networks[networkIndex].data;
 	if( data.graphs[0].interfaceOutputs.empty() )
@@ -741,7 +829,7 @@ void AnimationNetwork::CollectNetworkProblems( uint32_t networkIndex, std::vecto
 	}
 }
 
-void AnimationNetwork::ValidateNode( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const // NOLINT(misc-no-recursion): see CollectNetworkProblems
+void AnimationNetwork::Impl::ValidateNode( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const // NOLINT(misc-no-recursion): see CollectNetworkProblems
 {
 	const auto& node = graph.nodes[nodeIndex];
 	auto& errors = problems.errors;
@@ -805,7 +893,7 @@ void AnimationNetwork::ValidateNode( uint32_t networkIndex, const can::Graph& gr
 	}
 }
 
-void AnimationNetwork::ValidateAnimationReference( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName, const std::string& prefix, std::vector<std::string>& warnings ) const
+void AnimationNetwork::Impl::ValidateAnimationReference( uint32_t networkIndex, uint32_t assetIndex, uint32_t embeddedAnimation, std::string_view animationName, const std::string& prefix, std::vector<std::string>& warnings ) const
 {
 	const auto& network = m_networks[networkIndex];
 	if( embeddedAnimation != can::NO_INDEX )
@@ -839,7 +927,7 @@ void AnimationNetwork::ValidateAnimationReference( uint32_t networkIndex, uint32
 	}
 }
 
-void AnimationNetwork::ValidateBlendSpace( uint32_t networkIndex, const can::Graph& graph, const can::Node& node, const std::string& prefix, Problems& problems ) const
+void AnimationNetwork::Impl::ValidateBlendSpace( uint32_t networkIndex, const can::Graph& graph, const can::Node& node, const std::string& prefix, Problems& problems ) const
 {
 	// Checks the animations of the node and, for additive nodes, their base poses
 	const auto validateEntries = [this, networkIndex, &prefix, &problems]( const auto& entries ) {
@@ -887,7 +975,7 @@ void AnimationNetwork::ValidateBlendSpace( uint32_t networkIndex, const can::Gra
 	}
 }
 
-void AnimationNetwork::ValidateNetworkReference( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const // NOLINT(misc-no-recursion): see CollectNetworkProblems
+void AnimationNetwork::Impl::ValidateNetworkReference( uint32_t networkIndex, const can::Graph& graph, uint32_t nodeIndex, const std::string& prefix, std::vector<uint32_t>& stack, Problems& problems ) const // NOLINT(misc-no-recursion): see CollectNetworkProblems
 {
 	const auto& network = m_networks[networkIndex];
 	const auto& node = detail::GetNodeData<can::NetworkReferenceNode>( graph, graph.nodes[nodeIndex] );
@@ -964,9 +1052,121 @@ void AnimationNetwork::ValidateNetworkReference( uint32_t networkIndex, const ca
 	}
 }
 
-bool AnimationNetwork::IsReady() const
+bool AnimationNetwork::Impl::IsReady() const
 {
 	return m_compiled != nullptr;
+}
+
+const can::NetworkData& AnimationNetwork::Impl::GetNetworkData( uint32_t networkIndex ) const
+{
+	return *m_networks[networkIndex].data;
+}
+
+const detail::CompiledNetwork* AnimationNetwork::Impl::GetCompiled() const
+{
+	return m_compiled.get();
+}
+
+uint32_t AnimationNetwork::Impl::GetLoadId() const
+{
+	return m_loadId;
+}
+
+AnimationNetwork::AnimationNetwork( AnimationAssetLoader& loader ) :
+	m_impl( std::make_unique<Impl>( *this, loader ) )
+{
+}
+
+AnimationNetwork::~AnimationNetwork() = default;
+
+ValidationResult AnimationNetwork::Load( std::vector<uint8_t> file )
+{
+	return m_impl->Load( std::move( file ) );
+}
+
+const can::NetworkData* AnimationNetwork::GetData() const
+{
+	return m_impl->GetData();
+}
+
+const cmf::Metadata* AnimationNetwork::GetMetadata() const
+{
+	return m_impl->GetMetadata();
+}
+
+const cmf::Data* AnimationNetwork::GetAssetData( uint32_t assetIndex ) const
+{
+	return m_impl->GetAssetData( assetIndex );
+}
+
+const cam::MarkerFile* AnimationNetwork::GetAssetMarkers( uint32_t assetIndex ) const
+{
+	return m_impl->GetAssetMarkers( assetIndex );
+}
+
+const Skeleton* AnimationNetwork::GetSkeleton() const
+{
+	return m_impl->GetSkeleton();
+}
+
+uint32_t AnimationNetwork::GetScalarCurveCount() const
+{
+	return m_impl->GetScalarCurveCount();
+}
+
+std::string_view AnimationNetwork::GetScalarCurveName( uint32_t index ) const
+{
+	return m_impl->GetScalarCurveName( index );
+}
+
+AnimationChannelTargetType AnimationNetwork::GetScalarCurveType( uint32_t index ) const
+{
+	return m_impl->GetScalarCurveType( index );
+}
+
+uint32_t AnimationNetwork::GetSignalCount() const
+{
+	return m_impl->GetSignalCount();
+}
+
+std::string_view AnimationNetwork::GetSignalName( uint32_t index ) const
+{
+	return m_impl->GetSignalName( index );
+}
+
+uint32_t AnimationNetwork::GetSignalArgumentCount( uint32_t index ) const
+{
+	return m_impl->GetSignalArgumentCount( index );
+}
+
+std::string_view AnimationNetwork::GetSignalArgumentName( uint32_t index, uint32_t argument ) const
+{
+	return m_impl->GetSignalArgumentName( index, argument );
+}
+
+const Animation* AnimationNetwork::GetAnimation( const can::AnimationSampleNode& node ) const
+{
+	return m_impl->GetAnimation( node );
+}
+
+bool AnimationNetwork::HasPendingAssets() const
+{
+	return m_impl->HasPendingAssets();
+}
+
+std::vector<std::string> AnimationNetwork::GetErrors() const
+{
+	return m_impl->GetErrors();
+}
+
+std::vector<std::string> AnimationNetwork::GetWarnings() const
+{
+	return m_impl->GetWarnings();
+}
+
+bool AnimationNetwork::IsReady() const
+{
+	return m_impl->IsReady();
 }
 
 std::shared_ptr<const RuntimeAnimation> AnimationNetwork::PrepareRuntimeAnimation( const Animation& animation, const cam::MarkerFile* markers, std::vector<std::string>* warnings ) const
@@ -983,10 +1183,10 @@ std::shared_ptr<const RuntimeAnimation> AnimationNetwork::PrepareRuntimeAnimatio
 		warn( "The network is not ready" );
 		return nullptr;
 	}
-	const auto& compiled = *m_compiled;
+	const auto& compiled = *m_impl->GetCompiled();
 	auto data = std::make_unique<detail::RuntimeAnimationData>();
 	data->network = this;
-	data->loadId = m_loadId;
+	data->loadId = m_impl->GetLoadId();
 	data->name = name;
 	data->duration = std::max( animation.duration, 0.f );
 	if( markers != nullptr )
@@ -1188,48 +1388,58 @@ namespace detail
 {
 const can::NetworkData& NetworkAccess::GetData( const AnimationNetwork& network, uint32_t networkIndex )
 {
-	return *network.m_networks[networkIndex].data;
+	return network.m_impl->GetNetworkData( networkIndex );
 }
 
 const Animation* NetworkAccess::GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AnimationSampleNode& node )
 {
-	return network.GetAnimation( networkIndex, node.assetIndex, node.embeddedAnimation, ToStdStringView( node.animationName ) );
+	return network.m_impl->GetAnimation( networkIndex, node.assetIndex, node.embeddedAnimation, ToStdStringView( node.animationName ) );
 }
 
 const Animation* NetworkAccess::GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::Blend1DEntry& entry )
 {
-	return network.GetAnimation( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ) );
+	return network.m_impl->GetAnimation( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ) );
 }
 
 const Animation* NetworkAccess::GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::Blend2DEntry& entry )
 {
-	return network.GetAnimation( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ) );
+	return network.m_impl->GetAnimation( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ) );
 }
 
 const Animation* NetworkAccess::GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AdditiveBlend1DEntry& entry )
 {
-	return network.GetAnimation( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ) );
+	return network.m_impl->GetAnimation( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ) );
 }
 
 const Animation* NetworkAccess::GetAnimation( const AnimationNetwork& network, uint32_t networkIndex, const can::AdditiveBlend2DEntry& entry )
 {
-	return network.GetAnimation( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ) );
+	return network.m_impl->GetAnimation( networkIndex, entry.assetIndex, entry.embeddedAnimation, ToStdStringView( entry.animationName ) );
 }
 
 const cam::MarkerFile* NetworkAccess::GetMarkers( const AnimationNetwork& network, uint32_t networkIndex, uint32_t assetIndex )
 {
-	return assetIndex == can::NO_INDEX ? nullptr : network.GetAssetMarkers( networkIndex, assetIndex );
+	return assetIndex == can::NO_INDEX ? nullptr : network.m_impl->GetAssetMarkers( networkIndex, assetIndex );
 }
 
 std::string_view NetworkAccess::GetAssetPath( const AnimationNetwork& network, uint32_t networkIndex, uint32_t assetIndex )
 {
-	return ToStdStringView( network.m_networks[networkIndex].data->assets[assetIndex].path );
+	return ToStdStringView( network.m_impl->GetNetworkData( networkIndex ).assets[assetIndex].path );
 }
 
 uint32_t NetworkAccess::GetPlayedNetwork( const AnimationNetwork& network, uint32_t networkIndex, const can::NetworkReferenceNode& node )
 {
-	const auto target = network.GetReferencedNetwork( networkIndex, node );
-	return target != can::NO_INDEX && network.IsPlayable( target ) ? target : can::NO_INDEX;
+	const auto target = network.m_impl->GetReferencedNetwork( networkIndex, node );
+	return target != can::NO_INDEX && network.m_impl->IsPlayable( target ) ? target : can::NO_INDEX;
+}
+
+const CompiledNetwork* NetworkAccess::GetCompiled( const AnimationNetwork& network )
+{
+	return network.m_impl->GetCompiled();
+}
+
+uint32_t NetworkAccess::GetLoadId( const AnimationNetwork& network )
+{
+	return network.m_impl->GetLoadId();
 }
 }
 }

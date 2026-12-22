@@ -832,7 +832,7 @@ enum class LoadState : uint8_t
 struct LoadedNetwork
 {
 	const can::NetworkData* data = nullptr;
-	/** Index in AnimationNetwork::m_files of the file containing the network. */
+	/** Index in AnimationNetwork::Impl::m_files of the file containing the network. */
 	uint32_t file = 0;
 	/** Loaded CMF data and state of each entry in NetworkData::assets; CAN files have the Unused state. For a CAM file,
 	* the data is the CMF file it references, and the asset is loaded when both files are. */
@@ -841,7 +841,7 @@ struct LoadedNetwork
 	/** Contents of each entry in NetworkData::assets that is a loaded CAM file, otherwise nullptr. The CMF file it
 	* references is requested once the CAM file is loaded, so it must be released if this is set. */
 	std::vector<const cam::MarkerFile*> assetMarkers;
-	/** For each entry in NetworkData::assets that is a CAN file, its index in AnimationNetwork::m_files, otherwise
+	/** For each entry in NetworkData::assets that is a CAN file, its index in AnimationNetwork::Impl::m_files, otherwise
 	* can::NO_INDEX. */
 	std::vector<uint32_t> assetFiles;
 };
@@ -852,11 +852,11 @@ struct LoadedNetworkFile
 	/** Asset path; empty for the file passed to AnimationNetwork::Load. */
 	std::string path;
 	LoadState state = LoadState::Pending;
-	/** Index in AnimationNetwork::m_networks of the root network of the file once it is loaded, or can::NO_INDEX. */
+	/** Index in AnimationNetwork::Impl::m_networks of the root network of the file once it is loaded, or can::NO_INDEX. */
 	uint32_t firstNetwork = can::NO_INDEX;
 };
 
-/** Gives the network compiler access to the networks loaded by an AnimationNetwork. Networks are identified by their
+/** Gives the network compiler and instances access to the networks loaded by an AnimationNetwork. Networks are identified by their
 * index in the loaded networks; 0 is the root network. */
 struct NetworkAccess
 {
@@ -878,6 +878,11 @@ struct NetworkAccess
 	/** Returns the network played by a NetworkReference node, or can::NO_INDEX if it is not set, not loaded or can't be
 	* played because it has errors. */
 	static uint32_t GetPlayedNetwork( const AnimationNetwork& network, uint32_t networkIndex, const can::NetworkReferenceNode& node );
+	/** Returns the evaluation data shared by the instances of a network, or nullptr if it isn't ready. */
+	static const CompiledNetwork* GetCompiled( const AnimationNetwork& network );
+	/** Returns the identifier of the current Load call of a network; instances and runtime animations created before
+	* the network was loaded again are invalid. */
+	static uint32_t GetLoadId( const AnimationNetwork& network );
 };
 
 /** Checks the syntax of the expressions of a network: Expression nodes, transition expressions and guards and signal

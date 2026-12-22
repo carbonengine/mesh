@@ -424,8 +424,8 @@ AnimationNetworkInstance::AnimationNetworkInstance( const AnimationNetwork& netw
 	{
 		return;
 	}
-	m_compiled = network.m_compiled.get();
-	m_loadId = network.m_loadId;
+	m_compiled = detail::NetworkAccess::GetCompiled( network );
+	m_loadId = detail::NetworkAccess::GetLoadId( network );
 	const auto& compiled = *m_compiled;
 	const auto& layout = compiled.instanceLayout;
 
@@ -485,7 +485,7 @@ AnimationNetworkInstance& AnimationNetworkInstance::operator=( AnimationNetworkI
 
 bool AnimationNetworkInstance::IsValid() const
 {
-	return m_compiled && m_network->m_loadId == m_loadId;
+	return m_compiled && detail::NetworkAccess::GetLoadId( *m_network ) == m_loadId;
 }
 
 uint32_t AnimationNetworkInstance::FindParameter( std::string_view name ) const
