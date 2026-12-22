@@ -28,10 +28,10 @@ private:
 	void SetupPopupWindows( AppState& appState );
 	void UpdateInputs( AppState& state );
 	void ApplyUiScale( float scale );
+	/// Adds the default font with the Font Awesome icons merged in, once at their base size
+	static void AddFonts();
 
 	void UpdateUiState( AppState& appState );
-
-	VkDescriptorPool m_descriptorPool{ VK_NULL_HANDLE };
 
 	std::shared_ptr<const Renderer> m_renderer;
 	GraphicsCommandBuffer m_graphicsCommandBuffer;

@@ -69,7 +69,9 @@ void UIRenderer::Initialize( GLFWwindow* window, AppState& state )
 	ImGui::CreateContext();
 	ImGuiIO& io = ImGui::GetIO();
 	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard; // Enable Keyboard Controls
-	// settings must be loaded before the fonts are built
+	// the fonts are added once at their base size, the renderer backend builds and uploads the atlas when it needs it
+	AddFonts();
+	// settings must be loaded before the ui scale is applied
 	UiSettings::Initialize( state );
 	ApplyUiScale( state.uiScale.GetValue() );
 
@@ -80,20 +82,6 @@ void UIRenderer::Initialize( GLFWwindow* window, AppState& state )
 
 	assert( device->GetQueueFamilyIndices().graphicsFamily.has_value() );
 
-	VkDescriptorPoolSize pool_sizes[] = {
-		{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, IMGUI_IMPL_VULKAN_MINIMUM_IMAGE_SAMPLER_POOL_SIZE },
-	};
-	VkDescriptorPoolCreateInfo pool_info = {};
-	pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-	pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-	pool_info.maxSets = 0;
-	for( VkDescriptorPoolSize& pool_size : pool_sizes )
-		pool_info.maxSets += pool_size.descriptorCount;
-	pool_info.poolSizeCount = (uint32_t)1;
-	pool_info.pPoolSizes = pool_sizes;
-
-	CR( vkCreateDescriptorPool( device->GetLogicalDevice(), &pool_info, allocator, &m_descriptorPool ) );
-
 	// Setup Platform/Renderer backends
 	ImGui_ImplGlfw_InitForVulkan( window, true );
 	ImGui_ImplVulkan_InitInfo init_info = {};
@@ -102,24 +90,25 @@ void UIRenderer::Initialize( GLFWwindow* window, AppState& state )
 	init_info.Device = logicalDevice;
 	init_info.QueueFamily = device->GetQueueFamilyIndices().graphicsFamily.value();
 	init_info.Queue = device->GetGraphicsQueue();
-	init_info.DescriptorPool = m_descriptorPool;
+	init_info.DescriptorPool = VK_NULL_HANDLE;
+	init_info.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE;
 	init_info.MinImageCount = swapchain->GetMinImageCount();
 	init_info.ImageCount = swapchain->GetImageCount();
 	init_info.Allocator = allocator;
-	init_info.RenderPass = VK_NULL_HANDLE;
-	init_info.Subpass = 0;
-	init_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+	init_info.PipelineInfoMain.RenderPass = VK_NULL_HANDLE;
+	init_info.PipelineInfoMain.Subpass = 0;
+	init_info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
 	init_info.CheckVkResultFn = check_vk_result;
 	init_info.UseDynamicRendering = true;
 
 	//dynamic rendering parameters for imgui to use
 	auto swapchainFormat = swapchain->GetFormat();
-	init_info.PipelineRenderingCreateInfo = {};
-	init_info.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-	init_info.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
-	init_info.PipelineRenderingCreateInfo.pColorAttachmentFormats = &swapchainFormat;
-	init_info.PipelineRenderingCreateInfo.depthAttachmentFormat = m_renderer->GetDepthTexture()->GetFormat();
-	init_info.PipelineRenderingCreateInfo.stencilAttachmentFormat = m_renderer->GetDepthTexture()->GetFormat();
+	init_info.PipelineInfoMain.PipelineRenderingCreateInfo = {};
+	init_info.PipelineInfoMain.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+	init_info.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+	init_info.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &swapchainFormat;
+	init_info.PipelineInfoMain.PipelineRenderingCreateInfo.depthAttachmentFormat = m_renderer->GetDepthTexture()->GetFormat();
+	init_info.PipelineInfoMain.PipelineRenderingCreateInfo.stencilAttachmentFormat = m_renderer->GetDepthTexture()->GetFormat();
 
 	ImGui_ImplVulkan_Init( &init_info );
 
@@ -136,7 +125,6 @@ void UIRenderer::Initialize( GLFWwindow* window, AppState& state )
 
 	state.uiScale.RegisterCallback( [this]( float scale, AppState& appState ) {
 		ApplyUiScale( scale );
-		ImGui_ImplVulkan_CreateFontsTexture();
 		UiSettings::MarkDirty();
 	} );
 
@@ -150,29 +138,34 @@ void UIRenderer::ApplyUiScale( float scale )
 	scale = std::clamp( scale, UiConsts::MIN_UI_SCALE, UiConsts::MAX_UI_SCALE );
 	Log::Info( "Applying ui scale %.2fx", scale );
 
-	ImGuiIO& io = ImGui::GetIO();
-	io.Fonts->Clear();
-
-	ImFontConfig defaultConfig;
-	defaultConfig.SizePixels = UiConsts::BASE_FONT_SIZE * scale;
-	defaultConfig.OversampleH = 1;
-	defaultConfig.OversampleV = 1;
-	defaultConfig.PixelSnapH = true;
-	io.Fonts->AddFontDefault( &defaultConfig );
-
-	// add fontawesome icons
-	static const ImWchar iconRanges[] = { ICON_MIN_FA, ICON_MAX_FA, 0 };
-	ImFontConfig iconConfig;
-	iconConfig.MergeMode = true;
-	iconConfig.FontDataOwnedByAtlas = false;
-	io.Fonts->AddFontFromMemoryTTF( (void*)fa_solid_900_ttf_data, static_cast<int>( fa_solid_900_ttf_size ), UiConsts::BASE_FONT_AWESOME_SIZE * scale, &iconConfig, iconRanges );
-	io.Fonts->Build();
-
 	// ScaleAllSizes is cumulative, so always start from a fresh style
 	ImGuiStyle& style = ImGui::GetStyle();
 	style = ImGuiStyle();
 	ImGui::StyleColorsDark( &style );
 	style.ScaleAllSizes( scale );
+	// fonts are rasterized at the size they are drawn at, so scaling them doesn't rebuild the atlas. Set after the fresh style, which resets it.
+	style.FontScaleMain = scale;
+}
+
+void UIRenderer::AddFonts()
+{
+	ImGuiIO& io = ImGui::GetIO();
+
+	ImFontConfig defaultConfig;
+	defaultConfig.SizePixels = UiConsts::BASE_FONT_SIZE;
+	defaultConfig.OversampleH = 1;
+	defaultConfig.OversampleV = 1;
+	io.Fonts->AddFontDefault( &defaultConfig );
+
+	// add fontawesome icons, merged into the default font
+	static const ImWchar iconRanges[] = { ICON_MIN_FA, ICON_MAX_FA, 0 };
+	ImFontConfig iconConfig;
+	iconConfig.MergeMode = true;
+	// the data is static, and since 1.92 it must outlive the atlas
+	iconConfig.FontDataOwnedByAtlas = false;
+	// AddFontFromMemoryTTF takes a non-const pointer, but with FontDataOwnedByAtlas off it only reads the data
+	void* const fontData = const_cast<unsigned int*>( &fa_solid_900_ttf_data[0] ); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+	io.Fonts->AddFontFromMemoryTTF( fontData, static_cast<int>( fa_solid_900_ttf_size ), UiConsts::BASE_FONT_AWESOME_SIZE, &iconConfig, &iconRanges[0] );
 }
 
 void UIRenderer::BeginFrame()

@@ -28,7 +28,7 @@
     },
     {
       "name": "imgui",
-      "version": "1.91.9"
+      "version": "1.93.1"
     }
   ],
   "features": {
@@ -58,7 +58,7 @@
 		},
 		{
 		  "name": "imgui",
-		  "version>=": "1.91.9",
+		  "version>=": "1.93.1",
 		  "features": [ "vulkan-binding", "glfw-binding" ]
 		},
 		{
