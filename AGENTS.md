@@ -11,7 +11,11 @@ Carbon Mesh is a C++ library for serializing 3D mesh, skeleton and animation dat
 | Library | `include/cmf/`, `src/cmf/` | `CarbonMesh` (shared lib) | Public API, always built |
 | Unit tests | `src/cmf/test/` | `cmftest` | GoogleTest, always built |
 | CLI processor | `src/processor/` | `cmfprocessor` | Requires `-DBUILD_TOOLS=ON` |
+| Render library | `src/render/` | `CarbonMeshRender` (static lib) | Private Vulkan renderer shared by the viewer and CanEdit, requires `-DBUILD_TOOLS=ON` |
 | Viewer | `src/viewer/` | `CarbonMeshViewer` | Vulkan/GLFW/ImGui app, requires `-DBUILD_TOOLS=ON` |
+| Editor library | `src/editorcommon/` | `CarbonMeshEditorCommon`, `CarbonMeshEditorUi` (static libs) | Code shared by CanEdit and AnimMarkup: path prefixes, asset loading, file dialogs, plot helpers, the 3D preview scene. `core/` has no UI and is testable; `ui/` uses ImGui and the render library. Requires `-DBUILD_TOOLS=ON` |
+| Animation network editor | `src/canedit/` | `CanEdit`, `CanEditCore` (static lib), `canedittest` | ImGui editor for animation networks (`.cane` documents, exports `.can`), requires `-DBUILD_TOOLS=ON` |
+| Animation marker editor | `src/animmarkup/` | `AnimMarkup`, `AnimMarkupCore` (static lib), `animmarkuptest` | ImGui editor for animation markers (`.cam` files), requires `-DBUILD_TOOLS=ON` |
 | Docs | `doc/source/` | `Sphinx`, `Doxygen` | reStructuredText, requires `-DBUILD_DOCUMENTATION=ON` |
 
 Third-party code lives in `vendor/` as git submodules (vcpkg, the carbonengine vcpkg registry, ufbx, MoltenVK, Font Awesome). **Do not modify anything under `vendor/`.**
@@ -35,14 +39,16 @@ cmake --build .cmake-build-x64-windows-release --config Release
 # Library + tools (cmfprocessor, viewer)
 cmake --preset x64-windows-release -DBUILD_TOOLS=ON
 cmake --build .cmake-build-x64-windows-release --config Release
-# or a single target: --target CarbonMesh | cmftest | cmfprocessor | CarbonMeshViewer
+# or a single target: --target CarbonMesh | cmftest | cmfprocessor | CarbonMeshViewer | CanEdit | canedittest | AnimMarkup | animmarkuptest
 ```
+
+The render library build (part of the viewer and CanEdit builds) always prints a glslc warning, `orientationgizmo.vert:4: warning: '#extension' : extension not supported: GL_KHR_vulkan_glsl`. It is known, doesn't fail the build, and doesn't need fixing.
 
 macOS presets: `arm64-osx-*` and `x64-osx-*`.
 
 CMake options:
 
-- `BUILD_TOOLS` (default OFF): builds `cmfprocessor` and the viewer, and enables the vcpkg `tools` feature.
+- `BUILD_TOOLS` (default OFF): builds `cmfprocessor`, the viewer, CanEdit and AnimMarkup (with their `canedittest` and `animmarkuptest` tests), and enables the vcpkg `tools` feature.
 - `WITH_SIMPLYGON` (default OFF): uses Simplygon for LOD generation. Needs `BUILD_TOOLS=ON` and a Simplygon license/SDK.
 - `BUILD_DOCUMENTATION` (default OFF locally, ON under TeamCity): builds the Sphinx and Doxygen docs.
 - `INSTALL_TO_MONOLITH` (default OFF): installs into a Perforce-style vendor layout instead of the vcpkg layout.
@@ -133,7 +139,11 @@ Run `python agent_scripts/run_clang_tidy.py --help` for all options (`--preset`,
   2. Add `doc/source/cmfprocessor/<name>.rst` and link it in the toctree in `doc/source/cmfprocessor/cmfprocessor.rst`.
   3. Bump `CMF_PROCESSOR_VERSION` in `src/processor/main.cpp` if the change is user-visible.
 - FBX import uses vendored **ufbx** (`src/processor/fbximport/`). Simplygon code is guarded by `#ifdef WITH_SIMPLYGON`.
+- **Render library** (`src/render/`): the Vulkan renderer, renderables, camera and CMF content loading used by the viewer and CanEdit. Renderables have plain setters and don't know about any application state. Sources are collected with `GLOB_RECURSE`. GLSL shaders in `src/render/assets/shaders/` are compiled to SPIR-V headers at build time by `glslc`, and `src/render/scripts/shaderCacheCreator.py` bundles them into a cache. Shared shader code goes in `.inc` files. Headers rely on `renderpch.h`; tools include it from their own precompiled header.
 - **Viewer**: sources are collected with `GLOB_RECURSE`, so new files are picked up on the next re-configure. `ViewerBinding` connects the viewer `AppState` to the render library. The viewer uses a precompiled header (`stdafx.h`).
+- **Editor library** (`src/editorcommon/`): code shared by the editors. `core/` (`CarbonMeshEditorCommon`) has path prefixes (`PathResolver`), asset loading (`FileAssetLoader`) and user settings files, including the path prefixes shared by the editors; `ui/` (`CarbonMeshEditorUi`) has file dialogs, plot helpers, the path prefix window and `PreviewScene`, the 3D preview of skinned models. Code that only one editor needs stays in that editor.
+- **AnimMarkup** (`src/animmarkup/`): `core/` holds the UI independent editing logic (CAM files in an editable form, the editing session with selection, undo and clipboard, the animation source) and is tested by `animmarkuptest` in `test/`; `app/` is the ImGui application. It edits `.cam` files directly and stores its preview meshes in their `previewMeshes` metadata entry. New files must be added to the source lists in the CMakeLists.txt of `core/`, `test/` or `app/`. User guide: `doc/source/animmarkup/animmarkup.rst`.
+- **CanEdit** (`src/canedit/`): `core/` holds the UI independent editing logic (document, undo, clipboard, path prefixes, asset loading) and is tested by `canedittest` in `test/`; `app/` is the ImGui application. Documents are JSON `.cane` files (`Document`, `networkJson`) holding the network and editor state; `.can` files are only exported or imported. New files must be added to the source lists in the CMakeLists.txt of `core/`, `test/` or `app/`. User guide: `doc/source/canedit/canedit.rst`.
 - The project is using C++17. Using `std` library is permitted, except `iostream`-related features in the library itself (can still be used in tools).
 - Do not use `printf` or any other logging in the library, can only do that in tools.
 - Do not throw or catch C++ exceptions in the library code, but can use then in tools.
