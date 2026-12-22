@@ -375,29 +375,29 @@ TEST_F( SignalFixture, ActionsSetParameters )
 	instance.Update( 0.f );
 	EXPECT_FLOAT_EQ( instance.GetParameter( time ), ONE_AND_A_HALF );
 
-	instance.TriggerSignal( "clamp" );
+	instance.TriggerSignal( instance.FindSignal( "clamp" ) );
 	instance.Update( 0.f );
 	EXPECT_FLOAT_EQ( instance.GetParameter( time ), RANGE );
 
-	instance.TriggerSignal( "chain" );
+	instance.TriggerSignal( instance.FindSignal( "chain" ) );
 	instance.Update( 0.f );
 	EXPECT_FLOAT_EQ( instance.GetParameter( scale ), THREE );
 	EXPECT_FLOAT_EQ( instance.GetParameter( time ), THREE );
 
-	instance.TriggerSignal( "hide", QUARTER );
+	instance.TriggerSignal( instance.FindSignal( "hide" ), QUARTER );
 	instance.Update( 0.f );
 	EXPECT_FLOAT_EQ( instance.GetParameter( time ), QUARTER );
 
 	// Signals are handled in the order they were triggered; arguments the signal doesn't declare are ignored
-	instance.TriggerSignal( "set", 1.f, TWO, THREE );
-	instance.TriggerSignal( "set", HALF );
+	instance.TriggerSignal( instance.FindSignal( "set" ), 1.f, TWO, THREE );
+	instance.TriggerSignal( instance.FindSignal( "set" ), HALF );
 	instance.Update( 0.f );
 	EXPECT_FLOAT_EQ( instance.GetParameter( time ), ONE_AND_A_HALF );
 
 	// Unknown signals and signals without actions are ignored
-	instance.TriggerSignal( "unknown" );
+	instance.TriggerSignal( instance.FindSignal( "unknown" ) );
 	instance.TriggerSignal( cmf::AnimationNetworkInstance::INVALID_SIGNAL );
-	instance.TriggerSignal( "none" );
+	instance.TriggerSignal( instance.FindSignal( "none" ) );
 	instance.Update( 0.f );
 	EXPECT_FLOAT_EQ( instance.GetParameter( time ), ONE_AND_A_HALF );
 }
@@ -455,7 +455,7 @@ TEST_F( SignalFixture, TransitionsSeeTheValuesSetByActions )
 
 	cmf::AnimationNetworkInstance instance( network );
 	instance.Update( 0.f );
-	instance.TriggerSignal( "run" );
+	instance.TriggerSignal( instance.FindSignal( "run" ) );
 	instance.Update( 0.f );
 	EXPECT_EQ( GetCurrentState( instance ), 1u );
 }
@@ -492,14 +492,14 @@ TEST_F( SignalFixture, ReferencedNetworksReceiveSignals )
 	EXPECT_FLOAT_EQ( EvaluateChildPosition( instance ), QUARTER );
 
 	// An action replaces the value of the input for one update
-	instance.TriggerSignal( "kick", ONE_AND_A_HALF );
+	instance.TriggerSignal( instance.FindSignal( "kick" ), ONE_AND_A_HALF );
 	instance.Update( 0.f );
 	EXPECT_FLOAT_EQ( EvaluateChildPosition( instance ), ONE_AND_A_HALF );
 	instance.Update( 0.f );
 	EXPECT_FLOAT_EQ( EvaluateChildPosition( instance ), QUARTER );
 
 	// Both networks handle a signal they share
-	instance.TriggerSignal( "shared", HALF );
+	instance.TriggerSignal( instance.FindSignal( "shared" ), HALF );
 	instance.Update( 0.f );
 	EXPECT_FLOAT_EQ( EvaluateChildPosition( instance ), ONE_AND_A_HALF );
 	EXPECT_FLOAT_EQ( instance.GetParameter( parentTime ), HALF );

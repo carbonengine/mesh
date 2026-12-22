@@ -195,10 +195,10 @@ TEST_F( RuntimeAnimationFixture, NodesAreFoundByName )
 	EXPECT_EQ( node, 0u );
 	EXPECT_EQ( instance->FindRuntimeAnimationNode( "action" ), cmf::AnimationNetworkInstance::INVALID_RUNTIME_NODE );
 	EXPECT_EQ( instance->FindRuntimeAnimationNode( "Other" ), cmf::AnimationNetworkInstance::INVALID_RUNTIME_NODE );
-	EXPECT_FALSE( instance->PlayRuntimeAnimation( "Other", Prepare( MOVE_INDEX ), {} ) );
-	EXPECT_FALSE( instance->StopRuntimeAnimation( "Other", 0.f ) );
-	EXPECT_TRUE( instance->PlayRuntimeAnimation( NODE_NAME, Prepare( MOVE_INDEX ), {} ) );
-	EXPECT_TRUE( instance->IsRuntimeAnimationPlaying( NODE_NAME ) );
+	EXPECT_FALSE( instance->PlayRuntimeAnimation( instance->FindRuntimeAnimationNode( "Other" ), Prepare( MOVE_INDEX ), {} ) );
+	EXPECT_FALSE( instance->StopRuntimeAnimation( instance->FindRuntimeAnimationNode( "Other" ), 0.f ) );
+	EXPECT_TRUE( instance->PlayRuntimeAnimation( instance->FindRuntimeAnimationNode( NODE_NAME ), Prepare( MOVE_INDEX ), {} ) );
+	EXPECT_TRUE( instance->IsRuntimeAnimationPlaying( instance->FindRuntimeAnimationNode( NODE_NAME ) ) );
 }
 
 TEST_F( RuntimeAnimationFixture, AnimationsReplaceTheBonesTheyAnimate )
@@ -717,7 +717,7 @@ TEST_F( RuntimeAnimationFixture, StoppingWithoutATimeUsesTheExplicitBlendOut )
 	StartRest();
 	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX, &cmf::cam::GetMarkerFile( cam.data() ) ), MakeSettings( 0.f, 0.5f, true ) ) );
 	Update( 0.f );
-	ASSERT_TRUE( instance->StopRuntimeAnimation( NODE_NAME ) );
+	ASSERT_TRUE( instance->StopRuntimeAnimation( instance->FindRuntimeAnimationNode( NODE_NAME ) ) );
 	Update( 0.25f );
 	EXPECT_NEAR( Weight(), 0.5f, EPSILON );
 	Update( 0.25f );
@@ -729,7 +729,7 @@ TEST_F( RuntimeAnimationFixture, StoppingWithoutATimeOrBlendOutEndsAtOnce )
 	StartRest();
 	ASSERT_TRUE( instance->PlayRuntimeAnimation( node, Prepare( MOVE_INDEX ), MakeSettings( 0.f, 0.f, true ) ) );
 	Update( 0.5f );
-	EXPECT_FALSE( instance->StopRuntimeAnimation( "Other" ) );
+	EXPECT_FALSE( instance->StopRuntimeAnimation( instance->FindRuntimeAnimationNode( "Other" ) ) );
 	EXPECT_FALSE( instance->StopRuntimeAnimation( node + 1 ) );
 	ASSERT_TRUE( instance->StopRuntimeAnimation( node ) );
 	Update( 0.5f );

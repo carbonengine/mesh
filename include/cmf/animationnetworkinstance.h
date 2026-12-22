@@ -162,9 +162,6 @@ public:
 	*/
 	CARBON_MESH_EXPORT void TriggerSignal( uint32_t index, float argument0 = 0.f, float argument1 = 0.f, float argument2 = 0.f );
 
-	/** @brief Triggers the signal with a name; see the overload taking a signal index. Unknown names are ignored. */
-	CARBON_MESH_EXPORT void TriggerSignal( std::string_view name, float argument0 = 0.f, float argument1 = 0.f, float argument2 = 0.f );
-
 	/** @brief Advances the network by deltaTime and decides the pose that Evaluate computes.
 	*
 	* Applies the parameter values, smooths the inputs of the blend space nodes, advances the playheads of all
@@ -301,7 +298,7 @@ public:
 
 	/** @brief Returns the index of the RuntimeAnimation node with a name, or INVALID_RUNTIME_NODE. Only nodes of the
 	* network the instance was created for are found, not the nodes of the networks it references. Look up indices once
-	* and use them with the functions that take one. */
+	* and use them with PlayRuntimeAnimation, StopRuntimeAnimation and IsRuntimeAnimationPlaying. */
 	[[nodiscard]] CARBON_MESH_EXPORT uint32_t FindRuntimeAnimationNode( std::string_view name ) const;
 
 	/** @brief Plays an animation on a RuntimeAnimation node, starting at the next Update.
@@ -328,9 +325,6 @@ public:
 	*/
 	CARBON_MESH_EXPORT bool PlayRuntimeAnimation( uint32_t node, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings );
 
-	/** @brief Plays an animation on the RuntimeAnimation node with a name; see the overload taking a node index. */
-	CARBON_MESH_EXPORT bool PlayRuntimeAnimation( std::string_view name, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings );
-
 	/** @brief Fades out the animations a RuntimeAnimation node plays over blendOutTime seconds, starting at the next
 	* Update; 0 stops them at once. Each animation fades out from its current weight along the curve of the blend out
 	* it was played with (see RuntimeAnimationSettings::blendOut). Animations that already fade out and reach 0 sooner
@@ -338,9 +332,6 @@ public:
 	* @return false if the instance is invalid or there is no such node.
 	*/
 	CARBON_MESH_EXPORT bool StopRuntimeAnimation( uint32_t node, float blendOutTime );
-
-	/** @brief Stops the animations of the RuntimeAnimation node with a name; see the overload taking a node index. */
-	CARBON_MESH_EXPORT bool StopRuntimeAnimation( std::string_view name, float blendOutTime );
 
 	/** @brief Fades out the animations a RuntimeAnimation node plays, starting at the next Update, each with the blend
 	* out it was played with: the explicit RuntimeAnimationSettings::blendOut, or else that of the animation (see
@@ -350,18 +341,10 @@ public:
 	*/
 	CARBON_MESH_EXPORT bool StopRuntimeAnimation( uint32_t node );
 
-	/** @brief Stops the animations of the RuntimeAnimation node with a name with their own blend out; see the overload
-	* taking a node index. */
-	CARBON_MESH_EXPORT bool StopRuntimeAnimation( std::string_view name );
-
 	/** @brief Returns true if a RuntimeAnimation node plays an animation, including animations that fade in or out
 	* and an animation that PlayRuntimeAnimation asked it to play at the next Update. Once it returns false, the instance
 	* holds no reference to the animations played on the node. */
 	[[nodiscard]] CARBON_MESH_EXPORT bool IsRuntimeAnimationPlaying( uint32_t node ) const;
-
-	/** @brief Returns true if the RuntimeAnimation node with a name plays an animation; see the overload taking a node
-	* index. */
-	[[nodiscard]] CARBON_MESH_EXPORT bool IsRuntimeAnimationPlaying( std::string_view name ) const;
 
 	/** @brief Removes a listener added with AddMarkerListener.
 	* @return false if there is no such listener.

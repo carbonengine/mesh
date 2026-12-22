@@ -1089,14 +1089,13 @@ Parameters set with ``SetParameter`` take effect at the next ``Update``; ``GetPa
 away. To apply changed parameters without advancing time, for example while an editor preview is paused, call
 ``Update( 0 )``.
 
-Signals (see `Signals`_) are triggered by name, or faster by an index looked up once. Arguments the signal doesn't
+Signals (see `Signals`_) are triggered by an index looked up once with ``FindSignal``. Arguments the signal doesn't
 declare are ignored, missing ones are 0, and signals the network doesn't know are ignored:
 
 .. code-block:: cpp
 
     const uint32_t hitSignal = instance.FindSignal( "hit" ); // INVALID_SIGNAL if the network doesn't know it
     instance.TriggerSignal( hitSignal, hitStrength );
-    instance.TriggerSignal( "land" );
 
 Triggered signals are queued and handled by the next ``Update``; after it, ``GetParameter`` returns the values set by
 their actions. ``AnimationNetwork`` lists the signals the network reacts to, those of the root network first and then
@@ -1164,7 +1163,7 @@ Runtime Animations
 
 RuntimeAnimation nodes play animations that are not part of the network, for example emotes or interactions chosen by
 the game. Prepare an animation for a network once with ``AnimationNetwork::PrepareRuntimeAnimation``, then play it on
-any number of instances by the name of the node:
+any number of instances on a node found with ``FindRuntimeAnimationNode``:
 
 .. code-block:: cpp
 

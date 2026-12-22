@@ -543,11 +543,6 @@ void AnimationNetworkInstance::TriggerSignal( uint32_t index, float argument0, f
 	m_pendingSignals.push_back( { index, { argument0, argument1, argument2 } } );
 }
 
-void AnimationNetworkInstance::TriggerSignal( std::string_view name, float argument0, float argument1, float argument2 )
-{
-	TriggerSignal( FindSignal( name ), argument0, argument1, argument2 );
-}
-
 // Executes the actions of the signals triggered since the last update in the order they were triggered
 void AnimationNetworkInstance::HandleSignals()
 {
@@ -1988,11 +1983,6 @@ bool AnimationNetworkInstance::PlayRuntimeAnimation( uint32_t node, const std::s
 	return true;
 }
 
-bool AnimationNetworkInstance::PlayRuntimeAnimation( std::string_view name, const std::shared_ptr<const RuntimeAnimation>& animation, const RuntimeAnimationSettings& settings )
-{
-	return PlayRuntimeAnimation( FindRuntimeAnimationNode( name ), animation, settings );
-}
-
 bool AnimationNetworkInstance::StopRuntimeAnimation( uint32_t node, float blendOutTime )
 {
 	auto* state = GetRuntimeNode( node );
@@ -2004,11 +1994,6 @@ bool AnimationNetworkInstance::StopRuntimeAnimation( uint32_t node, float blendO
 	state->pendingAnimation.reset();
 	state->pendingBlendOutTime = blendOutTime;
 	return true;
-}
-
-bool AnimationNetworkInstance::StopRuntimeAnimation( std::string_view name, float blendOutTime )
-{
-	return StopRuntimeAnimation( FindRuntimeAnimationNode( name ), blendOutTime );
 }
 
 bool AnimationNetworkInstance::StopRuntimeAnimation( uint32_t node )
@@ -2024,20 +2009,10 @@ bool AnimationNetworkInstance::StopRuntimeAnimation( uint32_t node )
 	return true;
 }
 
-bool AnimationNetworkInstance::StopRuntimeAnimation( std::string_view name )
-{
-	return StopRuntimeAnimation( FindRuntimeAnimationNode( name ) );
-}
-
 bool AnimationNetworkInstance::IsRuntimeAnimationPlaying( uint32_t node ) const
 {
 	const auto* state = GetRuntimeNode( node );
 	return state != nullptr && ( state->command == detail::RuntimeNodeState::Command::Play || state->slotCount > 0 );
-}
-
-bool AnimationNetworkInstance::IsRuntimeAnimationPlaying( std::string_view name ) const
-{
-	return IsRuntimeAnimationPlaying( FindRuntimeAnimationNode( name ) );
 }
 
 // Applies the Play and Stop calls made since the last update

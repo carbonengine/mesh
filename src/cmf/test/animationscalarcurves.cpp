@@ -266,7 +266,7 @@ struct ScalarCurveFixture : public ::testing::Test
 	{
 		cmf::AnimationNetworkInstance::RuntimeAnimationSettings settings;
 		settings.loop = true;
-		EXPECT_TRUE( instance.PlayRuntimeAnimation( node, Prepare( animation ), settings ) );
+		EXPECT_TRUE( instance.PlayRuntimeAnimation( instance.FindRuntimeAnimationNode( node ), Prepare( animation ), settings ) );
 	}
 
 	/** Returns the evaluated weight of a blend shape of an instance, including the blend shapes runtime animations
@@ -639,9 +639,9 @@ TEST_F( ScalarCurveFixture, AddedScalarCurvesKeepTheirIndices )
 	EXPECT_NEAR( GetInstanceWeight( instance, JAW ), HALF, EPSILON );
 	EXPECT_NEAR( GetInstanceWeight( instance, FROWN ), 1.f, EPSILON );
 	// The added blend shapes stay after the animations stop, with weight 0
-	EXPECT_TRUE( instance.StopRuntimeAnimation( RUNTIME_NODE, 0.f ) );
+	EXPECT_TRUE( instance.StopRuntimeAnimation( instance.FindRuntimeAnimationNode( RUNTIME_NODE ), 0.f ) );
 	UpdateAndEvaluate( instance, HALF );
-	EXPECT_FALSE( instance.IsRuntimeAnimationPlaying( RUNTIME_NODE ) );
+	EXPECT_FALSE( instance.IsRuntimeAnimationPlaying( instance.FindRuntimeAnimationNode( RUNTIME_NODE ) ) );
 	ASSERT_EQ( instance.GetScalarCurveCount(), 4u );
 	EXPECT_EQ( GetInstanceWeight( instance, JAW ), 0.f );
 	EXPECT_EQ( GetInstanceWeight( instance, FROWN ), 0.f );
@@ -969,7 +969,7 @@ TEST_F( CamCurveFixture, RuntimeAnimationsAddCamCurves )
 	cmf::AnimationNetworkInstance instance( network );
 	cmf::AnimationNetworkInstance::RuntimeAnimationSettings settings;
 	settings.loop = true;
-	EXPECT_TRUE( instance.PlayRuntimeAnimation( RUNTIME_NODE, prepared, settings ) );
+	EXPECT_TRUE( instance.PlayRuntimeAnimation( instance.FindRuntimeAnimationNode( RUNTIME_NODE ), prepared, settings ) );
 	UpdateAndEvaluate( instance, 1.f );
 	UpdateAndEvaluate( instance, 1.f );
 	// The Other curves of the animation and of the CAM file are added, footstep only once
@@ -992,7 +992,7 @@ TEST_F( CamCurveFixture, RuntimeAnimationsWithOnlyCamCurvesArePlayed )
 	const auto prepared = network.PrepareRuntimeAnimation( empty, loader.GetCamFile( CURVE_CAM_PATH ) );
 	ASSERT_NE( prepared, nullptr );
 	cmf::AnimationNetworkInstance instance( network );
-	EXPECT_TRUE( instance.PlayRuntimeAnimation( RUNTIME_NODE, prepared, {} ) );
+	EXPECT_TRUE( instance.PlayRuntimeAnimation( instance.FindRuntimeAnimationNode( RUNTIME_NODE ), prepared, {} ) );
 	UpdateAndEvaluate( instance, 1.f );
 	EXPECT_EQ( instance.GetScalarCurveCount(), 3u );
 	EXPECT_NEAR( GetValue( instance, OTHER, FOOTSTEP ), CAM_FOOTSTEP, EPSILON );

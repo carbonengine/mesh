@@ -790,7 +790,7 @@ void PreviewController::TriggerSignal( const std::string& name, const std::array
 {
 	if( m_instance )
 	{
-		m_instance->TriggerSignal( name, arguments[0], arguments[1], arguments[2] );
+		m_instance->TriggerSignal( m_instance->FindSignal( name ), arguments[0], arguments[1], arguments[2] );
 	}
 }
 
