@@ -69,6 +69,7 @@ if (INSTALL_TO_MONOLITH)
     install(
             TARGETS cmfprocessor
             EXPORT cmfprocessorTarget
+            ${TOOLS_RUNTIME_DEPENDENCY_ARGS}
             CONFIGURATIONS ${CMAKE_CONFIGURATION_TYPES}
             LIBRARY DESTINATION lib/${CCP_PLATFORM}/${CCP_ARCHITECTURE}/${CCP_TOOLSET}/
             ARCHIVE DESTINATION lib/${CCP_PLATFORM}/${CCP_ARCHITECTURE}/${CCP_TOOLSET}/
@@ -91,6 +92,7 @@ if (INSTALL_TO_MONOLITH)
 else()
     install(
             TARGETS cmfprocessor
+            ${TOOLS_RUNTIME_DEPENDENCY_ARGS}
             CONFIGURATIONS ${CMAKE_CONFIGURATION_TYPES}
             RUNTIME DESTINATION bin
     )
