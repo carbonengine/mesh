@@ -339,7 +339,7 @@ void Application::LoadCmfFiles( const std::vector<std::string>& paths )
 
 void Application::ApplyModel( const std::shared_ptr<CmfContent>& data )
 {
-	Log::Info( "Applying model file %s", data->m_filePath.c_str() ); // NOLINT(cppcoreguidelines-pro-type-vararg) the log API is variadic
+	Log::Info( "Applying model file %s", data->m_filePath.c_str() );
 	// release the old model before its state is reset, the callbacks of its renderables point into that state
 	m_sceneRenderer->ReleaseModel();
 	m_appState.InitializeState( data );

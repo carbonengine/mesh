@@ -131,7 +131,7 @@ VkSurfaceFormatKHR Swapchain::ChooseSwapSurfaceFormat( const std::vector<VkSurfa
 		}
 	}
 
-	Log::Warning( "No UNORM swapchain format available, falling back to format %d, colors may not display as intended", availableFormats[0].format ); // NOLINT(cppcoreguidelines-pro-type-vararg) the log API is variadic
+	Log::Warning( "No UNORM swapchain format available, falling back to format %d, colors may not display as intended", availableFormats[0].format );
 	return availableFormats[0];
 }
 

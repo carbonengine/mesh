@@ -49,7 +49,7 @@ std::shared_ptr<CmfContent> AppState::LoadContent( const std::string& filePath )
 	auto content = CmfContentLoader::LoadContentFromFile( filePath, error );
 	if( content == nullptr )
 	{
-		Log::Error( "Failed to load %s (error code %d) %s", filePath.c_str(), static_cast<int>( error.code ), error.detail.c_str() ); // NOLINT(cppcoreguidelines-pro-type-vararg) the log API is variadic
+		Log::Error( "Failed to load %s (error code %d) %s", filePath.c_str(), static_cast<int>( error.code ), error.detail.c_str() );
 		failedLoads.push_back( std::move( error ) );
 	}
 	return content;
@@ -74,7 +74,7 @@ bool IsSameFile( const std::string& a, const std::string& b )
 bool AppState::AddAnimationSource( const std::shared_ptr<CmfContent>& data )
 {
 	auto reject = [this, &data]( LoadErrorCode code ) {
-		Log::Error( "Can't add %s as an animation source (error code %d)", data->m_filePath.c_str(), static_cast<int>( code ) ); // NOLINT(cppcoreguidelines-pro-type-vararg) the log API is variadic
+		Log::Error( "Can't add %s as an animation source (error code %d)", data->m_filePath.c_str(), static_cast<int>( code ) );
 		failedLoads.push_back( LoadError{ code, data->m_filePath, "" } );
 		return false;
 	};

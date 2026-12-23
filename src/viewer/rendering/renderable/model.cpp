@@ -55,7 +55,7 @@ VkResult ModelRenderable::Initialize( AppState& appState )
 
 		if( activeAnimationSource == nullptr )
 		{
-			Log::Error( "No active animation source found for animation change." ); // NOLINT(cppcoreguidelines-pro-type-vararg) the log API is variadic
+			Log::Error( "No active animation source found for animation change." );
 			return;
 		}
 
@@ -67,7 +67,7 @@ VkResult ModelRenderable::Initialize( AppState& appState )
 		{
 			if( !animationName.empty() )
 			{
-				Log::Error( "Animation %s not found in active animation source.", animationName.c_str() ); // NOLINT(cppcoreguidelines-pro-type-vararg) the log API is variadic
+				Log::Error( "Animation %s not found in active animation source.", animationName.c_str() );
 			}
 			for( auto& mesh : m_meshes )
 			{
@@ -187,7 +187,7 @@ void ModelRenderable::UpdateAnimation( float animationTime, AppState& appState )
 	const auto owner = appState.modelState.activeAnimationSource.GetValue();
 	if( owner == nullptr )
 	{
-		Log::Error( "No active animation source found for animation update." ); // NOLINT(cppcoreguidelines-pro-type-vararg) the log API is variadic
+		Log::Error( "No active animation source found for animation update." );
 		return;
 	}
 

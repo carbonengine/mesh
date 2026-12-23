@@ -2,54 +2,44 @@
 
 #include "log.h"
 
-#include <ctime>
 #include <stdarg.h>
 #include <stdio.h>
 
 namespace Log
 {
-
-void Error( const char* message, ... )
+namespace detail
 {
-	printf( "[Error] " );
-	va_list args;
-	va_start( args, message );
-	vprintf( message, args );
-	va_end( args );
-	printf( "\n" );
-}
 
-
-void Warning( const char* message, ... )
+void Write( Level level, const char* message, ... ) // NOLINT(modernize-avoid-variadic-functions) printf-style sink behind the typed Log templates
 {
-	printf( "[Warning] " );
-	va_list args;
-	va_start( args, message );
-	vprintf( message, args );
-	va_end( args );
-	printf( "\n" );
-}
-
-void Info( const char* message, ... )
-{
-	printf( "[Info] " );
-	va_list args;
-	va_start( args, message );
-	vprintf( message, args );
-	va_end( args );
-	printf( "\n" );
-}
-
-void Debug( const char* message, ... )
-{
+	const char* prefix = nullptr;
+	switch( level )
+	{
+	case Level::Error:
+		prefix = "[Error] ";
+		break;
+	case Level::Warning:
+		prefix = "[Warning] ";
+		break;
+	case Level::Info:
+		prefix = "[Info] ";
+		break;
+	case Level::Debug:
 #ifdef DEBUG_MODE
-	printf( "[Debug] " );
+		prefix = "[Debug] ";
+		break;
+#else
+		return;
+#endif
+	}
+
+	fputs( prefix, stdout );
 	va_list args;
 	va_start( args, message );
 	vprintf( message, args );
 	va_end( args );
-	printf( "\n" );
-#endif
+	fputs( "\n", stdout );
 }
 
+}
 }
