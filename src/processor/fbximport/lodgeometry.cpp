@@ -30,24 +30,17 @@ std::array<float, 3> Bary( const Vector3& p, const Vector3& a, const Vector3& b,
 
 // Normals of two corners match (one smooth region) when their dot product is above this
 constexpr float SMOOTH_NORMAL_DOT = 0.9995f;
+// UV coordinates of two corners match when they differ by less than this
+constexpr float UV_MATCH_EPSILON = 1e-5f;
 
-Source::Source( const LodSourceMesh& in ) : nrm( in.normals ), uv( in.uvSets ), locked( in.locked )
+namespace
 {
-	mesh.pos = in.positions;
-	mesh.idx = in.indices;
-	mesh.area = in.triangleAreas;
-	mesh.area.resize( mesh.Tris(), 0 );
 
+using EdgeMap = std::unordered_map<uint64_t, std::vector<HalfEdge>>;
 
-
-	bvh.Build( mesh );
-	if( mesh.pos.empty() || mesh.idx.empty() )
-	{
-		return;
-	}
-	diameter = meshopt_computeSphereBounds( &mesh.pos[0].x, mesh.pos.size(), sizeof( Vector3 ), nullptr, 0 ).radius * 2;
-	weld = WeldPositions( mesh.pos );
-
+// Per triangle: bounding sphere diameter of its connected part
+std::vector<float> PartSizes( const TriMesh& mesh, const std::vector<uint32_t>& weld )
+{
 	Dsu parts( mesh.pos.size() );
 	for( size_t t = 0; t < mesh.Tris(); ++t )
 	{
@@ -66,12 +59,18 @@ Source::Source( const LodSourceMesh& in ) : nrm( in.normals ), uv( in.uvSets ), 
 	{
 		size[part] = 2 * meshopt_computeSphereBounds( &list[0].x, list.size(), sizeof( Vector3 ), nullptr, 0 ).radius;
 	}
+	std::vector<float> partSize;
 	partSize.reserve( mesh.Tris() );
 	for( size_t t = 0; t < mesh.Tris(); ++t )
 	{
 		partSize.push_back( size[parts.Find( weld[mesh.idx[t * 3]] )] );
 	}
+	return partSize;
+}
 
+EdgeMap HalfEdgesByEdge( const TriMesh& mesh, const std::vector<uint32_t>& weld )
+{
+	EdgeMap edges;
 	for( size_t t = 0; t < mesh.Tris(); ++t )
 	{
 		for( uint32_t c = 0; c < 3; ++c )
@@ -81,60 +80,82 @@ Source::Source( const LodSourceMesh& in ) : nrm( in.normals ), uv( in.uvSets ), 
 			edges[EdgeKey( a, d )].push_back( { static_cast<uint32_t>( t ), c } );
 		}
 	}
+	return edges;
+}
 
-	// UV charts: triangles joined across edges where the UVs and the area match and the chart isn't mirrored
-	for( const auto& u : uv )
+/** Calls func( h, g, a0, a1, b0, b1 ) for every pair of half-edges h, g on one welded edge, where a0 and b0 are the
+ * corners of h and g at one end of the edge and a1 and b1 the corners at the other. */
+template <typename F>
+void ForEachHalfEdgePair( const TriMesh& mesh, const std::vector<uint32_t>& weld, const EdgeMap& edges, const F& func )
+{
+	for( const auto& [key, halves] : edges )
 	{
-		Dsu charts( mesh.Tris() );
-		auto winding = [&]( uint32_t t ) {
-			const Vector2& p = u[mesh.idx[t * 3]];
-			const Vector2& q = u[mesh.idx[t * 3 + 1]];
-			const Vector2& r = u[mesh.idx[t * 3 + 2]];
-			return ( q.x - p.x ) * ( r.y - p.y ) - ( q.y - p.y ) * ( r.x - p.x );
-		};
-		auto same = [&]( uint32_t i, uint32_t j ) { return std::fabs( u[i].x - u[j].x ) < 1e-5f && std::fabs( u[i].y - u[j].y ) < 1e-5f; };
-		for( auto& [key, halves] : edges )
+		for( size_t i = 1; i < halves.size(); ++i )
 		{
-			for( size_t i = 1; i < halves.size(); ++i )
+			for( size_t j = 0; j < i; ++j )
 			{
-				for( size_t j = 0; j < i; ++j )
+				const HalfEdge& h = halves[i];
+				const HalfEdge& g = halves[j];
+				const uint32_t a0 = mesh.idx[h.tri * 3 + h.corner];
+				const uint32_t a1 = mesh.idx[h.tri * 3 + ( h.corner + 1 ) % 3];
+				uint32_t b0 = mesh.idx[g.tri * 3 + g.corner];
+				uint32_t b1 = mesh.idx[g.tri * 3 + ( g.corner + 1 ) % 3];
+				if( weld[a0] != weld[b0] )
 				{
-					const uint32_t a0 = mesh.idx[halves[i].tri * 3 + halves[i].corner];
-					const uint32_t a1 = mesh.idx[halves[i].tri * 3 + ( halves[i].corner + 1 ) % 3];
-					uint32_t b0 = mesh.idx[halves[j].tri * 3 + halves[j].corner];
-					uint32_t b1 = mesh.idx[halves[j].tri * 3 + ( halves[j].corner + 1 ) % 3];
-					if( weld[a0] != weld[b0] )
-					{
-						std::swap( b0, b1 );
-					}
-					if( !same( a0, b0 ) || !same( a1, b1 ) || mesh.area[halves[i].tri] != mesh.area[halves[j].tri] )
-					{
-						continue;
-					}
-					if( winding( halves[i].tri ) * winding( halves[j].tri ) < 0 )
-					{
-						continue; // mirrored charts fold here
-					}
-					charts.Join( halves[i].tri, halves[j].tri );
+					std::swap( b0, b1 );
 				}
+				func( h, g, a0, a1, b0, b1 );
 			}
 		}
-		auto& id = chart.emplace_back( mesh.Tris() );
-		for( size_t t = 0; t < id.size(); ++t )
-		{
-			id[t] = charts.Find( static_cast<uint32_t>( t ) );
-		}
 	}
+}
 
-	// Chart borders: half-edges where any UV set's chart changes
-	border.assign( mesh.idx.size(), 0 );
-	for( auto& [key, halves] : edges )
+std::vector<uint32_t> RootsOf( Dsu& sets, size_t count )
+{
+	std::vector<uint32_t> id( count );
+	for( size_t t = 0; t < id.size(); ++t )
+	{
+		id[t] = sets.Find( static_cast<uint32_t>( t ) );
+	}
+	return id;
+}
+
+// UV charts of one UV set: triangles joined across edges where the UVs and the area match and the chart isn't mirrored
+std::vector<uint32_t> UvCharts( const TriMesh& mesh, const std::vector<uint32_t>& weld, const EdgeMap& edges, const std::vector<Vector2>& u )
+{
+	Dsu charts( mesh.Tris() );
+	auto winding = [&]( uint32_t t ) {
+		const Vector2& p = u[mesh.idx[t * 3]];
+		const Vector2& q = u[mesh.idx[t * 3 + 1]];
+		const Vector2& r = u[mesh.idx[t * 3 + 2]];
+		return ( q.x - p.x ) * ( r.y - p.y ) - ( q.y - p.y ) * ( r.x - p.x );
+	};
+	auto same = [&]( uint32_t i, uint32_t j ) { return std::fabs( u[i].x - u[j].x ) < UV_MATCH_EPSILON && std::fabs( u[i].y - u[j].y ) < UV_MATCH_EPSILON; };
+	ForEachHalfEdgePair( mesh, weld, edges, [&]( const HalfEdge& h, const HalfEdge& g, uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1 ) {
+		if( !same( a0, b0 ) || !same( a1, b1 ) || mesh.area[h.tri] != mesh.area[g.tri] )
+		{
+			return;
+		}
+		if( winding( h.tri ) * winding( g.tri ) < 0 )
+		{
+			return; // mirrored charts fold here
+		}
+		charts.Join( h.tri, g.tri );
+	} );
+	return RootsOf( charts, mesh.Tris() );
+}
+
+// Chart borders: half-edges where any UV set's chart changes
+std::vector<char> ChartBorders( size_t indexCount, const EdgeMap& edges, const std::vector<std::vector<uint32_t>>& chart )
+{
+	std::vector<char> border( indexCount, 0 );
+	for( const auto& [key, halves] : edges )
 	{
 		for( const auto& h : halves )
 		{
 			for( const auto& g : halves )
 			{
-				for( auto& s : chart )
+				for( const auto& s : chart )
 				{
 					if( s[h.tri] != s[g.tri] )
 					{
@@ -144,37 +165,48 @@ Source::Source( const LodSourceMesh& in ) : nrm( in.normals ), uv( in.uvSets ), 
 			}
 		}
 	}
+	return border;
+}
 
-	// Smooth normal regions: triangles joined across edges where the normals match at both ends and the area is the same
+// Smooth normal regions: triangles joined across edges where the normals match at both ends and the area is the same
+std::vector<uint32_t> SmoothRegions( const TriMesh& mesh, const std::vector<uint32_t>& weld, const EdgeMap& edges, const std::vector<Vector3>& nrm )
+{
+	Dsu regions( mesh.Tris() );
+	ForEachHalfEdgePair( mesh, weld, edges, [&]( const HalfEdge& h, const HalfEdge& g, uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1 ) {
+		if( Dot( nrm[a0], nrm[b0] ) > SMOOTH_NORMAL_DOT && Dot( nrm[a1], nrm[b1] ) > SMOOTH_NORMAL_DOT && mesh.area[h.tri] == mesh.area[g.tri] )
+		{
+			regions.Join( h.tri, g.tri );
+		}
+	} );
+	return RootsOf( regions, mesh.Tris() );
+}
+
+} // namespace
+
+Source::Source( const LodSourceMesh& in ) : nrm( in.normals ), uv( in.uvSets ), locked( in.locked )
+{
+	mesh.pos = in.positions;
+	mesh.idx = in.indices;
+	mesh.area = in.triangleAreas;
+	mesh.area.resize( mesh.Tris(), 0 );
+
+	bvh.Build( mesh );
+	if( mesh.pos.empty() || mesh.idx.empty() )
+	{
+		return;
+	}
+	diameter = meshopt_computeSphereBounds( &mesh.pos[0].x, mesh.pos.size(), sizeof( Vector3 ), nullptr, 0 ).radius * 2;
+	weld = WeldPositions( mesh.pos );
+	partSize = PartSizes( mesh, weld );
+	edges = HalfEdgesByEdge( mesh, weld );
+	for( const auto& u : uv )
+	{
+		chart.push_back( UvCharts( mesh, weld, edges, u ) );
+	}
+	border = ChartBorders( mesh.idx.size(), edges, chart );
 	if( nrm.size() == mesh.pos.size() )
 	{
-		Dsu regions( mesh.Tris() );
-		for( auto& [key, halves] : edges )
-		{
-			for( size_t i = 1; i < halves.size(); ++i )
-			{
-				for( size_t j = 0; j < i; ++j )
-				{
-					const uint32_t a0 = mesh.idx[halves[i].tri * 3 + halves[i].corner];
-					const uint32_t a1 = mesh.idx[halves[i].tri * 3 + ( halves[i].corner + 1 ) % 3];
-					uint32_t b0 = mesh.idx[halves[j].tri * 3 + halves[j].corner];
-					uint32_t b1 = mesh.idx[halves[j].tri * 3 + ( halves[j].corner + 1 ) % 3];
-					if( weld[a0] != weld[b0] )
-					{
-						std::swap( b0, b1 );
-					}
-					if( Dot( nrm[a0], nrm[b0] ) > SMOOTH_NORMAL_DOT && Dot( nrm[a1], nrm[b1] ) > SMOOTH_NORMAL_DOT && mesh.area[halves[i].tri] == mesh.area[halves[j].tri] )
-					{
-						regions.Join( halves[i].tri, halves[j].tri );
-					}
-				}
-			}
-		}
-		smooth.resize( mesh.Tris() );
-		for( size_t t = 0; t < smooth.size(); ++t )
-		{
-			smooth[t] = regions.Find( static_cast<uint32_t>( t ) );
-		}
+		smooth = SmoothRegions( mesh, weld, edges, nrm );
 	}
 }
 

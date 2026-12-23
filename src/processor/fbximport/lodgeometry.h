@@ -20,20 +20,37 @@ namespace lod
 {
 
 constexpr uint32_t NO_INDEX = ~0u;
+constexpr float HALF_FACTOR = 0.5f;
+
+// Edge keys hold the smaller vertex in the high 32 bits
+constexpr unsigned EDGE_KEY_SHIFT = 32;
 
 inline uint64_t EdgeKey( uint32_t a, uint32_t b )
 {
-	return static_cast<uint64_t>( std::min( a, b ) ) << 32 | std::max( a, b );
+	return static_cast<uint64_t>( std::min( a, b ) ) << EDGE_KEY_SHIFT | std::max( a, b );
+}
+
+/** The smaller vertex of an edge key. */
+inline uint32_t EdgeKeyFirst( uint64_t key )
+{
+	return static_cast<uint32_t>( key >> EDGE_KEY_SHIFT );
+}
+
+/** The larger vertex of an edge key. */
+inline uint32_t EdgeKeySecond( uint64_t key )
+{
+	return static_cast<uint32_t>( key );
 }
 
 /** Runs func( i ) for i in [0, count) on all hardware threads. func must not throw. */
 template <typename F>
-void Parallel( size_t count, F&& func )
+void Parallel( size_t count, const F& func )
 {
 	std::atomic<size_t> next{ 0 };
 	const size_t chunk = std::max<size_t>( 1, std::min<size_t>( 256, count / 200 ) );
 	const unsigned threadCount = std::max( 1u, std::thread::hardware_concurrency() );
 	std::vector<std::thread> threads;
+	threads.reserve( threadCount );
 	for( unsigned i = 0; i < threadCount; ++i )
 	{
 		threads.emplace_back( [&]() {
@@ -70,7 +87,7 @@ struct TriMesh
 
 	[[nodiscard]] Vector3 AreaNormal( size_t t ) const
 	{
-		return Cross( P( t, 1 ) - P( t, 0 ), P( t, 2 ) - P( t, 0 ) ) * 0.5f;
+		return Cross( P( t, 1 ) - P( t, 0 ), P( t, 2 ) - P( t, 0 ) ) * HALF_FACTOR;
 	}
 };
 
@@ -140,18 +157,18 @@ public:
 
 	/** Nearest triangle that passes the filter, or NO_INDEX. best2 is the squared search radius on entry and the squared distance on exit. */
 	template <typename F>
-	uint32_t Nearest( Vector3 p, float& best2, F&& filter ) const
+	uint32_t Nearest( Vector3 p, float& best2, const F& filter ) const
 	{
 		uint32_t best = NO_INDEX;
-		std::array<uint32_t, 128> stack{};
+		std::array<uint32_t, STACK_SIZE> stack{};
 		size_t n = 0;
 		if( !m_nodes.empty() )
 		{
-			stack[n++] = 0;
+			stack.at( n++ ) = 0;
 		}
 		while( n )
 		{
-			const Node& node = m_nodes[stack[--n]];
+			const Node& node = m_nodes[stack.at( --n )];
 			if( BoxDist2( node, p ) >= best2 )
 			{
 				continue;
@@ -181,33 +198,33 @@ public:
 			{
 				std::swap( l, r );
 			}
-			stack[n++] = l;
-			stack[n++] = r;
+			stack.at( n++ ) = l;
+			stack.at( n++ ) = r;
 		}
 		return best;
 	}
 
 	/** Calls visit( t ) for every triangle whose bounding box overlaps box, until visit returns false. Returns false if it was stopped. */
 	template <typename F>
-	bool ForEachInBox( const CcpMath::AxisAlignedBox& box, F&& visit ) const
+	[[nodiscard]] bool ForEachInBox( const CcpMath::AxisAlignedBox& box, const F& visit ) const
 	{
-		std::array<uint32_t, 128> stack{};
+		std::array<uint32_t, STACK_SIZE> stack{};
 		size_t n = 0;
 		if( !m_nodes.empty() )
 		{
-			stack[n++] = 0;
+			stack.at( n++ ) = 0;
 		}
 		while( n )
 		{
-			const Node& node = m_nodes[stack[--n]];
+			const Node& node = m_nodes[stack.at( --n )];
 			if( !Overlap( node.box, box ) )
 			{
 				continue;
 			}
 			if( node.right )
 			{
-				stack[n++] = static_cast<uint32_t>( &node - m_nodes.data() ) + 1;
-				stack[n++] = node.right;
+				stack.at( n++ ) = static_cast<uint32_t>( &node - m_nodes.data() ) + 1;
+				stack.at( n++ ) = node.right;
 				continue;
 			}
 			for( uint32_t i = node.first; i < node.first + node.count; ++i )
@@ -228,6 +245,11 @@ public:
 	}
 
 private:
+	// Traversal stack depth; the tree is balanced, so this covers far more triangles than any mesh has
+	static constexpr size_t STACK_SIZE = 128;
+	// Ranges with at most this many triangles become leaves
+	static constexpr uint32_t MAX_LEAF_SIZE = 4;
+
 	struct Node
 	{
 		CcpMath::AxisAlignedBox box;
@@ -251,37 +273,67 @@ private:
 		return x * x + y * y + z * z;
 	}
 
-	uint32_t BuildNode( uint32_t b, uint32_t e )
+	static int LongestAxis( const Vector3& d )
 	{
-		const auto id = static_cast<uint32_t>( m_nodes.size() );
-		m_nodes.push_back( {} );
-		CcpMath::AxisAlignedBox box;
-		CcpMath::AxisAlignedBox centres;
+		if( d.x >= d.y && d.x >= d.z )
+		{
+			return 0;
+		}
+		return d.y >= d.z ? 1 : 2;
+	}
+
+	static float AxisValue( const Vector3& v, int axis )
+	{
+		if( axis == 0 )
+		{
+			return v.x;
+		}
+		return axis == 1 ? v.y : v.z;
+	}
+
+	/** Builds the tree over m_order[b, e) in depth-first order: a node's left child directly follows it. */
+	void BuildNode( uint32_t b, uint32_t e )
+	{
+		struct Range
+		{
+			uint32_t b;
+			uint32_t e;
+			uint32_t parent; // Node whose right child this is, or NO_INDEX
+		};
 		auto centre = [this]( uint32_t t ) { return m_mesh->P( t, 0 ) + m_mesh->P( t, 1 ) + m_mesh->P( t, 2 ); };
-		for( uint32_t i = b; i < e; ++i )
+		std::vector<Range> pending{ { b, e, NO_INDEX } };
+		while( !pending.empty() )
 		{
-			for( size_t c = 0; c < 3; ++c )
+			const Range range = pending.back();
+			pending.pop_back();
+			const auto id = static_cast<uint32_t>( m_nodes.size() );
+			if( range.parent != NO_INDEX )
 			{
-				box.IncludePoint( m_mesh->P( m_order[i], c ) );
+				m_nodes[range.parent].right = id;
 			}
-			centres.IncludePoint( centre( m_order[i] ) );
+			CcpMath::AxisAlignedBox box;
+			CcpMath::AxisAlignedBox centres;
+			for( uint32_t i = range.b; i < range.e; ++i )
+			{
+				for( size_t c = 0; c < 3; ++c )
+				{
+					box.IncludePoint( m_mesh->P( m_order[i], c ) );
+				}
+				centres.IncludePoint( centre( m_order[i] ) );
+			}
+			if( range.e - range.b <= MAX_LEAF_SIZE )
+			{
+				m_nodes.push_back( { box, range.b, range.e - range.b, 0 } );
+				continue;
+			}
+			m_nodes.push_back( { box, range.b, 0, 0 } );
+			const int axis = LongestAxis( centres.Size() );
+			const uint32_t mid = ( range.b + range.e ) / 2;
+			std::nth_element( m_order.begin() + range.b, m_order.begin() + mid, m_order.begin() + range.e, [&]( uint32_t p, uint32_t q ) { return AxisValue( centre( p ), axis ) < AxisValue( centre( q ), axis ); } );
+			// Right is pushed first so the left subtree is built first, directly after this node
+			pending.push_back( { mid, range.e, id } );
+			pending.push_back( { range.b, mid, NO_INDEX } );
 		}
-		uint32_t right = 0;
-		if( e - b > 4 )
-		{
-			const Vector3 d = centres.Size();
-			const int axis = d.x >= d.y && d.x >= d.z ? 0 : ( d.y >= d.z ? 1 : 2 );
-			auto key = [&]( uint32_t t ) {
-				const Vector3 c = centre( t );
-				return axis == 0 ? c.x : ( axis == 1 ? c.y : c.z );
-			};
-			const uint32_t mid = ( b + e ) / 2;
-			std::nth_element( m_order.begin() + b, m_order.begin() + mid, m_order.begin() + e, [&]( uint32_t p, uint32_t q ) { return key( p ) < key( q ); } );
-			BuildNode( b, mid );
-			right = BuildNode( mid, e );
-		}
-		m_nodes[id] = { box, b, right ? 0 : e - b, right };
-		return id;
 	}
 
 	const TriMesh* m_mesh = nullptr;
@@ -347,6 +399,9 @@ struct Source
 
 	Source( const Source& ) = delete;
 	Source& operator=( const Source& ) = delete;
+	Source( Source&& ) = delete;
+	Source& operator=( Source&& ) = delete;
+	~Source() = default;
 
 	TriMesh mesh;
 	std::vector<Vector3> nrm;
@@ -369,6 +424,6 @@ struct Source
 };
 
 /** @brief GenerateLodShapes on a source that is already built. */
-std::vector<LodShape> GenerateLodShapes( const Source& src, const MeshOptimizerLodOptions& options, uint32_t firstTargetSize = 2048 );
+std::vector<LodShape> GenerateLodShapes( const Source& src, const MeshOptimizerLodOptions& options, uint32_t firstTargetSize = LOD_DEFAULT_FIRST_TARGET_SIZE );
 
 } // namespace lod

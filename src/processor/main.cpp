@@ -5,7 +5,7 @@
 #include <nlohmann/json.hpp>
 #include "cmffile.h"
 
-const char* CMF_PROCESSOR_VERSION = "1.2.0";
+extern const char* const CMF_PROCESSOR_VERSION = "1.2.0";
 
 
 int main( int argc, char** argv )

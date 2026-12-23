@@ -4,6 +4,7 @@
 #include "cmf/compression.h"
 #include "meshoptimizer.h"
 
+#include <array>
 #include <cstring>
 #include <vector>
 
@@ -13,10 +14,21 @@ namespace
 // meshoptimizer's default vertex and index encoder format version; restored after encoding format 0 data.
 constexpr int DEFAULT_ENCODE_VERSION = 1;
 
+// Vertices per side of the test grid
+constexpr uint32_t GRID_SIZE = 16;
+// Arbitrary but deterministic vertex data: a grid with some height and color variation
+constexpr float SPACING = 0.5f;
+constexpr uint32_t HEIGHT_STEPS = 7;
+constexpr float HEIGHT_STEP = 0.25f;
+constexpr uint32_t ALPHA = 0xff000000u;
+constexpr uint32_t GREEN_STEP = 37u;
+constexpr uint32_t GREEN_SHIFT = 8u;
+constexpr uint32_t RED_STEP = 91u;
+
 struct TestVertex
 {
-	float position[3];
-	float uv[2];
+	std::array<float, 3> position;
+	std::array<float, 2> uv;
 	uint32_t color;
 };
 
@@ -28,12 +40,12 @@ std::vector<TestVertex> MakeGridVertices( uint32_t size )
 		for( uint32_t x = 0; x < size; ++x )
 		{
 			TestVertex vertex{};
-			vertex.position[0] = static_cast<float>( x ) * 0.5f;
-			vertex.position[1] = static_cast<float>( ( x * y ) % 7 ) * 0.25f;
-			vertex.position[2] = static_cast<float>( y ) * 0.5f;
+			vertex.position[0] = static_cast<float>( x ) * SPACING;
+			vertex.position[1] = static_cast<float>( ( x * y ) % HEIGHT_STEPS ) * HEIGHT_STEP;
+			vertex.position[2] = static_cast<float>( y ) * SPACING;
 			vertex.uv[0] = static_cast<float>( x ) / static_cast<float>( size );
 			vertex.uv[1] = static_cast<float>( y ) / static_cast<float>( size );
-			vertex.color = 0xff000000u | ( x * 37u ) << 8u | ( y * 91u );
+			vertex.color = ALPHA | ( x * GREEN_STEP ) << GREEN_SHIFT | ( y * RED_STEP );
 			vertices.push_back( vertex );
 		}
 	}
@@ -86,7 +98,7 @@ bool BytesEqual( const std::vector<T>& a, const std::vector<T>& b )
 template <typename IndexType>
 void TestIndexRoundTrip()
 {
-	const auto indices = MakeGridIndices<IndexType>( 16 );
+	const auto indices = MakeGridIndices<IndexType>( GRID_SIZE );
 	const auto compressed = cmf::Compress( indices.data(), static_cast<uint32_t>( indices.size() * sizeof( IndexType ) ), sizeof( IndexType ), cmf::SectionCompression::MeshOptimizerIndexBuffer );
 	ASSERT_FALSE( compressed.empty() );
 	EXPECT_EQ( meshopt_decodeIndexVersion( compressed.data(), compressed.size() ), DEFAULT_ENCODE_VERSION );
@@ -97,8 +109,8 @@ void TestIndexRoundTrip()
 template <typename IndexType>
 void TestIndexFormat0Decode()
 {
-	const auto indices = MakeGridIndices<IndexType>( 16 );
-	std::vector<uint8_t> encoded( meshopt_encodeIndexBufferBound( indices.size(), 16 * 16 ) );
+	const auto indices = MakeGridIndices<IndexType>( GRID_SIZE );
+	std::vector<uint8_t> encoded( meshopt_encodeIndexBufferBound( indices.size(), GRID_SIZE * GRID_SIZE ) );
 	meshopt_encodeIndexVersion( 0 );
 	encoded.resize( meshopt_encodeIndexBuffer( encoded.data(), encoded.size(), indices.data(), indices.size() ) );
 	meshopt_encodeIndexVersion( DEFAULT_ENCODE_VERSION );
@@ -113,7 +125,7 @@ void TestIndexFormat0Decode()
 
 TEST( Compression, VertexBufferRoundTrip )
 {
-	const auto vertices = MakeGridVertices( 16 );
+	const auto vertices = MakeGridVertices( GRID_SIZE );
 	const auto compressed = cmf::Compress( vertices.data(), static_cast<uint32_t>( vertices.size() * sizeof( TestVertex ) ), sizeof( TestVertex ), cmf::SectionCompression::MeshOptimizerVertexBuffer );
 	ASSERT_FALSE( compressed.empty() );
 	EXPECT_EQ( meshopt_decodeVertexVersion( compressed.data(), compressed.size() ), DEFAULT_ENCODE_VERSION );
@@ -133,7 +145,7 @@ TEST( Compression, IndexBufferRoundTrip32 )
 
 TEST( Compression, DecodesFormat0VertexBuffer )
 {
-	const auto vertices = MakeGridVertices( 16 );
+	const auto vertices = MakeGridVertices( GRID_SIZE );
 	std::vector<uint8_t> encoded( meshopt_encodeVertexBufferBound( vertices.size(), sizeof( TestVertex ) ) );
 	meshopt_encodeVertexVersion( 0 );
 	encoded.resize( meshopt_encodeVertexBuffer( encoded.data(), encoded.size(), vertices.data(), vertices.size(), sizeof( TestVertex ) ) );

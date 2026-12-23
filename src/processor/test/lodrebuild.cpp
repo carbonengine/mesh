@@ -9,6 +9,7 @@
 #include "cmf/declutils.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <map>
@@ -29,8 +30,51 @@ struct GridVertex
 	Vector4 extra;
 };
 
-const Vector4 RED( 1, 0, 0, 1 );
-const Vector4 BLUE( 0, 0, 1, 1 );
+constexpr Vector4 RED( 1, 0, 0, 1 );
+constexpr Vector4 BLUE( 0, 0, 1, 1 );
+
+// The grid: 2 halves of 2 x 2 quads, 16 triangles
+constexpr uint32_t GRID_TRIANGLES = 16;
+constexpr uint32_t GRID_ELEMENTS = 5;
+
+std::vector<GridVertex> GridVertices( bool twoAreas )
+{
+	std::vector<GridVertex> vertices;
+	for( int half = 0; half < 2; ++half )
+	{
+		for( int y = 0; y <= 2; ++y )
+		{
+			for( int x = 0; x <= 2; ++x )
+			{
+				const auto px = static_cast<float>( half * 2 + x );
+				const float u = px / 4 + ( !twoAreas && half ? 10.f : 0.f );
+				const Vector4 color = twoAreas && half ? BLUE : RED;
+				vertices.push_back( { Vector3( px, static_cast<float>( y ), 0 ), Vector3( 0, 0, 1 ), Vector2( u, static_cast<float>( y ) / 2 ), color, Vector4( 0, static_cast<float>( half ), 0, 1 ) } );
+			}
+		}
+	}
+	return vertices;
+}
+
+/** Triangles of each area (with one area, all are in the first). */
+std::array<std::vector<uint32_t>, 2> GridIndices( bool twoAreas )
+{
+	std::array<std::vector<uint32_t>, 2> indices;
+	for( uint32_t half = 0; half < 2; ++half )
+	{
+		const uint32_t first = half * 9;
+		auto& list = indices.at( twoAreas ? half : 0 );
+		for( uint32_t y = 0; y < 2; ++y )
+		{
+			for( uint32_t x = 0; x < 2; ++x )
+			{
+				const uint32_t a = first + y * 3 + x;
+				list.insert( list.end(), { a, a + 1, a + 4, a, a + 4, a + 3 } );
+			}
+		}
+	}
+	return indices;
+}
 
 /** A flat grid of quads in z = 0, 4 x 2 quads of size 1, split at x = 2: the left half is area 0 (red), the right half area 1 (blue) if twoAreas, else
  *  one area with UV chart A on the left and chart B (u + 10) on the right. Vertices at x = 2 are duplicated for each half. */
@@ -39,36 +83,14 @@ struct GridMesh
 	explicit GridMesh( bool twoAreas ) :
 		buffers( allocator )
 	{
-		std::vector<GridVertex> vertices;
-		std::vector<uint32_t> indices[2];
-		for( int half = 0; half < 2; ++half )
-		{
-			const auto first = static_cast<uint32_t>( vertices.size() );
-			for( int y = 0; y <= 2; ++y )
-			{
-				for( int x = 0; x <= 2; ++x )
-				{
-					const auto px = static_cast<float>( half * 2 + x );
-					const float u = px / 4 + ( !twoAreas && half ? 10.f : 0.f );
-					const Vector4 color = twoAreas && half ? BLUE : RED;
-					vertices.push_back( { Vector3( px, static_cast<float>( y ), 0 ), Vector3( 0, 0, 1 ), Vector2( u, static_cast<float>( y ) / 2 ), color, Vector4( 0, static_cast<float>( half ), 0, 1 ) } );
-				}
-			}
-			for( uint32_t y = 0; y < 2; ++y )
-			{
-				for( uint32_t x = 0; x < 2; ++x )
-				{
-					const uint32_t a = first + y * 3 + x;
-					indices[twoAreas ? half : 0].insert( indices[twoAreas ? half : 0].end(), { a, a + 1, a + 4, a, a + 4, a + 3 } );
-				}
-			}
-		}
+		const std::vector<GridVertex> vertices = GridVertices( twoAreas );
+		const std::array<std::vector<uint32_t>, 2> indices = GridIndices( twoAreas );
 		std::vector<uint32_t> all = indices[0];
 		all.insert( all.end(), indices[1].begin(), indices[1].end() );
 
 		const uint32_t stride = sizeof( GridVertex );
 		mesh.name = allocator.AllocateString( "grid" );
-		mesh.decl = allocator.AllocateSpan<cmf::VertexElement>( 5 );
+		mesh.decl = allocator.AllocateSpan<cmf::VertexElement>( GRID_ELEMENTS );
 		mesh.decl[0] = { cmf::Usage::Position, 0, cmf::ElementType::Float32, 3, static_cast<uint32_t>( offsetof( GridVertex, position ) ) };
 		mesh.decl[1] = { cmf::Usage::Normal, 0, cmf::ElementType::Float32, 3, static_cast<uint32_t>( offsetof( GridVertex, normal ) ) };
 		mesh.decl[2] = { cmf::Usage::TexCoord, 0, cmf::ElementType::Float32, 2, static_cast<uint32_t>( offsetof( GridVertex, uv ) ) };
@@ -171,6 +193,11 @@ LodSourceMesh Roof()
 	return roof;
 }
 
+// The roof's 6 corners as 4 triangles
+constexpr std::array<uint32_t, 12> ROOF_TRIANGLES{ 0, 2, 3, 0, 3, 1, 0, 1, 5, 0, 5, 4 };
+// Roof vertices above this are on the ridge
+constexpr float RIDGE_MIN_Y = 0.5f;
+
 /** The roof simplified to its 6 corners (4 triangles), uncut. */
 LodShape RoofShape( uint32_t threshold )
 {
@@ -179,7 +206,7 @@ LodShape RoofShape( uint32_t threshold )
 	shape.threshold = threshold;
 	shape.targetSize = threshold;
 	shape.positions = { Vector3( 0, s, 0 ), Vector3( 0, s, 1 ), Vector3( -s, 0, 0 ), Vector3( -s, 0, 1 ), Vector3( s, 0, 0 ), Vector3( s, 0, 1 ) };
-	shape.indices = { 0, 2, 3, 0, 3, 1, 0, 1, 5, 0, 5, 4 };
+	shape.indices.assign( ROOF_TRIANGLES.begin(), ROOF_TRIANGLES.end() );
 	shape.triangleAreas.assign( 4, 0 );
 	shape.cutPositions = shape.positions;
 	shape.cutIndices = shape.indices;
@@ -192,19 +219,19 @@ LodShape RoofShape( uint32_t threshold )
 
 TEST( LodRebuild, ExtractReadsAreasInTriangles )
 {
-	GridMesh const grid( true );
+	const GridMesh grid( true );
 	const auto source = ExtractLodSource( grid.mesh, grid.buffers );
-	ASSERT_EQ( source.triangleAreas.size(), 16u );
-	for( size_t t = 0; t < 16; ++t )
+	ASSERT_EQ( source.triangleAreas.size(), GRID_TRIANGLES );
+	for( size_t t = 0; t < GRID_TRIANGLES; ++t )
 	{
 		EXPECT_EQ( source.triangleAreas[t], t < 8 ? 0u : 1u ) << "triangle " << t;
 	}
 	EXPECT_EQ( source.uvUsageIndices, std::vector<uint8_t>{ 0 } );
 }
 
-TEST( LodRebuild, UvsComeFromEachTrianglesChart )
+TEST( LodRebuild, UvsComeFromEachTrianglesChart ) // NOLINT(readability-function-cognitive-complexity): gtest assertion macros expand into branches
 {
-	GridMesh const grid( false );
+	const GridMesh grid( false );
 	const auto source = ExtractLodSource( grid.mesh, grid.buffers );
 	for( const auto& [insets, iterations] : { std::make_pair( false, 0u ), std::make_pair( true, 0u ), std::make_pair( true, 20u ) } )
 	{
@@ -234,7 +261,7 @@ TEST( LodRebuild, UvsComeFromEachTrianglesChart )
 	}
 }
 
-TEST( LodRebuild, ColorsStayInTheirAreaAndDeclarationIsKept )
+TEST( LodRebuild, ColorsStayInTheirAreaAndDeclarationIsKept ) // NOLINT(readability-function-cognitive-complexity): gtest assertion macros expand into branches
 {
 	GridMesh grid( true );
 	const auto source = ExtractLodSource( grid.mesh, grid.buffers );
@@ -287,7 +314,7 @@ TEST( LodRebuild, LockedChannelOnlyOnLockedPositions )
 	}
 }
 
-TEST( LodRebuild, CornerNormalsSplitWhereTheFaceTurns )
+TEST( LodRebuild, CornerNormalsSplitWhereTheFaceTurns ) // NOLINT(readability-function-cognitive-complexity): gtest assertion macros expand into branches
 {
 	const LodSourceMesh roof = Roof();
 	const LodShape shape = RoofShape( 4 );
@@ -319,7 +346,7 @@ TEST( LodRebuild, CornerNormalsSplitWhereTheFaceTurns )
 		EXPECT_EQ( lod->positions.size(), 6u );
 		for( size_t v = 0; v < lod->positions.size(); ++v )
 		{
-			if( lod->positions[v].y > 0.5f )
+			if( lod->positions[v].y > RIDGE_MIN_Y )
 			{
 				// The inset lookup may land a hair down one slope
 				EXPECT_GT( Dot( lod->normals[v], Vector3( 0, 1, 0 ) ), 0.998f ) << "vertex " << v;
@@ -330,7 +357,8 @@ TEST( LodRebuild, CornerNormalsSplitWhereTheFaceTurns )
 
 	// A larger split angle than the turn: no split
 	options.limitNormalSplits = false;
-	options.normalSplitAngle = 50;
+	constexpr float largerThanTheTurn = 50;
+	options.normalSplitAngle = largerThanTheTurn;
 	EXPECT_EQ( RebuildLodAttributes( roof, shape, options ).positions.size(), 6u );
 }
 
@@ -339,7 +367,7 @@ TEST( LodRebuild, GeneratedLodsKeepDeclarationAndAreas )
 	// The full method on a small mesh: every LOD writes with LOD0's declaration
 	GridMesh grid( true );
 	cmf::Mesh& mesh = grid.mesh;
-	MeshOptimizerLodOptions const options;
+	const MeshOptimizerLodOptions options;
 	MeshOptimizerGenerateLods( mesh, options, grid.allocator, grid.buffers );
 	for( size_t l = 1; l < mesh.lods.size(); ++l )
 	{
@@ -389,8 +417,11 @@ TEST( LodRebuild, OptionsJson )
 		EXPECT_THROW( ValidateLodOptions( bad ), std::runtime_error );
 	};
 	rejects( []( MeshOptimizerRebuildOptions& o ) { o.normalReach = -1; } );
-	rejects( []( MeshOptimizerRebuildOptions& o ) { o.normalSplitAngle = 200; } );
-	rejects( []( MeshOptimizerRebuildOptions& o ) { o.splitAllowance = -5; } );
+	constexpr float overHalfATurn = 200;
+	constexpr float negativeShare = -5;
+	constexpr float belowZeroSize = 10;
+	rejects( []( MeshOptimizerRebuildOptions& o ) { o.normalSplitAngle = overHalfATurn; } );
+	rejects( []( MeshOptimizerRebuildOptions& o ) { o.splitAllowance = negativeShare; } );
 	rejects( []( MeshOptimizerRebuildOptions& o ) { o.allowanceZeroSize = 0; } );
-	rejects( []( MeshOptimizerRebuildOptions& o ) { o.allowanceFullSize = 10; } );
+	rejects( []( MeshOptimizerRebuildOptions& o ) { o.allowanceFullSize = belowZeroSize; } );
 }

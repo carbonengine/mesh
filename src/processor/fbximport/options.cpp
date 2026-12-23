@@ -431,7 +431,7 @@ void ValidateLodOptions( const LodOptions& options )
 	{
 		throw std::runtime_error( "meshOptimizer.rebuild.normalReach must be a number of pixels, 0 or more" );
 	}
-	if( !( rebuild.normalSplitAngle >= 0 && rebuild.normalSplitAngle <= 180 ) )
+	if( !std::isfinite( rebuild.normalSplitAngle ) || rebuild.normalSplitAngle < 0 || rebuild.normalSplitAngle > MAX_NORMAL_SPLIT_DEGREES )
 	{
 		throw std::runtime_error( "meshOptimizer.rebuild.normalSplitAngle must be between 0 and 180 degrees" );
 	}

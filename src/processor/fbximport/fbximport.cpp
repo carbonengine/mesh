@@ -14,7 +14,7 @@
 #include "animation.h"
 #include "transform.h"
 
-extern const char* CMF_PROCESSOR_VERSION;
+extern const char* const CMF_PROCESSOR_VERSION;
 
 namespace
 {

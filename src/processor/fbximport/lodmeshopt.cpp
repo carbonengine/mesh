@@ -73,6 +73,39 @@ constexpr float CUT_SNAP = 0.3f;
 constexpr int MAX_CUT_DEPTH = 7;
 // Cut samples per LOD triangle side: at most CUT_GRID
 constexpr int CUT_GRID = 80;
+// Charts count as having at least this much UV area
+constexpr double MIN_UV_AREA = 1e-12;
+// Candidate cut lines shorter than this (px) have no direction
+constexpr float MIN_LINE_LENGTH = 1e-3f;
+// At most this many candidate cut lines between points where samples change chart, picked with these strides
+constexpr size_t MAX_SAMPLE_LINES = 80;
+constexpr size_t SAMPLE_LINE_STRIDE = 7919;
+constexpr size_t SAMPLE_LINE_OTHER_STRIDE = 104729;
+// A split must make at least this many square pixels right
+constexpr float MIN_SPLIT_GAIN = 0.25f;
+// Cut sample queries prefer LOD0 triangles that face at least this much like the LOD triangle; SingleChart also counts those a hair below
+constexpr float CUT_FACING_DOT = 0.3f;
+constexpr float SINGLE_CHART_FACING_DOT = 0.29f;
+// SingleChart's margins for rounding: on the reach, by the source diameter and by the coordinates' scale
+constexpr float REACH_MARGIN = 1.001f;
+constexpr float DIAMETER_MARGIN = 1e-4f;
+constexpr float SCALE_MARGIN = 1e-5f;
+// Points within this (barycentric) distance of a polygon edge lie on it
+constexpr float ON_EDGE_EPSILON = 2e-5f;
+// A cut half with less than this twice-area (square pixels) is a sliver
+constexpr float MIN_HALF_AREA = 0.02f;
+// Ear clipping: ears of this quality or less are degenerate; an ear may take at most EAR_AREA_LIMIT of the area left
+constexpr float MIN_EAR_QUALITY = 1e-5f;
+constexpr double EAR_AREA_LIMIT = 0.9999;
+// Shrinking: the shape's new triangle budget is a bit below the proportional one
+constexpr double SHRINK_MARGIN = 0.99;
+// Calibration: a secant step lands within [SECANT_MIN, SECANT_MAX] of the bracket; slopes are clamped to [MIN_SLOPE, MAX_SLOPE]
+constexpr double CALIBRATION_SECANT_MIN = 0.1;
+constexpr double CALIBRATION_SECANT_MAX = 0.9;
+constexpr double CALIBRATION_MIN_SLOPE = 0.25;
+constexpr double CALIBRATION_MAX_SLOPE = 4.0;
+// TrimLodChain: gaps that differ by at most this are a tie
+constexpr double TRIM_TIE_TOLERANCE = 1e-9;
 
 /** Wall time and call count of one step. */
 struct StepTime
@@ -98,7 +131,7 @@ struct Timings
 
 /** Runs func() and adds its wall time to step. */
 template <typename F>
-auto Timed( StepTime& step, F&& func )
+auto Timed( StepTime& step, const F& func )
 {
 	const auto start = std::chrono::steady_clock::now();
 	auto result = func();
@@ -202,10 +235,43 @@ std::vector<std::unordered_map<uint32_t, float>> WorldPerUv( const Source& src )
 		}
 		for( auto& [k, a] : sum )
 		{
-			wpu[s][k] = static_cast<float>( std::sqrt( a[1] / std::max( a[0], 1e-12 ) ) );
+			wpu[s][k] = static_cast<float>( std::sqrt( a[1] / std::max( a[0], MIN_UV_AREA ) ) );
 		}
 	}
 	return wpu;
+}
+
+/** Cost of the seam on one welded edge in UV set g: its length x how far the UVs jump across it (in world units, at most cap); 0 if it is no seam. */
+float SeamCost( const Source& src, const std::vector<std::unordered_map<uint32_t, float>>& wpu, float cap, const std::vector<HalfEdge>& halves, size_t g )
+{
+	const TriMesh& m = src.mesh;
+	float cost = 0;
+	for( size_t i = 0; i < halves.size(); ++i )
+	{
+		for( size_t j = 0; j < i; ++j )
+		{
+			const uint32_t t1 = halves[i].tri;
+			const uint32_t t2 = halves[j].tri;
+			if( src.chart[g][t1] == src.chart[g][t2] )
+			{
+				continue;
+			}
+			const uint32_t a1 = m.idx[t1 * 3 + halves[i].corner];
+			const uint32_t b1 = m.idx[t1 * 3 + ( halves[i].corner + 1 ) % 3];
+			uint32_t a2 = m.idx[t2 * 3 + halves[j].corner];
+			uint32_t b2 = m.idx[t2 * 3 + ( halves[j].corner + 1 ) % 3];
+			if( src.weld[a1] != src.weld[a2] )
+			{
+				std::swap( a2, b2 );
+			}
+			const float len = Length( m.pos[a1] - m.pos[b1] );
+			const float k1 = ( wpu[g].at( src.chart[g][t1] ) + wpu[g].at( src.chart[g][t2] ) ) * HALF_FACTOR;
+			auto jump = [&]( uint32_t x, uint32_t y ) { return std::hypot( src.uv[g][x].x - src.uv[g][y].x, src.uv[g][x].y - src.uv[g][y].y ) * k1; };
+			const float d = std::min( std::max( jump( a1, a2 ), jump( b1, b2 ) ), cap );
+			cost = std::max( cost, len * d );
+		}
+	}
+	return cost;
 }
 
 /** Welded positions on the costliest seamShare % of each UV set's seam edges, ranked by length x how far the UVs jump (in world units, capped). */
@@ -218,38 +284,13 @@ std::vector<char> KeptSeams( const Source& src, float seamShare )
 	std::vector<std::vector<std::pair<float, uint64_t>>> ranked( src.uv.size() );
 	for( const auto& [key, halves] : src.edges )
 	{
-		if( static_cast<uint32_t>( key >> 32 ) == static_cast<uint32_t>( key ) )
+		if( EdgeKeyFirst( key ) == EdgeKeySecond( key ) )
 		{
 			continue;
 		}
 		for( size_t g = 0; g < src.uv.size(); ++g )
 		{
-			float cost = 0;
-			for( size_t i = 0; i < halves.size(); ++i )
-			{
-				for( size_t j = 0; j < i; ++j )
-				{
-					const uint32_t t1 = halves[i].tri;
-					const uint32_t t2 = halves[j].tri;
-					if( src.chart[g][t1] == src.chart[g][t2] )
-					{
-						continue;
-					}
-					const uint32_t a1 = m.idx[t1 * 3 + halves[i].corner];
-					const uint32_t b1 = m.idx[t1 * 3 + ( halves[i].corner + 1 ) % 3];
-					uint32_t a2 = m.idx[t2 * 3 + halves[j].corner];
-					uint32_t b2 = m.idx[t2 * 3 + ( halves[j].corner + 1 ) % 3];
-					if( src.weld[a1] != src.weld[a2] )
-					{
-						std::swap( a2, b2 );
-					}
-					const float len = Length( m.pos[a1] - m.pos[b1] );
-					const float k1 = ( wpu[g].at( src.chart[g][t1] ) + wpu[g].at( src.chart[g][t2] ) ) * 0.5f;
-					auto jump = [&]( uint32_t x, uint32_t y ) { return std::hypot( src.uv[g][x].x - src.uv[g][y].x, src.uv[g][x].y - src.uv[g][y].y ) * k1; };
-					const float d = std::min( std::max( jump( a1, a2 ), jump( b1, b2 ) ), cap );
-					cost = std::max( cost, len * d );
-				}
-			}
+			const float cost = SeamCost( src, wpu, cap, halves, g );
 			if( cost > 0 )
 			{
 				ranked[g].emplace_back( cost, key );
@@ -262,11 +303,42 @@ std::vector<char> KeptSeams( const Source& src, float seamShare )
 		const auto top = static_cast<size_t>( static_cast<double>( list.size() ) * seamShare / 100 );
 		for( size_t i = 0; i < top; ++i )
 		{
-			keep[static_cast<uint32_t>( list[i].second >> 32 )] = 1;
-			keep[static_cast<uint32_t>( list[i].second )] = 1;
+			keep[EdgeKeyFirst( list[i].second )] = 1;
+			keep[EdgeKeySecond( list[i].second )] = 1;
 		}
 	}
 	return keep;
+}
+
+/** Simplifier vertex key of each LOD0 corner: corners with the same key are one simplifier vertex. */
+struct InputKey
+{
+	Vector3 p;
+	uint32_t area = 0;
+	std::array<uint32_t, MAX_KEY_SETS> chart{};
+	Vector3 n;
+};
+
+std::vector<InputKey> InputKeys( const Source& src, size_t keySets, bool normals )
+{
+	const TriMesh& m = src.mesh;
+	std::vector<InputKey> keys( m.idx.size() );
+	// The keys are compared as bytes: padding must be zero
+	std::memset( static_cast<void*>( keys.data() ), 0, keys.size() * sizeof( InputKey ) );
+	for( size_t i = 0; i < m.idx.size(); ++i )
+	{
+		keys[i].p = m.pos[m.idx[i]];
+		keys[i].area = m.area[i / 3];
+		for( size_t s = 0; s < keySets; ++s )
+		{
+			keys[i].chart.at( s ) = src.chart[s][i / 3]; // kept seams: chart borders are vertex seams
+		}
+		if( normals )
+		{
+			keys[i].n = src.nrm[m.idx[i]];
+		}
+	}
+	return keys;
 }
 
 Input BuildInput( const Source& src, float seamShare )
@@ -274,30 +346,9 @@ Input BuildInput( const Source& src, float seamShare )
 	const TriMesh& m = src.mesh;
 	const size_t keySets = seamShare > 0 ? std::min( src.uv.size(), MAX_KEY_SETS ) : 0;
 	const bool normals = !src.nrm.empty() && src.nrm.size() == m.pos.size();
-	struct Key
-	{
-		Vector3 p;
-		uint32_t area;
-		std::array<uint32_t, MAX_KEY_SETS> chart;
-		Vector3 n;
-	};
-	std::vector<Key> keys( m.idx.size() );
-	std::memset( static_cast<void*>( keys.data() ), 0, keys.size() * sizeof( Key ) );
-	for( size_t i = 0; i < m.idx.size(); ++i )
-	{
-		keys[i].p = m.pos[m.idx[i]];
-		keys[i].area = m.area[i / 3];
-		for( size_t s = 0; s < keySets; ++s )
-		{
-			keys[i].chart[s] = src.chart[s][i / 3]; // kept seams: chart borders are vertex seams
-		}
-		if( normals )
-		{
-			keys[i].n = src.nrm[m.idx[i]];
-		}
-	}
+	const std::vector<InputKey> keys = InputKeys( src, keySets, normals );
 	std::vector<uint32_t> remap( keys.size() );
-	const size_t n = keys.empty() ? 0 : meshopt_generateVertexRemap( remap.data(), nullptr, keys.size(), keys.data(), keys.size(), sizeof( Key ) );
+	const size_t n = keys.empty() ? 0 : meshopt_generateVertexRemap( remap.data(), nullptr, keys.size(), keys.data(), keys.size(), sizeof( InputKey ) );
 	Input in;
 	in.pos.resize( n );
 	in.lock.assign( n, 0 );
@@ -417,7 +468,7 @@ struct CutSample
  *  Only the visible area is compared with keep, so the tree for a larger keep is this one with the split nodes under it turned into leaves. */
 struct Cutter
 {
-	const Source& src;
+	const Source* src;
 	// How close a chart may be to still count as right, world units
 	float fine;
 	// Wrong-chart area in square pixels that isn't worth a cut
@@ -425,14 +476,14 @@ struct Cutter
 
 	std::vector<uint32_t> Majority( const std::vector<CutSample>& all, const std::vector<uint32_t>& ids, size_t& wrong ) const
 	{
-		const size_t sets = src.chart.size();
+		const size_t sets = src->chart.size();
 		std::vector<uint32_t> best( sets );
 		for( size_t k = 0; k < sets; ++k )
 		{
 			std::unordered_map<uint32_t, int> votes;
 			for( uint32_t const i : ids )
 			{
-				++votes[src.chart[k][all[i].tri]];
+				++votes[src->chart[k][all[i].tri]];
 			}
 			int top = 0;
 			for( auto& [c, n] : votes )
@@ -448,42 +499,37 @@ struct Cutter
 		return best;
 	}
 
-	int Build( std::vector<CutNode>& tree, const std::vector<CutSample>& all, const std::vector<uint32_t>& ids, float sampleArea, int depth, const std::vector<std::array<float, 4>>& edges ) const
+	/** Samples whose chart differs from label in some UV set with no chart of label within fine. */
+	[[nodiscard]] size_t VisibleWrong( const std::vector<CutSample>& all, const std::vector<uint32_t>& ids, const std::vector<uint32_t>& label ) const
 	{
-		const size_t sets = src.chart.size();
-		size_t wrong = 0;
-		std::vector<uint32_t> label = Majority( all, ids, wrong );
-		const int id = static_cast<int>( tree.size() );
-		tree.push_back( { 0, 0, 0, -1, -1, label } );
-		if( !wrong || depth > MAX_CUT_DEPTH )
-		{
-			return id;
-		}
+		const size_t sets = src->chart.size();
 		size_t visible = 0;
 		for( uint32_t const i : ids )
 		{
 			bool bad = false;
 			for( size_t k = 0; k < sets && !bad; ++k )
 			{
-				if( src.chart[k][all[i].tri] != label[k] )
+				if( src->chart[k][all[i].tri] != label[k] )
 				{
 					float r2 = fine * fine;
-					bad = src.bvh.Nearest( all[i].on, r2, [&]( uint32_t q ) { return src.chart[k][q] == label[k]; } ) == NO_INDEX;
+					bad = src->bvh.Nearest( all[i].on, r2, [&]( uint32_t q ) { return src->chart[k][q] == label[k]; } ) == NO_INDEX;
 				}
 			}
 			visible += bad ? 1 : 0;
 		}
-		if( static_cast<float>( visible ) * sampleArea < keep )
-		{
-			return id;
-		}
-		// Candidate lines: real chart borders under this triangle, and lines between points where neighbouring samples change chart
+		return visible;
+	}
+
+	// Candidate lines: real chart borders under this triangle, and lines between points where neighbouring samples change chart
+	[[nodiscard]] std::vector<std::array<float, 3>> CandidateLines( const std::vector<CutSample>& all, const std::vector<uint32_t>& ids, float sampleArea, const std::vector<std::array<float, 4>>& edges ) const
+	{
+		const size_t sets = src->chart.size();
 		std::vector<std::array<float, 3>> lines;
 		auto add = [&]( float x0, float y0, float x1, float y1 ) {
 			const float nx = y0 - y1;
 			const float ny = x1 - x0;
 			const float l = std::hypot( nx, ny );
-			if( l > 1e-3f )
+			if( l > MIN_LINE_LENGTH )
 			{
 				lines.push_back( { nx / l, ny / l, -( nx * x0 + ny * y0 ) / l } );
 			}
@@ -503,61 +549,119 @@ struct Cutter
 			}
 			for( size_t k = 0; k < sets; ++k )
 			{
-				if( src.chart[k][s.tri] != src.chart[k][t.tri] )
+				if( src->chart[k][s.tri] != src->chart[k][t.tri] )
 				{
 					mids.push_back( ( s.xy + t.xy ) / 2 );
 					break;
 				}
 			}
 		}
-		for( size_t i = 0; i < std::min<size_t>( 80, mids.size() * 2 ); ++i )
+		for( size_t i = 0; i < std::min<size_t>( MAX_SAMPLE_LINES, mids.size() * 2 ); ++i )
 		{
-			const auto& a = mids[i * 7919 % mids.size()];
-			const auto& b = mids[( i * 104729 + mids.size() / 2 ) % mids.size()];
+			const auto& a = mids[i * SAMPLE_LINE_STRIDE % mids.size()];
+			const auto& b = mids[( i * SAMPLE_LINE_OTHER_STRIDE + mids.size() / 2 ) % mids.size()];
 			add( a.x, a.y, b.x, b.y );
 		}
+		return lines;
+	}
+
+	/** The samples on the negative and positive side of a line. */
+	static void Split( const std::vector<CutSample>& all, const std::vector<uint32_t>& ids, const std::array<float, 3>& line, std::vector<uint32_t>& neg, std::vector<uint32_t>& pos )
+	{
+		for( uint32_t const i : ids )
+		{
+			( line[0] * all[i].xy.x + line[1] * all[i].xy.y + line[2] > 0 ? pos : neg ).push_back( i );
+		}
+	}
+
+	/** The line whose split leaves the fewest wrong samples, if that is fewer than wrong; ~0 if none. */
+	size_t BestLine( const std::vector<CutSample>& all, const std::vector<uint32_t>& ids, const std::vector<std::array<float, 3>>& lines, size_t& best ) const
+	{
 		const size_t stride = std::max<size_t>( 1, lines.size() / 240 );
-		size_t best = wrong;
 		size_t bestLine = ~static_cast<size_t>( 0 );
 		for( size_t l = 0; l < lines.size(); l += stride )
 		{
-			std::vector<uint32_t> side[2];
-			for( uint32_t const i : ids )
-			{
-				side[lines[l][0] * all[i].xy.x + lines[l][1] * all[i].xy.y + lines[l][2] > 0 ? 1 : 0].push_back( i );
-			}
-			if( side[0].empty() || side[1].empty() )
+			std::vector<uint32_t> neg;
+			std::vector<uint32_t> pos;
+			Split( all, ids, lines[l], neg, pos );
+			if( neg.empty() || pos.empty() )
 			{
 				continue;
 			}
 			size_t w = 0;
-			Majority( all, side[0], w );
-			Majority( all, side[1], w );
+			Majority( all, neg, w );
+			Majority( all, pos, w );
 			if( w < best )
 			{
 				best = w;
 				bestLine = l;
 			}
 		}
-		if( bestLine == ~static_cast<size_t>( 0 ) || static_cast<float>( wrong - best ) * sampleArea < 0.25f )
+		return bestLine;
+	}
+
+	/** Adds a node for the samples ids to the tree. Returns true if it splits them, into neg and pos. */
+	bool AddNode( std::vector<CutNode>& tree, const std::vector<CutSample>& all, const std::vector<uint32_t>& ids, float sampleArea, int depth, const std::vector<std::array<float, 4>>& edges, std::vector<uint32_t>& neg, std::vector<uint32_t>& pos ) const
+	{
+		size_t wrong = 0;
+		const std::vector<uint32_t> label = Majority( all, ids, wrong );
+		const size_t id = tree.size();
+		tree.push_back( { 0, 0, 0, -1, -1, label } );
+		if( !wrong || depth > MAX_CUT_DEPTH )
 		{
-			return id;
+			return false;
+		}
+		const size_t visible = VisibleWrong( all, ids, label );
+		if( static_cast<float>( visible ) * sampleArea < keep )
+		{
+			return false;
+		}
+		const std::vector<std::array<float, 3>> lines = CandidateLines( all, ids, sampleArea, edges );
+		size_t best = wrong;
+		const size_t bestLine = BestLine( all, ids, lines, best );
+		if( bestLine == ~static_cast<size_t>( 0 ) || static_cast<float>( wrong - best ) * sampleArea < MIN_SPLIT_GAIN )
+		{
+			return false;
 		}
 		const auto line = lines[bestLine];
-		std::vector<uint32_t> side[2];
-		for( uint32_t const i : ids )
+		Split( all, ids, line, neg, pos );
+		tree[id].nx = line[0];
+		tree[id].ny = line[1];
+		tree[id].d = line[2];
+		tree[id].wrong = static_cast<float>( visible ) * sampleArea;
+		return true;
+	}
+
+	/** Builds the tree depth first, the negative side of each split first: nodes are numbered in that order. */
+	void Build( std::vector<CutNode>& tree, const std::vector<CutSample>& all, const std::vector<uint32_t>& ids, float sampleArea, const std::vector<std::array<float, 4>>& edges ) const
+	{
+		struct Pending
 		{
-			side[line[0] * all[i].xy.x + line[1] * all[i].xy.y + line[2] > 0 ? 1 : 0].push_back( i );
+			std::vector<uint32_t> ids;
+			int depth;
+			// Node whose child this is, or -1
+			int parent;
+			bool positive;
+		};
+		std::vector<Pending> pending{ { ids, 0, -1, false } };
+		while( !pending.empty() )
+		{
+			const Pending job = std::move( pending.back() );
+			pending.pop_back();
+			const int id = static_cast<int>( tree.size() );
+			if( job.parent >= 0 )
+			{
+				CutNode& parent = tree[static_cast<size_t>( job.parent )];
+				( job.positive ? parent.pos : parent.neg ) = id;
+			}
+			std::vector<uint32_t> neg;
+			std::vector<uint32_t> pos;
+			if( AddNode( tree, all, job.ids, sampleArea, job.depth, edges, neg, pos ) )
+			{
+				pending.push_back( { std::move( pos ), job.depth + 1, id, true } );
+				pending.push_back( { std::move( neg ), job.depth + 1, id, false } );
+			}
 		}
-		tree[static_cast<size_t>( id )].nx = line[0];
-		tree[static_cast<size_t>( id )].ny = line[1];
-		tree[static_cast<size_t>( id )].d = line[2];
-		tree[static_cast<size_t>( id )].wrong = static_cast<float>( visible ) * sampleArea;
-		const int neg = Build( tree, all, side[0], sampleArea, depth + 1, edges );
-		const int pos = Build( tree, all, side[1], sampleArea, depth + 1, edges );
-		tree[static_cast<size_t>( id )].neg = neg;
-		tree[static_cast<size_t>( id )].pos = pos;
-		return id;
 	}
 };
 
@@ -604,12 +708,12 @@ bool SingleChart( const Source& src, Vector3 a, Vector3 b, Vector3 c, uint32_t a
 	box.IncludePoint( c );
 	// Margin for rounding in the distances
 	const float scale = std::max( { std::fabs( box.m_min.x ), std::fabs( box.m_min.y ), std::fabs( box.m_min.z ), std::fabs( box.m_max.x ), std::fabs( box.m_max.y ), std::fabs( box.m_max.z ) } );
-	box.Grow( reach * 1.001f + src.diameter * 1e-4f + scale * 1e-5f );
+	box.Grow( reach * REACH_MARGIN + src.diameter * DIAMETER_MARGIN + scale * SCALE_MARGIN );
 	const size_t sets = src.chart.size();
 	uint32_t first = NO_INDEX;
 	const bool same = src.bvh.ForEachInBox( box, [&]( uint32_t q ) {
 		// Triangles that clearly fail the filter can't be picked; borderline ones count
-		if( src.mesh.area[q] != area || !( Dot( Normalize( src.mesh.AreaNormal( q ) ), nn ) > 0.29f ) )
+		if( src.mesh.area[q] != area || !( Dot( Normalize( src.mesh.AreaNormal( q ) ), nn ) > SINGLE_CHART_FACING_DOT ) )
 		{
 			return true;
 		}
@@ -644,115 +748,177 @@ struct CutPlan
 	Vector3 ey;
 };
 
+/** Samples of LOD triangle t on an n x n grid, in snake order, with the LOD0 triangles they land on. */
+template <typename F>
+void SampleCutTriangle( const Source& src, const TriMesh& lod, size_t t, const CutPlan& plan, int n, const F& facing, std::vector<CutSample>& samples, std::vector<uint32_t>& ids, std::set<uint32_t>& tris )
+{
+	const Vector3 a = lod.P( t, 0 );
+	const Vector3 b = lod.P( t, 1 );
+	const Vector3 c = lod.P( t, 2 );
+	for( int i = 0; i < n; ++i )
+	{
+		for( int j = 0; j < n - i; ++j )
+		{
+			const int jj = ( i & 1 ) ? n - i - 1 - j : j; // snake order keeps consecutive samples next to each other
+			const float u = ( static_cast<float>( i ) + 1.f / 3 ) / static_cast<float>( n );
+			const float v = ( static_cast<float>( jj ) + 1.f / 3 ) / static_cast<float>( n );
+			float r2 = FLT_MAX;
+			const Vector3 p = a + ( b - a ) * u + ( c - a ) * v;
+			uint32_t s = src.bvh.Nearest( p, r2, facing );
+			if( s == NO_INDEX )
+			{
+				r2 = FLT_MAX;
+				s = src.bvh.Nearest( p, r2, [&]( uint32_t q ) { return src.mesh.area[q] == lod.area[t]; } );
+			}
+			if( s == NO_INDEX )
+			{
+				r2 = FLT_MAX;
+				s = src.bvh.Nearest( p, r2, []( uint32_t ) { return true; } );
+			}
+			ids.push_back( static_cast<uint32_t>( samples.size() ) );
+			samples.push_back( { Vector2( Dot( p - a, plan.ex ), Dot( p - a, plan.ey ) ), ClosestOnTri( p, src.mesh.P( s, 0 ), src.mesh.P( s, 1 ), src.mesh.P( s, 2 ) ), s } );
+			tris.insert( s );
+		}
+	}
+}
+
+/** Chart border edges of the given LOD0 triangles, in the plan's plane. */
+std::vector<std::array<float, 4>> PlanBorderEdges( const Source& src, const std::set<uint32_t>& tris, const CutPlan& plan )
+{
+	std::vector<std::array<float, 4>> edges;
+	for( uint32_t const s : tris )
+	{
+		for( size_t k = 0; k < 3; ++k )
+		{
+			if( src.border[s * 3 + k] )
+			{
+				const Vector3 p = src.mesh.P( s, k ) - plan.a;
+				const Vector3 q = src.mesh.P( s, ( k + 1 ) % 3 ) - plan.a;
+				edges.push_back( { Dot( p, plan.ex ), Dot( p, plan.ey ), Dot( q, plan.ex ), Dot( q, plan.ey ) } );
+			}
+		}
+	}
+	return edges;
+}
+
+/** Plans the cuts of LOD triangle t. Returns true if it is skipped: it provably lies on one chart per UV set. */
+bool PlanCut( const Source& src, const TriMesh& lod, size_t t, float px, const Cutter& cutter, CutPlan& plan )
+{
+	const size_t sets = src.chart.size();
+	const Vector3 a = lod.P( t, 0 );
+	const Vector3 b = lod.P( t, 1 );
+	const Vector3 c = lod.P( t, 2 );
+	const Vector3 an = lod.AreaNormal( t );
+	const Vector3 nn = Normalize( an );
+	const Vector3 ex = Normalize( b - a );
+	const Vector3 ey = Cross( nn, ex );
+	plan.a = a;
+	plan.ex = ex * ( 1 / px );
+	plan.ey = ey * ( 1 / px );
+	if( sets == 0 )
+	{
+		plan.tree.push_back( {} );
+		return false;
+	}
+	auto facing = [&]( uint32_t q ) { return src.mesh.area[q] == lod.area[t] && Dot( Normalize( src.mesh.AreaNormal( q ) ), nn ) > CUT_FACING_DOT; };
+	std::vector<uint32_t> label;
+	if( SingleChart( src, a, b, c, lod.area[t], nn, facing, label ) )
+	{
+		// What sampling would find: no wrong samples, so the plan is a single leaf
+		plan.tree.push_back( { 0, 0, 0, -1, -1, label } );
+		return true;
+	}
+	const float area = Length( an ) / ( px * px );
+	const int n = std::max( 6, std::min( CUT_GRID, static_cast<int>( std::ceil( std::sqrt( 2 * area ) / 0.4f ) ) ) );
+	std::vector<CutSample> samples;
+	std::vector<uint32_t> ids;
+	std::set<uint32_t> tris;
+	SampleCutTriangle( src, lod, t, plan, n, facing, samples, ids, tris );
+	cutter.Build( plan.tree, samples, ids, area / static_cast<float>( samples.size() ), PlanBorderEdges( src, tris, plan ) );
+	return false;
+}
+
 /** Plans the cuts of each LOD triangle for keep = FIRST_CUT_KEEP; Cut applies them for that keep or any larger one. */
 std::vector<CutPlan> PlanCuts( const Source& src, const TriMesh& lod, float px, Timings& timings )
 {
-	const size_t sets = src.chart.size();
-	const Cutter cutter{ src, px * 0.5f, FIRST_CUT_KEEP };
+	const Cutter cutter{ &src, px * 0.5f, FIRST_CUT_KEEP };
 	std::vector<CutPlan> plans( lod.Tris() );
 	std::vector<char> skipped( lod.Tris() );
-	Parallel( lod.Tris(), [&]( size_t t ) {
-		const Vector3 a = lod.P( t, 0 );
-		const Vector3 b = lod.P( t, 1 );
-		const Vector3 c = lod.P( t, 2 );
-		const Vector3 an = lod.AreaNormal( t );
-		const Vector3 nn = Normalize( an );
-		const Vector3 ex = Normalize( b - a );
-		const Vector3 ey = Cross( nn, ex );
-		CutPlan& plan = plans[t];
-		plan.a = a;
-		plan.ex = ex * ( 1 / px );
-		plan.ey = ey * ( 1 / px );
-		if( sets == 0 )
-		{
-			plan.tree.push_back( {} );
-			return;
-		}
-		auto facing = [&]( uint32_t q ) { return src.mesh.area[q] == lod.area[t] && Dot( Normalize( src.mesh.AreaNormal( q ) ), nn ) > 0.3f; };
-		std::vector<uint32_t> label;
-		if( SingleChart( src, a, b, c, lod.area[t], nn, facing, label ) )
-		{
-			// What sampling would find: no wrong samples, so the plan is a single leaf
-			plan.tree.push_back( { 0, 0, 0, -1, -1, label } );
-			skipped[t] = 1;
-			return;
-		}
-		const float area = Length( an ) / ( px * px );
-		const int n = std::max( 6, std::min( CUT_GRID, static_cast<int>( std::ceil( std::sqrt( 2 * area ) / 0.4f ) ) ) );
-		std::vector<CutSample> samples;
-		std::vector<uint32_t> ids;
-		std::set<uint32_t> tris;
-		for( int i = 0; i < n; ++i )
-		{
-			for( int j = 0; j < n - i; ++j )
-			{
-				const int jj = ( i & 1 ) ? n - i - 1 - j : j; // snake order keeps consecutive samples next to each other
-				const float u = ( static_cast<float>( i ) + 1.f / 3 ) / static_cast<float>( n );
-				const float v = ( static_cast<float>( jj ) + 1.f / 3 ) / static_cast<float>( n );
-				float r2 = FLT_MAX;
-				const Vector3 p = a + ( b - a ) * u + ( c - a ) * v;
-				uint32_t s = src.bvh.Nearest( p, r2, facing );
-				if( s == NO_INDEX )
-				{
-					r2 = FLT_MAX;
-					s = src.bvh.Nearest( p, r2, [&]( uint32_t q ) { return src.mesh.area[q] == lod.area[t]; } );
-				}
-				if( s == NO_INDEX )
-				{
-					r2 = FLT_MAX;
-					s = src.bvh.Nearest( p, r2, []( uint32_t ) { return true; } );
-				}
-				ids.push_back( static_cast<uint32_t>( samples.size() ) );
-				samples.push_back( { Vector2( Dot( p - a, plan.ex ), Dot( p - a, plan.ey ) ), ClosestOnTri( p, src.mesh.P( s, 0 ), src.mesh.P( s, 1 ), src.mesh.P( s, 2 ) ), s } );
-				tris.insert( s );
-			}
-		}
-		std::vector<std::array<float, 4>> edges;
-		for( uint32_t const s : tris )
-		{
-			for( size_t k = 0; k < 3; ++k )
-			{
-				if( src.border[s * 3 + k] )
-				{
-					const Vector3 p = src.mesh.P( s, k ) - a;
-					const Vector3 q = src.mesh.P( s, ( k + 1 ) % 3 ) - a;
-					edges.push_back( { Dot( p, plan.ex ), Dot( p, plan.ey ), Dot( q, plan.ex ), Dot( q, plan.ey ) } );
-				}
-			}
-		}
-		cutter.Build( plan.tree, samples, ids, area / static_cast<float>( samples.size() ), 0, edges );
-	} );
+	Parallel( lod.Tris(), [&]( size_t t ) { skipped[t] = PlanCut( src, lod, t, px, cutter, plans[t] ) ? 1 : 0; } );
 	timings.cutTris += lod.Tris();
 	timings.cutSkipped += static_cast<size_t>( std::count( skipped.begin(), skipped.end(), 1 ) );
 	return plans;
 }
 
-/** Cuts the LOD's triangles where they cover more than one UV chart visibly (more than keep square pixels wrong), as planned by PlanCuts.
- *  Counts triangles only; no attributes. */
-CutMesh Cut( const Source& src, const TriMesh& lod, const std::vector<CutPlan>& plans, float px, float keep )
+/** Barycentric weights on a LOD triangle. */
+using Weights3 = std::array<float, 3>;
+
+/** The weight that changes most from wa to wb. */
+size_t LargestChange( const Weights3& wa, const Weights3& wb )
 {
-	const size_t sets = src.chart.size();
-	// Apply the cuts. Points made on a LOD edge are shared with every triangle on that edge, so no T-junctions are left.
-	std::vector<uint32_t> weld = WeldPositions( lod.pos ); // turned into the index of the first vertex at each position
+	size_t axis = 0;
+	for( size_t k = 1; k < 3; ++k )
 	{
-		std::vector<uint32_t> first( lod.pos.size(), NO_INDEX );
-		for( uint32_t i = 0; i < static_cast<uint32_t>( weld.size() ); ++i )
+		if( std::fabs( wb.at( k ) - wa.at( k ) ) > std::fabs( wb.at( axis ) - wa.at( axis ) ) )
 		{
-			uint32_t& f = first[weld[i]];
-			if( f == NO_INDEX )
-			{
-				f = i;
-			}
-			weld[i] = f;
+			axis = k;
 		}
 	}
-	std::vector<Vector3> points = lod.pos;
+	return axis;
+}
+
+/** How far w is from the point at f between wa and wb, in the largest weight difference. */
+float OffEdge( const Weights3& wa, const Weights3& wb, float f, const Weights3& w )
+{
+	float off = 0;
+	for( size_t k = 0; k < 3; ++k )
+	{
+		off = std::max( off, std::fabs( wa.at( k ) + ( wb.at( k ) - wa.at( k ) ) * f - w.at( k ) ) );
+	}
+	return off;
+}
+
+/** Applies the cut plans of a LOD for one keep; see Cut. */
+class CutBuilder
+{
+public:
+	CutBuilder( const Source& src, const TriMesh& lod, const std::vector<CutPlan>& plans, float px, float keep ) :
+		m_src( &src ),
+		m_lod( &lod ),
+		m_plans( &plans ),
+		m_px( px ),
+		m_keep( keep ),
+		m_points( lod.pos ),
+		m_locals( lod.Tris() )
+	{
+	}
+
+	CutMesh Build()
+	{
+		WeldToFirst();
+		for( size_t t = 0; t < m_lod->Tris(); ++t )
+		{
+			CutTriangle( t );
+		}
+		// Each piece, with the points other triangles put on its edges, is triangulated by clipping the best-shaped ear
+		CutMesh out;
+		for( const auto& piece : m_pieces )
+		{
+			std::vector<Local>& loc = m_locals[piece.tri];
+			AddEdgePoints( loc );
+			const std::vector<uint32_t> poly = PieceBoundary( piece, loc );
+			Emit( out, piece, ClipEars( piece.tri, poly, loc ), loc );
+		}
+		out.points = std::move( m_points );
+		return out;
+	}
+
+private:
 	struct EdgePoint
 	{
 		float t;
 		uint32_t id;
 	};
-	std::map<std::pair<uint32_t, uint32_t>, std::vector<EdgePoint>> edgePoints;
 	struct Piece
 	{
 		std::vector<uint32_t> poly;
@@ -762,350 +928,428 @@ CutMesh Cut( const Source& src, const TriMesh& lod, const std::vector<CutPlan>& 
 	struct Local
 	{
 		uint32_t id;
-		std::array<float, 3> w;
+		Weights3 w;
 	};
-	std::vector<Piece> pieces;
-	std::vector<std::vector<Local>> locals( lod.Tris() );
-	for( size_t t = 0; t < lod.Tris(); ++t )
+
+	// Points made on a LOD edge are shared with every triangle on that edge, so no T-junctions are left: m_weld is the first vertex at each position
+	void WeldToFirst()
 	{
-		const CutPlan& plan = plans[t];
-		auto& loc = locals[t];
-		std::array<uint32_t, 3> corner{};
-		for( size_t c = 0; c < 3; ++c )
+		m_weld = WeldPositions( m_lod->pos );
+		std::vector<uint32_t> first( m_lod->pos.size(), NO_INDEX );
+		for( uint32_t i = 0; i < static_cast<uint32_t>( m_weld.size() ); ++i )
 		{
-			corner[c] = weld[lod.idx[t * 3 + c]];
-			std::array<float, 3> w{};
-			w[c] = 1;
-			loc.push_back( { corner[c], w } );
-		}
-		auto xy = [&]( uint32_t l ) {
-			const Vector3 p = points[loc[l].id] - plan.a;
-			return Vector2( Dot( p, plan.ex ), Dot( p, plan.ey ) );
-		};
-		std::function<void( int, const std::vector<uint32_t>& )> go = [&]( int node, const std::vector<uint32_t>& poly ) {
-			const CutNode& cut = plan.tree[static_cast<size_t>( node )];
-			if( cut.pos < 0 || cut.wrong < keep )
+			uint32_t& f = first[m_weld[i]];
+			if( f == NO_INDEX )
 			{
-				pieces.push_back( { poly, static_cast<uint32_t>( t ), cut.label } );
-				return;
+				f = i;
 			}
-			std::vector<float> side;
-			for( uint32_t const l : poly )
-			{
-				const auto q = xy( l );
-				side.push_back( cut.nx * q.x + cut.ny * q.y + cut.d );
-			}
-			// Snap corners close to the line onto it, but only the closest of neighbouring ones: otherwise both halves would keep the edge between them
-			{
-				const auto raw = side;
-				const size_t n = raw.size();
-				for( size_t i = 0; i < n; ++i )
-				{
-					const float d = std::fabs( raw[i] );
-					if( d >= CUT_SNAP )
-					{
-						continue;
-					}
-					bool closest = true;
-					for( size_t k = 1; k < n && closest && std::fabs( raw[( i + k ) % n] ) < CUT_SNAP; ++k )
-					{
-						closest = d < std::fabs( raw[( i + k ) % n] ) || ( d == std::fabs( raw[( i + k ) % n] ) && i < ( i + k ) % n );
-					}
-					for( size_t k = 1; k < n && closest && std::fabs( raw[( i + n - k ) % n] ) < CUT_SNAP; ++k )
-					{
-						closest = d < std::fabs( raw[( i + n - k ) % n] ) || ( d == std::fabs( raw[( i + n - k ) % n] ) && i < ( i + n - k ) % n );
-					}
-					if( closest )
-					{
-						side[i] = 0;
-					}
-				}
-			}
-			std::vector<uint32_t> out[2];
-			for( size_t i = 0; i < poly.size(); ++i )
-			{
-				const size_t j = ( i + 1 ) % poly.size();
-				if( side[i] >= 0 )
-				{
-					out[1].push_back( poly[i] );
-				}
-				if( side[i] <= 0 )
-				{
-					out[0].push_back( poly[i] );
-				}
-				if( side[i] * side[j] >= 0 )
-				{
-					continue;
-				}
-				const float f = side[i] / ( side[i] - side[j] );
-				std::array<float, 3> w{};
-				for( size_t k = 0; k < 3; ++k )
-				{
-					w[k] = loc[poly[i]].w[k] + ( loc[poly[j]].w[k] - loc[poly[i]].w[k] ) * f;
-				}
-				int zero = -1;
-				for( size_t k = 0; k < 3; ++k )
-				{
-					if( loc[poly[i]].w[k] == 0 && loc[poly[j]].w[k] == 0 )
-					{
-						zero = static_cast<int>( k );
-						w[k] = 0;
-					}
-				}
-				uint32_t made = NO_INDEX;
-				if( zero >= 0 )
-				{
-					size_t k0 = static_cast<size_t>( zero + 1 ) % 3;
-					size_t k1 = static_cast<size_t>( zero + 2 ) % 3;
-					if( corner[k0] > corner[k1] )
-					{
-						std::swap( k0, k1 );
-					}
-					const float len = Length( points[corner[k1]] - points[corner[k0]] ) / px;
-					float along = w[k1];
-					auto& list = edgePoints[{ corner[k0], corner[k1] }];
-					const float t0 = loc[poly[i]].w[k1];
-					const float t1 = loc[poly[j]].w[k1]; // only snap to points inside this polygon's own stretch of the edge
-					for( const auto& e : list )
-					{
-						if( std::fabs( e.t - along ) * len < CUT_SNAP && e.t >= std::min( t0, t1 ) && e.t <= std::max( t0, t1 ) )
-						{
-							made = e.id;
-							along = e.t;
-							break;
-						}
-					}
-					w[k1] = along;
-					w[k0] = 1 - along;
-					if( made == NO_INDEX )
-					{
-						made = static_cast<uint32_t>( points.size() );
-						points.push_back( points[corner[k0]] + ( points[corner[k1]] - points[corner[k0]] ) * along );
-						list.push_back( { along, made } );
-					}
-				}
-				else // the other side of an earlier cut may already have made this point
-				{
-					const auto& wa = loc[poly[i]].w;
-					const auto& wb = loc[poly[j]].w;
-					size_t axis = 0;
-					for( size_t k = 1; k < 3; ++k )
-					{
-						if( std::fabs( wb[k] - wa[k] ) > std::fabs( wb[axis] - wa[axis] ) )
-						{
-							axis = k;
-						}
-					}
-					const float len = Length( points[loc[poly[j]].id] - points[loc[poly[i]].id] ) / px;
-					float best = CUT_SNAP;
-					for( const auto& l : loc )
-					{
-						if( wb[axis] == wa[axis] )
-						{
-							break;
-						}
-						const float g = ( l.w[axis] - wa[axis] ) / ( wb[axis] - wa[axis] );
-						float off = 0;
-						for( size_t k = 0; k < 3; ++k )
-						{
-							off = std::max( off, std::fabs( wa[k] + ( wb[k] - wa[k] ) * g - l.w[k] ) );
-						}
-						if( g > 0 && g < 1 && off < 2e-5f && std::fabs( g - f ) * len < best )
-						{
-							best = std::fabs( g - f ) * len;
-							made = l.id;
-						}
-					}
-				}
-				if( made == NO_INDEX )
-				{
-					made = static_cast<uint32_t>( points.size() );
-					points.push_back( points[corner[0]] * w[0] + points[corner[1]] * w[1] + points[corner[2]] * w[2] );
-				}
-				uint32_t l = NO_INDEX;
-				for( uint32_t q = 0; q < static_cast<uint32_t>( loc.size() ); ++q )
-				{
-					if( loc[q].id == made )
-					{
-						l = q;
-					}
-				}
-				if( l == NO_INDEX )
-				{
-					l = static_cast<uint32_t>( loc.size() );
-					loc.push_back( { made, w } );
-				}
-				out[0].push_back( l );
-				out[1].push_back( l );
-			}
-			std::array<bool, 2> good{};
-			for( size_t s = 0; s < 2; ++s )
-			{
-				auto& o = out[s];
-				o.erase( std::unique( o.begin(), o.end() ), o.end() );
-				if( o.size() > 1 && o.front() == o.back() )
-				{
-					o.pop_back();
-				}
-				float area = 0;
-				for( size_t i = 1; i + 1 < o.size(); ++i )
-				{
-					const auto p = xy( o[0] );
-					const auto q = xy( o[i] );
-					const auto r = xy( o[i + 1] );
-					area += ( q.x - p.x ) * ( r.y - p.y ) - ( q.y - p.y ) * ( r.x - p.x );
-				}
-				good[s] = o.size() >= 3 && area > 0.02f;
-			}
-			// a sliver isn't worth cutting off, and dropping it would leave a hole
-			if( good[0] && good[1] )
-			{
-				go( cut.neg, out[0] );
-				go( cut.pos, out[1] );
-			}
-			else
-			{
-				go( good[1] ? cut.pos : cut.neg, poly );
-			}
-		};
-		const size_t before = pieces.size();
-		go( 0, { 0, 1, 2 } );
-		if( pieces.size() == before )
-		{
-			pieces.push_back( { { 0, 1, 2 }, static_cast<uint32_t>( t ), plan.tree[0].label } );
+			m_weld[i] = f;
 		}
 	}
 
-	// Each piece, with the points other triangles put on its edges, is triangulated by clipping the best-shaped ear
-	CutMesh out;
-	for( auto& piece : pieces )
+	/** The corners of a LOD triangle, as points, from its locals. */
+	static std::array<uint32_t, 3> Corners( const std::vector<Local>& loc )
 	{
-		const size_t t = piece.tri;
-		auto& loc = locals[t];
-		const std::array<uint32_t, 3> corner = { loc[0].id, loc[1].id, loc[2].id };
+		return { loc[0].id, loc[1].id, loc[2].id };
+	}
+
+	[[nodiscard]] Vector2 Xy( size_t t, uint32_t l ) const
+	{
+		const CutPlan& plan = ( *m_plans )[t];
+		const Vector3 p = m_points[m_locals[t][l].id] - plan.a;
+		return { Dot( p, plan.ex ), Dot( p, plan.ey ) };
+	}
+
+	void CutTriangle( size_t t )
+	{
+		const CutPlan& plan = ( *m_plans )[t];
+		auto& loc = m_locals[t];
+		for( size_t c = 0; c < 3; ++c )
+		{
+			Weights3 w{};
+			w.at( c ) = 1;
+			loc.push_back( { m_weld[m_lod->idx[t * 3 + c]], w } );
+		}
+		const size_t before = m_pieces.size();
+		// Depth first, the negative side of each cut first
+		std::vector<std::pair<int, std::vector<uint32_t>>> pending{ { 0, { 0, 1, 2 } } };
+		while( !pending.empty() )
+		{
+			const auto [node, poly] = std::move( pending.back() );
+			pending.pop_back();
+			const CutNode& cut = plan.tree[static_cast<size_t>( node )];
+			if( cut.pos < 0 || cut.wrong < m_keep )
+			{
+				m_pieces.push_back( { poly, static_cast<uint32_t>( t ), cut.label } );
+				continue;
+			}
+			std::vector<uint32_t> neg;
+			std::vector<uint32_t> pos;
+			SplitPolygon( t, cut, poly, neg, pos );
+			const bool goodNeg = GoodHalf( t, neg );
+			const bool goodPos = GoodHalf( t, pos );
+			// a sliver isn't worth cutting off, and dropping it would leave a hole
+			if( goodNeg && goodPos )
+			{
+				pending.emplace_back( cut.pos, std::move( pos ) );
+				pending.emplace_back( cut.neg, std::move( neg ) );
+			}
+			else
+			{
+				pending.emplace_back( goodPos ? cut.pos : cut.neg, poly );
+			}
+		}
+		if( m_pieces.size() == before )
+		{
+			m_pieces.push_back( { { 0, 1, 2 }, static_cast<uint32_t>( t ), plan.tree[0].label } );
+		}
+	}
+
+	/** Signed distances (px) of the polygon's corners to the cut line. Corners close to the line snap onto it, but only the closest of neighbouring ones:
+	 *  otherwise both halves would keep the edge between them. */
+	[[nodiscard]] std::vector<float> SnappedSides( size_t t, const CutNode& cut, const std::vector<uint32_t>& poly ) const
+	{
+		std::vector<float> side;
+		for( uint32_t const l : poly )
+		{
+			const auto q = Xy( t, l );
+			side.push_back( cut.nx * q.x + cut.ny * q.y + cut.d );
+		}
+		const auto raw = side;
+		const size_t n = raw.size();
+		auto nearLine = [&]( size_t k ) { return std::fabs( raw[k] ) < CUT_SNAP; };
+		auto closer = [&]( size_t i, size_t k ) { return std::fabs( raw[i] ) < std::fabs( raw[k] ) || ( std::fabs( raw[i] ) == std::fabs( raw[k] ) && i < k ); };
+		for( size_t i = 0; i < n; ++i )
+		{
+			if( std::fabs( raw[i] ) >= CUT_SNAP )
+			{
+				continue;
+			}
+			bool closest = true;
+			for( size_t k = 1; k < n && closest && nearLine( ( i + k ) % n ); ++k )
+			{
+				closest = closer( i, ( i + k ) % n );
+			}
+			for( size_t k = 1; k < n && closest && nearLine( ( i + n - k ) % n ); ++k )
+			{
+				closest = closer( i, ( i + n - k ) % n );
+			}
+			if( closest )
+			{
+				side[i] = 0;
+			}
+		}
+		return side;
+	}
+
+	/** The point where the cut crosses the LOD edge opposite corner zero: an existing point on that edge within CUT_SNAP, or a new one. Moves w onto the edge. */
+	uint32_t PointOnLodEdge( size_t t, const Local& li, const Local& lj, size_t zero, Weights3& w )
+	{
+		const auto corner = Corners( m_locals[t] );
+		size_t k0 = ( zero + 1 ) % 3;
+		size_t k1 = ( zero + 2 ) % 3;
+		if( corner.at( k0 ) > corner.at( k1 ) )
+		{
+			std::swap( k0, k1 );
+		}
+		const Vector3 p0 = m_points[corner.at( k0 )];
+		const Vector3 p1 = m_points[corner.at( k1 )];
+		const float len = Length( p1 - p0 ) / m_px;
+		float along = w.at( k1 );
+		auto& list = m_edgePoints[{ corner.at( k0 ), corner.at( k1 ) }];
+		const float t0 = li.w.at( k1 );
+		const float t1 = lj.w.at( k1 ); // only snap to points inside this polygon's own stretch of the edge
+		uint32_t made = NO_INDEX;
+		for( const auto& e : list )
+		{
+			if( std::fabs( e.t - along ) * len < CUT_SNAP && e.t >= std::min( t0, t1 ) && e.t <= std::max( t0, t1 ) )
+			{
+				made = e.id;
+				along = e.t;
+				break;
+			}
+		}
+		w.at( k1 ) = along;
+		w.at( k0 ) = 1 - along;
+		if( made == NO_INDEX )
+		{
+			made = static_cast<uint32_t>( m_points.size() );
+			m_points.push_back( p0 + ( p1 - p0 ) * along );
+			list.push_back( { along, made } );
+		}
+		return made;
+	}
+
+	/** A point the other side of an earlier cut already made where this cut crosses li - lj (at f), or NO_INDEX. */
+	[[nodiscard]] uint32_t ExistingPoint( size_t t, const Local& li, const Local& lj, float f ) const
+	{
+		const Weights3& wa = li.w;
+		const Weights3& wb = lj.w;
+		const size_t axis = LargestChange( wa, wb );
+		const float len = Length( m_points[lj.id] - m_points[li.id] ) / m_px;
+		float best = CUT_SNAP;
+		uint32_t made = NO_INDEX;
+		for( const auto& l : m_locals[t] )
+		{
+			if( wb.at( axis ) == wa.at( axis ) )
+			{
+				break;
+			}
+			const float g = ( l.w.at( axis ) - wa.at( axis ) ) / ( wb.at( axis ) - wa.at( axis ) );
+			const float off = OffEdge( wa, wb, g, l.w );
+			if( g > 0 && g < 1 && off < ON_EDGE_EPSILON && std::fabs( g - f ) * len < best )
+			{
+				best = std::fabs( g - f ) * len;
+				made = l.id;
+			}
+		}
+		return made;
+	}
+
+	/** The local index of point made in LOD triangle t (the last one if there are several), added with weights w if it has none. */
+	uint32_t LocalFor( size_t t, uint32_t made, const Weights3& w )
+	{
+		auto& loc = m_locals[t];
+		uint32_t l = NO_INDEX;
+		for( uint32_t q = 0; q < static_cast<uint32_t>( loc.size() ); ++q )
+		{
+			if( loc[q].id == made )
+			{
+				l = q;
+			}
+		}
+		if( l == NO_INDEX )
+		{
+			l = static_cast<uint32_t>( loc.size() );
+			loc.push_back( { made, w } );
+		}
+		return l;
+	}
+
+	/** The point (local index) where the cut crosses the polygon edge li - lj, at f from li. */
+	uint32_t CrossingPoint( size_t t, const Local& li, const Local& lj, float f )
+	{
+		Weights3 w{};
+		for( size_t k = 0; k < 3; ++k )
+		{
+			w.at( k ) = li.w.at( k ) + ( lj.w.at( k ) - li.w.at( k ) ) * f;
+		}
+		int zero = -1;
+		for( size_t k = 0; k < 3; ++k )
+		{
+			if( li.w.at( k ) == 0 && lj.w.at( k ) == 0 )
+			{
+				zero = static_cast<int>( k );
+				w.at( k ) = 0;
+			}
+		}
+		uint32_t made = zero >= 0 ? PointOnLodEdge( t, li, lj, static_cast<size_t>( zero ), w ) : ExistingPoint( t, li, lj, f );
+		if( made == NO_INDEX )
+		{
+			const auto corner = Corners( m_locals[t] );
+			made = static_cast<uint32_t>( m_points.size() );
+			m_points.push_back( m_points[corner[0]] * w[0] + m_points[corner[1]] * w[1] + m_points[corner[2]] * w[2] );
+		}
+		return LocalFor( t, made, w );
+	}
+
+	/** Splits a polygon (local indices of LOD triangle t) along the cut line. */
+	void SplitPolygon( size_t t, const CutNode& cut, const std::vector<uint32_t>& poly, std::vector<uint32_t>& neg, std::vector<uint32_t>& pos )
+	{
+		const std::vector<float> side = SnappedSides( t, cut, poly );
+		for( size_t i = 0; i < poly.size(); ++i )
+		{
+			const size_t j = ( i + 1 ) % poly.size();
+			if( side[i] >= 0 )
+			{
+				pos.push_back( poly[i] );
+			}
+			if( side[i] <= 0 )
+			{
+				neg.push_back( poly[i] );
+			}
+			if( side[i] * side[j] >= 0 )
+			{
+				continue;
+			}
+			const float f = side[i] / ( side[i] - side[j] );
+			// Copies: CrossingPoint may add locals
+			const Local li = m_locals[t][poly[i]];
+			const Local lj = m_locals[t][poly[j]];
+			const uint32_t l = CrossingPoint( t, li, lj, f );
+			neg.push_back( l );
+			pos.push_back( l );
+		}
+	}
+
+	/** Cleans up one half of a split polygon; true if it is worth keeping (not a sliver). */
+	bool GoodHalf( size_t t, std::vector<uint32_t>& o ) const
+	{
+		o.erase( std::unique( o.begin(), o.end() ), o.end() );
+		if( o.size() > 1 && o.front() == o.back() )
+		{
+			o.pop_back();
+		}
+		float area = 0;
+		for( size_t i = 1; i + 1 < o.size(); ++i )
+		{
+			const auto p = Xy( t, o[0] );
+			const auto q = Xy( t, o[i] );
+			const auto r = Xy( t, o[i + 1] );
+			area += ( q.x - p.x ) * ( r.y - p.y ) - ( q.y - p.y ) * ( r.x - p.x );
+		}
+		return o.size() >= 3 && area > MIN_HALF_AREA;
+	}
+
+	/** Adds the points other triangles made on the LOD triangle's edges to its locals. */
+	void AddEdgePoints( std::vector<Local>& loc ) const
+	{
+		const auto corner = Corners( loc );
 		for( size_t z = 0; z < 3; ++z )
 		{
 			size_t k0 = ( z + 1 ) % 3;
 			size_t k1 = ( z + 2 ) % 3;
-			if( corner[k0] > corner[k1] )
+			if( corner.at( k0 ) > corner.at( k1 ) )
 			{
 				std::swap( k0, k1 );
 			}
-			const auto it = edgePoints.find( { corner[k0], corner[k1] } );
-			if( it == edgePoints.end() )
+			const auto it = m_edgePoints.find( { corner.at( k0 ), corner.at( k1 ) } );
+			if( it == m_edgePoints.end() )
 			{
 				continue;
 			}
 			for( const auto& e : it->second )
 			{
-				bool have = false;
-				for( const auto& l : loc )
-				{
-					have |= l.id == e.id;
-				}
+				const bool have = std::any_of( loc.begin(), loc.end(), [&]( const Local& l ) { return l.id == e.id; } );
 				if( !have )
 				{
-					std::array<float, 3> w{};
-					w[k0] = 1 - e.t;
-					w[k1] = e.t;
+					Weights3 w{};
+					w.at( k0 ) = 1 - e.t;
+					w.at( k1 ) = e.t;
 					loc.push_back( { e.id, w } );
 				}
 			}
 		}
+	}
+
+	/** Locals strictly inside polygon edge a - b, ordered from a. */
+	static std::vector<std::pair<float, uint32_t>> PointsOnEdge( const std::vector<Local>& loc, uint32_t a, uint32_t b )
+	{
+		std::vector<std::pair<float, uint32_t>> on;
+		const Weights3& wa = loc[a].w;
+		const Weights3& wb = loc[b].w;
+		const size_t axis = LargestChange( wa, wb );
+		for( uint32_t l = 0; l < static_cast<uint32_t>( loc.size() ); ++l )
+		{
+			if( l == a || l == b || wb.at( axis ) == wa.at( axis ) )
+			{
+				continue;
+			}
+			const float f = ( loc[l].w.at( axis ) - wa.at( axis ) ) / ( wb.at( axis ) - wa.at( axis ) );
+			if( f <= 0 || f >= 1 )
+			{
+				continue;
+			}
+			if( OffEdge( wa, wb, f, loc[l].w ) < ON_EDGE_EPSILON )
+			{
+				on.emplace_back( f, l );
+			}
+		}
+		std::sort( on.begin(), on.end() );
+		return on;
+	}
+
+	/** The piece's polygon with every local that lies on its edges. */
+	static std::vector<uint32_t> PieceBoundary( const Piece& piece, const std::vector<Local>& loc )
+	{
 		std::vector<uint32_t> poly;
 		for( size_t i = 0; i < piece.poly.size(); ++i )
 		{
 			const uint32_t a = piece.poly[i];
 			const uint32_t b = piece.poly[( i + 1 ) % piece.poly.size()];
 			poly.push_back( a );
-			std::vector<std::pair<float, uint32_t>> on;
-			const auto& wa = loc[a].w;
-			const auto& wb = loc[b].w;
-			size_t axis = 0;
-			for( size_t k = 1; k < 3; ++k )
-			{
-				if( std::fabs( wb[k] - wa[k] ) > std::fabs( wb[axis] - wa[axis] ) )
-				{
-					axis = k;
-				}
-			}
-			for( uint32_t l = 0; l < static_cast<uint32_t>( loc.size() ); ++l )
-			{
-				if( l == a || l == b || wb[axis] == wa[axis] )
-				{
-					continue;
-				}
-				const float f = ( loc[l].w[axis] - wa[axis] ) / ( wb[axis] - wa[axis] );
-				if( f <= 0 || f >= 1 )
-				{
-					continue;
-				}
-				float e = 0;
-				for( size_t k = 0; k < 3; ++k )
-				{
-					e = std::max( e, std::fabs( wa[k] + ( wb[k] - wa[k] ) * f - loc[l].w[k] ) );
-				}
-				if( e < 2e-5f )
-				{
-					on.emplace_back( f, l );
-				}
-			}
-			std::sort( on.begin(), on.end() );
-			for( const auto& o : on )
+			for( const auto& o : PointsOnEdge( loc, a, b ) )
 			{
 				poly.push_back( o.second );
 			}
 		}
-		const Vector3 faceNormal = lod.AreaNormal( t );
-		auto quality = [&]( uint32_t i, uint32_t j, uint32_t k ) {
-			const Vector3 a = points[loc[i].id];
-			const Vector3 b = points[loc[j].id];
-			const Vector3 c = points[loc[k].id];
-			const float l = std::max( { Dot( b - a, b - a ), Dot( c - b, c - b ), Dot( a - c, a - c ) } );
-			const float s = Dot( Cross( b - a, c - a ), faceNormal ) > 0 ? 1.f : -1.f;
-			return l > 0 ? s * Length( Cross( b - a, c - a ) ) / l : 0;
-		};
-		auto areaOf = [&]( uint32_t i, uint32_t j, uint32_t k ) { return static_cast<double>( Length( Cross( points[loc[j].id] - points[loc[i].id], points[loc[k].id] - points[loc[i].id] ) ) ); };
+		return poly;
+	}
+
+	/** Shape quality of a triangle of locals: area over the longest side squared, negative if it faces away from the face. */
+	[[nodiscard]] float Quality( const std::vector<Local>& loc, const Vector3& faceNormal, uint32_t i, uint32_t j, uint32_t k ) const
+	{
+		const Vector3 a = m_points[loc[i].id];
+		const Vector3 b = m_points[loc[j].id];
+		const Vector3 c = m_points[loc[k].id];
+		const float l = std::max( { Dot( b - a, b - a ), Dot( c - b, c - b ), Dot( a - c, a - c ) } );
+		const float s = Dot( Cross( b - a, c - a ), faceNormal ) > 0 ? 1.f : -1.f;
+		return l > 0 ? s * Length( Cross( b - a, c - a ) ) / l : 0;
+	}
+
+	[[nodiscard]] double AreaOf( const std::vector<Local>& loc, uint32_t i, uint32_t j, uint32_t k ) const
+	{
+		return static_cast<double>( Length( Cross( m_points[loc[j].id] - m_points[loc[i].id], m_points[loc[k].id] - m_points[loc[i].id] ) ) );
+	}
+
+	/** Index in poly (of size n) of the best-shaped ear that leaves some area, or n if there is none. */
+	[[nodiscard]] size_t BestEar( const std::vector<Local>& loc, const Vector3& faceNormal, const std::vector<uint32_t>& poly, double left ) const
+	{
+		const size_t n = poly.size();
+		size_t bi = n;
+		float bq = -2;
+		for( size_t i = 0; i < n; ++i )
+		{
+			const float q = Quality( loc, faceNormal, poly[( i + n - 1 ) % n], poly[i], poly[( i + 1 ) % n] );
+			if( q <= MIN_EAR_QUALITY )
+			{
+				continue;
+			}
+			if( AreaOf( loc, poly[( i + n - 1 ) % n], poly[i], poly[( i + 1 ) % n] ) > left * EAR_AREA_LIMIT )
+			{
+				continue; // what is left must keep some area
+			}
+			if( q > bq )
+			{
+				bq = q;
+				bi = i;
+			}
+		}
+		return bi;
+	}
+
+	/** Triangulates a polygon of locals of LOD triangle t by clipping the best-shaped ear, then fanning what is left. */
+	[[nodiscard]] std::vector<std::array<uint32_t, 3>> ClipEars( size_t t, std::vector<uint32_t> poly, const std::vector<Local>& loc ) const
+	{
+		const Vector3 faceNormal = m_lod->AreaNormal( t );
 		double left = 0;
 		for( size_t k = 1; k + 1 < poly.size(); ++k )
 		{
-			left += areaOf( poly[0], poly[k], poly[k + 1] );
+			left += AreaOf( loc, poly[0], poly[k], poly[k + 1] );
 		}
 		std::vector<std::array<uint32_t, 3>> tris;
 		while( poly.size() > 3 )
 		{
 			const size_t n = poly.size();
-			size_t bi = 0;
-			float bq = -2;
-			for( size_t i = 0; i < n; ++i )
-			{
-				const float q = quality( poly[( i + n - 1 ) % n], poly[i], poly[( i + 1 ) % n] );
-				if( q <= 1e-5f )
-				{
-					continue;
-				}
-				if( areaOf( poly[( i + n - 1 ) % n], poly[i], poly[( i + 1 ) % n] ) > left * 0.9999 )
-				{
-					continue; // what is left must keep some area
-				}
-				if( q > bq )
-				{
-					bq = q;
-					bi = i;
-				}
-			}
-			if( bq < 0 )
+			const size_t bi = BestEar( loc, faceNormal, poly, left );
+			if( bi == n )
 			{
 				break;
 			}
 			tris.push_back( { poly[( bi + n - 1 ) % n], poly[bi], poly[( bi + 1 ) % n] } );
-			left -= areaOf( tris.back()[0], tris.back()[1], tris.back()[2] );
+			left -= AreaOf( loc, tris.back()[0], tris.back()[1], tris.back()[2] );
 			poly.erase( poly.begin() + static_cast<std::ptrdiff_t>( bi ) );
 		}
 		for( size_t k = 1; k + 1 < poly.size(); ++k )
 		{
 			tris.push_back( { poly[0], poly[k], poly[k + 1] } );
 		}
+		return tris;
+	}
+
+	void Emit( CutMesh& out, const Piece& piece, const std::vector<std::array<uint32_t, 3>>& tris, const std::vector<Local>& loc ) const
+	{
+		const size_t sets = m_src->chart.size();
 		for( const auto& tri : tris )
 		{
 			if( tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] )
@@ -1116,16 +1360,33 @@ CutMesh Cut( const Source& src, const TriMesh& lod, const std::vector<CutPlan>& 
 			{
 				out.idx.push_back( loc[l].id );
 			}
-			out.area.push_back( lod.area[t] );
-			out.shapeTri.push_back( static_cast<uint32_t>( t ) );
+			out.area.push_back( m_lod->area[piece.tri] );
+			out.shapeTri.push_back( piece.tri );
 			for( size_t s = 0; s < sets; ++s )
 			{
 				out.labels.push_back( piece.label[s] );
 			}
 		}
 	}
-	out.points = std::move( points );
-	return out;
+
+	const Source* m_src;
+	const TriMesh* m_lod;
+	const std::vector<CutPlan>* m_plans;
+	float m_px;
+	float m_keep;
+	std::vector<uint32_t> m_weld;
+	std::vector<Vector3> m_points;
+	std::map<std::pair<uint32_t, uint32_t>, std::vector<EdgePoint>> m_edgePoints;
+	std::vector<Piece> m_pieces;
+	std::vector<std::vector<Local>> m_locals;
+};
+
+/** Cuts the LOD's triangles where they cover more than one UV chart visibly (more than keep square pixels wrong), as planned by PlanCuts.
+ *  Counts triangles only; no attributes. */
+CutMesh Cut( const Source& src, const TriMesh& lod, const std::vector<CutPlan>& plans, float px, float keep )
+{
+	CutBuilder builder( src, lod, plans, px, keep );
+	return builder.Build();
 }
 
 // ---- The chain ----------------------------------------------------------------------------------------------------------------
@@ -1184,7 +1445,7 @@ Fit CutShape( const Source& src, const Input& in, TriMesh shape, float px, size_
 		}
 		++timings.shrinkRounds;
 		// Cuts grow about with the shape, so shrink it in proportion
-		budget = std::min( budget - 1, static_cast<size_t>( static_cast<double>( budget ) * static_cast<double>( maxTris ) / static_cast<double>( total ) * 0.99 ) );
+		budget = std::min( budget - 1, static_cast<size_t>( static_cast<double>( budget ) * static_cast<double>( maxTris ) / static_cast<double>( total ) * SHRINK_MARGIN ) );
 		shape = Timed( timings.simplify, [&]() { return Simplify( src, in, FLT_MAX, px, budget ); } );
 	}
 }
@@ -1198,78 +1459,100 @@ struct Calibrated
 	int steps = 0;
 };
 
-/** Searches MeshOptimizer's error target, from seed (world units), until the shape's measured error is within [CALIBRATION_LOW, CALIBRATION_HIGH] * maxPixelError,
- *  without a triangle limit (the triangle cap applies after the cuts). Searches in log space: a secant between the closest tries above and below, else assuming error grows like the target. */
-Calibrated CalibrateShape( const Source& src, const Input& in, float px, float maxPixelError, float seed, Timings& timings )
+/** One calibration try. */
+struct CalibrationTry
 {
-	struct Try
+	double x; // log error target
+	double y; // log measured / maximum pixel error
+	Calibrated result;
+};
+
+/** The next log error target after the last try. Brackets by error target, not by error: the measured error is flat over wide ranges, so the try closest
+ *  in error may be far from the jump. A secant between the closest tries above and below, else assuming error grows like the target. */
+double NextCalibrationTarget( const std::vector<CalibrationTry>& tries )
+{
+	const CalibrationTry& last = tries.back();
+	const CalibrationTry* below = nullptr;
+	const CalibrationTry* above = nullptr;
+	for( const CalibrationTry& k : tries )
 	{
-		double x; // log error target
-		double y; // log measured / maximum pixel error
-		Calibrated result;
-	};
-	std::vector<Try> tries;
-	const double low = std::log( static_cast<double>( CALIBRATION_LOW ) );
-	const double high = std::log( static_cast<double>( CALIBRATION_HIGH ) );
-	const double maxStep = std::log( CALIBRATION_MAX_STEP );
-	double x = std::log( static_cast<double>( std::max( seed, FLT_MIN ) ) );
-	for( int i = 0; i < CALIBRATION_STEPS; ++i )
-	{
-		Try t{ x, 0, {} };
-		t.result.errorTarget = static_cast<float>( std::exp( x ) );
-		t.result.shape = Timed( timings.simplify, [&]() { return Simplify( src, in, t.result.errorTarget, px, 0 ); } );
-		t.result.error = Timed( timings.measure, [&]() { return MeasureWorst( src, t.result.shape, px ) / px; } );
-		t.y = std::log( static_cast<double>( std::max( t.result.error, FLT_MIN ) ) / static_cast<double>( maxPixelError ) );
-		tries.push_back( std::move( t ) );
-		const Try& last = tries.back();
-		if( last.y >= low && last.y <= high )
+		if( k.y < 0 && ( !below || k.x > below->x ) )
 		{
-			break;
+			below = &k;
 		}
-		// Bracket by error target, not by error: the measured error is flat over wide ranges, so the try closest in error may be far from the jump
-		const Try* below = nullptr;
-		const Try* above = nullptr;
-		for( const Try& k : tries )
+		if( k.y >= 0 && ( !above || k.x < above->x ) )
 		{
-			if( k.y < 0 && ( !below || k.x > below->x ) )
-			{
-				below = &k;
-			}
-			if( k.y >= 0 && ( !above || k.x < above->x ) )
-			{
-				above = &k;
-			}
+			above = &k;
 		}
-		double next = last.x - last.y;
-		if( below && above && above->x > below->x )
-		{
-			const double f = below->y / ( below->y - above->y );
-			next = below->x + ( above->x - below->x ) * std::clamp( f, 0.1, 0.9 );
-		}
-		else if( tries.size() >= 2 )
-		{
-			const Try& prev = tries[tries.size() - 2];
-			const double slope = ( last.y - prev.y ) / ( last.x - prev.x );
-			next = last.x - last.y / ( std::isfinite( slope ) && slope > 0 ? std::clamp( slope, 0.25, 4.0 ) : 1.0 );
-		}
-		x = std::clamp( next, last.x - maxStep, last.x + maxStep );
 	}
-	// Within the maximum error (with tolerance) and closest to it, else the least error; at the same error, the larger error target (fewer triangles)
+	double next = last.x - last.y;
+	if( below && above && above->x > below->x )
+	{
+		const double f = below->y / ( below->y - above->y );
+		next = below->x + ( above->x - below->x ) * std::clamp( f, CALIBRATION_SECANT_MIN, CALIBRATION_SECANT_MAX );
+	}
+	else if( tries.size() >= 2 )
+	{
+		const CalibrationTry& prev = tries[tries.size() - 2];
+		const double slope = ( last.y - prev.y ) / ( last.x - prev.x );
+		next = last.x - last.y / ( std::isfinite( slope ) && slope > 0 ? std::clamp( slope, CALIBRATION_MIN_SLOPE, CALIBRATION_MAX_SLOPE ) : 1.0 );
+	}
+	const double maxStep = std::log( CALIBRATION_MAX_STEP );
+	return std::clamp( next, last.x - maxStep, last.x + maxStep );
+}
+
+/** Within the maximum error (high, with tolerance) and closest to it, else the least error; at the same error, the larger error target (fewer triangles). */
+size_t BestCalibrationTry( const std::vector<CalibrationTry>& tries, double high )
+{
 	size_t best = 0;
 	for( size_t k = 1; k < tries.size(); ++k )
 	{
-		const Try& t = tries[k];
-		const Try& b = tries[best];
+		const CalibrationTry& t = tries[k];
+		const CalibrationTry& b = tries[best];
 		const bool fits = t.y <= high;
 		const bool bestFits = b.y <= high;
 		const bool same = std::fabs( t.y - b.y ) <= CALIBRATION_SAME_ERROR;
-		const bool better = fits ? ( !bestFits || ( !same && t.y > b.y ) ) : ( !bestFits && !same && t.y < b.y );
+		bool better = false;
+		if( fits )
+		{
+			better = !bestFits || ( !same && t.y > b.y );
+		}
+		else
+		{
+			better = !bestFits && !same && t.y < b.y;
+		}
 		if( better || ( fits == bestFits && same && t.x > b.x ) )
 		{
 			best = k;
 		}
 	}
-	Calibrated out = std::move( tries[best].result );
+	return best;
+}
+
+/** Searches MeshOptimizer's error target, from seed (world units), until the shape's measured error is within [CALIBRATION_LOW, CALIBRATION_HIGH] * maxPixelError,
+ *  without a triangle limit (the triangle cap applies after the cuts). Searches in log space (see NextCalibrationTarget). */
+Calibrated CalibrateShape( const Source& src, const Input& in, float px, float maxPixelError, float seed, Timings& timings )
+{
+	std::vector<CalibrationTry> tries;
+	const double low = std::log( static_cast<double>( CALIBRATION_LOW ) );
+	const double high = std::log( static_cast<double>( CALIBRATION_HIGH ) );
+	double x = std::log( static_cast<double>( std::max( seed, FLT_MIN ) ) );
+	for( int i = 0; i < CALIBRATION_STEPS; ++i )
+	{
+		CalibrationTry t{ x, 0, {} };
+		t.result.errorTarget = static_cast<float>( std::exp( x ) );
+		t.result.shape = Timed( timings.simplify, [&]() { return Simplify( src, in, t.result.errorTarget, px, 0 ); } );
+		t.result.error = Timed( timings.measure, [&]() { return MeasureWorst( src, t.result.shape, px ) / px; } );
+		t.y = std::log( static_cast<double>( std::max( t.result.error, FLT_MIN ) ) / static_cast<double>( maxPixelError ) );
+		tries.push_back( std::move( t ) );
+		const CalibrationTry& last = tries.back();
+		if( last.y >= low && last.y <= high )
+		{
+			break;
+		}
+		x = NextCalibrationTarget( tries );
+	}
+	Calibrated out = std::move( tries[BestCalibrationTry( tries, high )].result );
 	out.steps = static_cast<int>( tries.size() );
 	return out;
 }
@@ -1298,6 +1581,189 @@ struct ChainLod
 	double seconds = 0;
 };
 
+/** Texture coordinate sets of LOD0, ordered by usage index. */
+void ReadUvSets( const cmf::Mesh& mesh, const cmf::BufferManager& bufferManager, LodSourceMesh& out )
+{
+	const auto& lod = mesh.lods[0];
+	std::vector<const cmf::VertexElement*> uvElements;
+	for( const auto& element : mesh.decl )
+	{
+		if( element.usage == cmf::Usage::TexCoord )
+		{
+			uvElements.push_back( &element );
+		}
+	}
+	std::sort( uvElements.begin(), uvElements.end(), []( const cmf::VertexElement* a, const cmf::VertexElement* b ) { return a->usageIndex < b->usageIndex; } );
+	for( const auto* element : uvElements )
+	{
+		out.uvUsageIndices.push_back( element->usageIndex );
+		const cmf::ConstBufferElementStream<Vector2> uvs( *element, lod.vb, bufferManager );
+		auto& set = out.uvSets.emplace_back();
+		set.reserve( uvs.size() );
+		for( auto uv : uvs )
+		{
+			set.push_back( uv );
+		}
+	}
+}
+
+/** Tangent frame sets of LOD0 (3-component tangents with a 3-component binormal of the same usage index), ordered by usage index. */
+void ReadTangentSets( const cmf::Mesh& mesh, const cmf::BufferManager& bufferManager, LodSourceMesh& out )
+{
+	const auto& lod = mesh.lods[0];
+	for( const auto& element : mesh.decl )
+	{
+		const auto* binormal = cmf::FindElement( mesh.decl, cmf::Usage::Binormal, element.usageIndex );
+		if( element.usage != cmf::Usage::Tangent || element.elementCount < 3 || !binormal || binormal->elementCount < 3 )
+		{
+			continue;
+		}
+		LodTangentSet set;
+		set.usageIndex = element.usageIndex;
+		const cmf::ConstBufferElementStream<Vector3> tangents( element, lod.vb, bufferManager );
+		const cmf::ConstBufferElementStream<Vector3> binormals( *binormal, lod.vb, bufferManager );
+		for( uint32_t i = 0; i < tangents.size(); ++i )
+		{
+			set.tangents.push_back( tangents[i] );
+			set.binormals.push_back( binormals[i] );
+		}
+		out.tangentSets.push_back( std::move( set ) );
+	}
+	std::sort( out.tangentSets.begin(), out.tangentSets.end(), []( const LodTangentSet& a, const LodTangentSet& b ) { return a.usageIndex < b.usageIndex; } );
+}
+
+/** LOD0's indices and the mesh area of each triangle. */
+void ReadTriangles( const cmf::Mesh& mesh, const cmf::BufferManager& bufferManager, LodSourceMesh& out )
+{
+	const auto& lod = mesh.lods[0];
+	const cmf::ConstIndexBufferStream indices( lod.ib, bufferManager );
+	if( indices.size() % 3 != 0 )
+	{
+		throw std::runtime_error( "Mesh " + ToStdString( mesh.name ) + " has an index count that is not a multiple of 3." );
+	}
+	out.indices.reserve( indices.size() );
+	for( const uint32_t index : indices )
+	{
+		if( index >= out.positions.size() )
+		{
+			throw std::runtime_error( "Mesh " + ToStdString( mesh.name ) + " has an index out of range." );
+		}
+		out.indices.push_back( index );
+	}
+	out.triangleAreas.assign( out.indices.size() / 3, 0 );
+	for( uint32_t a = 0; a < static_cast<uint32_t>( lod.areas.size() ); ++a )
+	{
+		// firstElement and elementCount count triangles
+		const auto& area = lod.areas[a];
+		const size_t end = std::min<size_t>( out.triangleAreas.size(), static_cast<size_t>( area.firstElement ) + area.elementCount );
+		for( size_t t = area.firstElement; t < end; ++t )
+		{
+			out.triangleAreas[t] = a;
+		}
+	}
+}
+
+/** Kept seam shares to try, largest first: KEPT_SEAM_SHARE halving down to MIN_KEPT_SEAM_SHARE. */
+std::vector<float> KeptSeamShares()
+{
+	std::vector<float> shares;
+	float top = KEPT_SEAM_SHARE;
+	while( top >= MIN_KEPT_SEAM_SHARE )
+	{
+		shares.push_back( top );
+		top *= HALF_FACTOR;
+	}
+	return shares;
+}
+
+/** Simplifier inputs by kept seam share, built on first use. */
+class InputCache
+{
+public:
+	InputCache( const Source& src, Timings& timings ) :
+		m_src( &src ),
+		m_timings( &timings )
+	{
+	}
+
+	const Input& For( float share )
+	{
+		auto it = m_inputs.find( share );
+		if( it == m_inputs.end() )
+		{
+			it = m_inputs.emplace( share, Timed( m_timings->input, [&]() { return BuildInput( *m_src, share ); } ) ).first;
+		}
+		return it->second;
+	}
+
+private:
+	const Source* m_src;
+	Timings* m_timings;
+	std::map<float, Input> m_inputs;
+};
+
+float MeasureTimed( const Source& src, const TriMesh& lod, float px, Timings& timings )
+{
+	return Timed( timings.measure, [&]() { return MeasureWorst( src, lod, px ) / px; } );
+}
+
+/** Kept seams: tries the shares from KEPT_SEAM_SHARE down with the shape's error target and as many triangles as chosen has; the first whose error is within
+ *  limit replaces chosen. Seams only get what is left once the LOD is as good as it is without them. Returns the chosen share (0: none) and sets error. */
+float ChooseKeptSeams( const Source& src, InputCache& inputs, float errorTarget, float px, float limit, Fit& chosen, float& error, Timings& timings, std::ostringstream& seamErrors )
+{
+	const size_t plainTris = chosen.cut.Tris();
+	for( const float top : KeptSeamShares() )
+	{
+		const Input& in = inputs.For( top );
+		Fit fit = CutShape( src, in, Timed( timings.simplify, [&]() { return Simplify( src, in, errorTarget, px, 0 ); } ), px, plainTris, timings );
+		if( !fit.cut.Tris() )
+		{
+			continue;
+		}
+		const float e = MeasureTimed( src, fit.cut.Mesh(), px, timings );
+		seamErrors << " " << top << "%:" << e;
+		if( e <= limit )
+		{
+			chosen = std::move( fit );
+			error = e;
+			return top;
+		}
+		if( e > limit * KEPT_SEAM_GIVE_UP )
+		{
+			break; // far off: smaller shares rarely get within the limit, and each try costs a cut
+		}
+	}
+	return 0;
+}
+
+std::string StepTiming( const char* name, const StepTime& t )
+{
+	std::ostringstream s;
+	s << ", " << name << " " << t.seconds << " s/" << t.calls;
+	return s.str();
+}
+
+/** LOD0 has no threshold of its own: the first target size stands in for it. */
+std::vector<LodShape> TrimmedChain( std::vector<ChainLod>& chain, uint32_t firstTargetSize, size_t sourceTris, uint32_t maxLods )
+{
+	std::vector<uint32_t> thresholds{ firstTargetSize };
+	std::vector<size_t> counts{ sourceTris };
+	for( const auto& lod : chain )
+	{
+		thresholds.push_back( lod.shape.threshold );
+		counts.push_back( lod.triangles );
+	}
+	std::vector<LodShape> result;
+	for( size_t const k : TrimLodChain( thresholds, counts, maxLods ) )
+	{
+		if( k > 0 )
+		{
+			result.push_back( std::move( chain[k - 1].shape ) );
+		}
+	}
+	return result;
+}
+
 } // namespace
 
 uint32_t LodThresholdForError( uint32_t targetSize, float surfaceError, float maxPixelError )
@@ -1313,7 +1779,6 @@ uint32_t LodThresholdForError( uint32_t targetSize, float surfaceError, float ma
 
 std::vector<size_t> TrimLodChain( const std::vector<uint32_t>& thresholds, const std::vector<size_t>& triangleCounts, uint32_t maxLods )
 {
-	constexpr double TIE_TOLERANCE = 1e-9;
 	std::vector<size_t> kept( thresholds.size() );
 	std::iota( kept.begin(), kept.end(), static_cast<size_t>( 0 ) );
 	const size_t limit = std::max<size_t>( 1, maxLods );
@@ -1328,7 +1793,7 @@ std::vector<size_t> TrimLodChain( const std::vector<uint32_t>& thresholds, const
 			const double gap = std::log( static_cast<double>( std::max( 1u, thresholds[kept[i - 1]] ) ) / static_cast<double>( std::max( 1u, thresholds[kept[i + 1]] ) ) );
 			const auto previous = static_cast<double>( triangleCounts[kept[i - 1]] );
 			const double drop = previous > 0 ? ( previous - static_cast<double>( triangleCounts[kept[i]] ) ) / previous : 0;
-			const bool tie = std::abs( gap - minGap ) <= TIE_TOLERANCE;
+			const bool tie = std::abs( gap - minGap ) <= TRIM_TIE_TOLERANCE;
 			if( ( !tie && gap < minGap ) || ( tie && drop < minDrop ) )
 			{
 				minGap = gap;
@@ -1395,47 +1860,10 @@ LodSourceMesh ExtractLodSource( const cmf::Mesh& mesh, const cmf::BufferManager&
 			out.normals.push_back( normal );
 		}
 	}
-	std::vector<const cmf::VertexElement*> uvElements;
-	for( const auto& element : mesh.decl )
-	{
-		if( element.usage == cmf::Usage::TexCoord )
-		{
-			uvElements.push_back( &element );
-		}
-	}
-	std::sort( uvElements.begin(), uvElements.end(), []( const cmf::VertexElement* a, const cmf::VertexElement* b ) { return a->usageIndex < b->usageIndex; } );
-	for( const auto* element : uvElements )
-	{
-		out.uvUsageIndices.push_back( element->usageIndex );
-		const cmf::ConstBufferElementStream<Vector2> uvs( *element, lod.vb, bufferManager );
-		auto& set = out.uvSets.emplace_back();
-		set.reserve( uvs.size() );
-		for( auto uv : uvs )
-		{
-			set.push_back( uv );
-		}
-	}
+	ReadUvSets( mesh, bufferManager, out );
 	if( !out.normals.empty() )
 	{
-		for( const auto& element : mesh.decl )
-		{
-			const auto* binormal = cmf::FindElement( mesh.decl, cmf::Usage::Binormal, element.usageIndex );
-			if( element.usage != cmf::Usage::Tangent || element.elementCount < 3 || !binormal || binormal->elementCount < 3 )
-			{
-				continue;
-			}
-			LodTangentSet set;
-			set.usageIndex = element.usageIndex;
-			const cmf::ConstBufferElementStream<Vector3> tangents( element, lod.vb, bufferManager );
-			const cmf::ConstBufferElementStream<Vector3> binormals( *binormal, lod.vb, bufferManager );
-			for( uint32_t i = 0; i < tangents.size(); ++i )
-			{
-				set.tangents.push_back( tangents[i] );
-				set.binormals.push_back( binormals[i] );
-			}
-			out.tangentSets.push_back( std::move( set ) );
-		}
-		std::sort( out.tangentSets.begin(), out.tangentSets.end(), []( const LodTangentSet& a, const LodTangentSet& b ) { return a.usageIndex < b.usageIndex; } );
+		ReadTangentSets( mesh, bufferManager, out );
 	}
 	if( const auto* lockElement = cmf::FindElement( mesh.decl, cmf::Usage::Color, LOCKED_VERTEX_USAGE_INDEX ) )
 	{
@@ -1447,31 +1875,7 @@ LodSourceMesh ExtractLodSource( const cmf::Mesh& mesh, const cmf::BufferManager&
 		}
 	}
 
-	const cmf::ConstIndexBufferStream indices( lod.ib, bufferManager );
-	if( indices.size() % 3 != 0 )
-	{
-		throw std::runtime_error( "Mesh " + ToStdString( mesh.name ) + " has an index count that is not a multiple of 3." );
-	}
-	out.indices.reserve( indices.size() );
-	for( unsigned int indice : indices )
-	{
-		if( indice >= out.positions.size() )
-		{
-			throw std::runtime_error( "Mesh " + ToStdString( mesh.name ) + " has an index out of range." );
-		}
-		out.indices.push_back( indice );
-	}
-	out.triangleAreas.assign( out.indices.size() / 3, 0 );
-	for( uint32_t a = 0; a < static_cast<uint32_t>( lod.areas.size() ); ++a )
-	{
-		// firstElement and elementCount count triangles
-		const auto& area = lod.areas[a];
-		const size_t end = std::min<size_t>( out.triangleAreas.size(), static_cast<size_t>( area.firstElement ) + area.elementCount );
-		for( size_t t = area.firstElement; t < end; ++t )
-		{
-			out.triangleAreas[t] = a;
-		}
-	}
+	ReadTriangles( mesh, bufferManager, out );
 	return out;
 }
 
@@ -1502,16 +1906,7 @@ std::vector<LodShape> lod::GenerateLodShapes( const Source& src, const MeshOptim
 		return {};
 	}
 	Timings timings;
-	std::map<float, Input> inputs; // by kept seam share
-	auto inputFor = [&]( float share ) -> const Input& {
-		auto it = inputs.find( share );
-		if( it == inputs.end() )
-		{
-			it = inputs.emplace( share, Timed( timings.input, [&]() { return BuildInput( src, share ); } ) ).first;
-		}
-		return it->second;
-	};
-
+	InputCache inputs( src, timings );
 	std::vector<ChainLod> chain;
 	size_t previous = src.mesh.Tris();
 	uint32_t target = firstTargetSize;
@@ -1528,10 +1923,9 @@ std::vector<LodShape> lod::GenerateLodShapes( const Source& src, const MeshOptim
 			break;
 		}
 		const float maxError = options.maxPixelError * px;
-		auto measure = [&]( const TriMesh& lod ) { return Timed( timings.measure, [&]() { return MeasureWorst( src, lod, px ) / px; } ); };
 
 		// The shape alone at the maximum pixel error (at least 10% smaller than the LOD before it), then the cuts on top
-		const Input& plain = inputFor( 0 );
+		const Input& plain = inputs.For( 0 );
 		const float startRatio = ratio;
 		Calibrated calibrated = CalibrateShape( src, plain, px, options.maxPixelError, ratio * maxError, timings );
 		if( !calibrated.shape.Tris() )
@@ -1546,35 +1940,12 @@ std::vector<LodShape> lod::GenerateLodShapes( const Source& src, const MeshOptim
 		{
 			break; // locked vertices leave too little to remove
 		}
-		float error = measure( chosen.cut.Mesh() );
-		float share = 0;
+		float error = MeasureTimed( src, chosen.cut.Mesh(), px, timings );
 		// Seams only get what is left once the LOD is as good as it is without them, in as many triangles
-		const size_t plainTris = chosen.cut.Tris();
 		const float limit = std::max( options.maxPixelError, error * KEPT_SEAM_ERROR_RATIO );
 		std::ostringstream seamErrors;
 		seamErrors << " 0%:" << error;
-		for( float top = KEPT_SEAM_SHARE; top >= MIN_KEPT_SEAM_SHARE; top *= 0.5f )
-		{
-			const Input& in = inputFor( top );
-			Fit fit = CutShape( src, in, Timed( timings.simplify, [&]() { return Simplify( src, in, calibrated.errorTarget, px, 0 ); } ), px, plainTris, timings );
-			if( !fit.cut.Tris() )
-			{
-				continue;
-			}
-			const float e = measure( fit.cut.Mesh() );
-			seamErrors << " " << top << "%:" << e;
-			if( e <= limit )
-			{
-				chosen = std::move( fit );
-				error = e;
-				share = top;
-				break;
-			}
-			if( e > limit * KEPT_SEAM_GIVE_UP )
-			{
-				break; // far off: smaller shares rarely get within the limit, and each try costs a cut
-			}
-		}
+		const float share = ChooseKeptSeams( src, inputs, calibrated.errorTarget, px, limit, chosen, error, timings, seamErrors );
 
 		ChainLod lod;
 		lod.shape.targetSize = target;
@@ -1590,13 +1961,8 @@ std::vector<LodShape> lod::GenerateLodShapes( const Source& src, const MeshOptim
 		lod.shape.cutCharts = chosen.cut.labels;
 		lod.triangles = chosen.cut.Tris();
 		lod.seconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - start ).count();
-		auto step = []( const char* name, const StepTime& t ) {
-			std::ostringstream s;
-			s << ", " << name << " " << t.seconds << " s/" << t.calls;
-			return s.str();
-		};
-		std::cerr << "LOD target " << target << " px: " << lod.seconds << " s" << step( "input", timings.input ) << step( "simplify", timings.simplify ) << step( "cut", timings.cut )
-				  << step( "measure", timings.measure ) << ", " << calibrated.steps << " calibration steps, shape " << shapeTris << " tris " << shapeError << " px, ratio " << startRatio
+		std::cerr << "LOD target " << target << " px: " << lod.seconds << " s" << StepTiming( "input", timings.input ) << StepTiming( "simplify", timings.simplify ) << StepTiming( "cut", timings.cut )
+				  << StepTiming( "measure", timings.measure ) << ", " << calibrated.steps << " calibration steps, shape " << shapeTris << " tris " << shapeError << " px, ratio " << startRatio
 				  << " -> " << ratio << ", " << timings.shrinkRounds << " shrink rounds, " << timings.keepRounds << " keep rounds, " << timings.capKeepRounds << " cap keep rounds, " << timings.cutSkipped << "/" << timings.cutTris << " cut plans skipped, kept seams" << seamErrors.str()
 				  << ", chosen " << share << "%, " << chosen.shape.Tris() << " + " << lod.triangles - chosen.shape.Tris() << " tris, keep " << chosen.keep << ", error " << error << " px\n";
 		previous = lod.triangles;
@@ -1608,24 +1974,7 @@ std::vector<LodShape> lod::GenerateLodShapes( const Source& src, const MeshOptim
 		}
 		target = std::max( MIN_SCREEN_SIZE, threshold / 2 );
 	}
-
-	// LOD0 has no threshold of its own: the first target size stands in for it
-	std::vector<uint32_t> thresholds{ firstTargetSize };
-	std::vector<size_t> counts{ src.mesh.Tris() };
-	for( const auto& lod : chain )
-	{
-		thresholds.push_back( lod.shape.threshold );
-		counts.push_back( lod.triangles );
-	}
-	std::vector<LodShape> result;
-	for( size_t const k : TrimLodChain( thresholds, counts, options.maxLods ) )
-	{
-		if( k > 0 )
-		{
-			result.push_back( std::move( chain[k - 1].shape ) );
-		}
-	}
-	return result;
+	return TrimmedChain( chain, firstTargetSize, src.mesh.Tris(), options.maxLods );
 }
 
 void MeshOptimizerGenerateLods( cmf::Mesh& mesh, const MeshOptimizerLodOptions& options, cmf::MemoryAllocator& allocator, cmf::BufferManager& bufferAllocator )

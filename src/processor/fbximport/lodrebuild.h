@@ -63,8 +63,8 @@ public:
 	}
 
 private:
-	const Source& m_src;
-	const LodSourceMesh& m_source;
+	const Source* m_src;
+	const LodSourceMesh* m_source;
 	// [group][LOD0 triangle]: label
 	std::vector<const std::vector<uint32_t>*> m_groupLabel;
 	// [group]: label -> LOD0 triangles with that label

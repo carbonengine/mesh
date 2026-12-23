@@ -5,7 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
-extern const char* CMF_PROCESSOR_VERSION;
+extern const char* const CMF_PROCESSOR_VERSION;
 
 namespace
 {

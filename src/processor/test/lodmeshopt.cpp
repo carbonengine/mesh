@@ -15,6 +15,11 @@ namespace
 
 constexpr float PI = 3.14159265f;
 constexpr uint32_t FIRST_TARGET = 256;
+// Smallest target size of the chain
+constexpr uint32_t MIN_TARGET = 20;
+// A coarse sphere, for tests that only check validation and extraction
+constexpr uint32_t SMALL_SEGMENTS = 8;
+constexpr uint32_t SMALL_RINGS = 4;
 
 struct SphereVertex
 {
@@ -96,7 +101,7 @@ MeshOptimizerLodOptions ChainOptions( uint32_t maxLods = 10 )
 const std::vector<LodShape>& SphereChain()
 {
 	static const std::vector<LodShape> chain = [] {
-		SphereMesh const sphere;
+		const SphereMesh sphere;
 		return GenerateLodShapes( ExtractLodSource( sphere.mesh, sphere.buffers ), ChainOptions(), FIRST_TARGET );
 	}();
 	return chain;
@@ -149,7 +154,7 @@ TEST( LodMeshOptimizer, TrimTieRemovesSmallestReduction )
 
 TEST( LodMeshOptimizer, RejectsSkinnedMeshes )
 {
-	SphereMesh sphere( 8, 4 );
+	SphereMesh sphere( SMALL_SEGMENTS, SMALL_RINGS );
 	EXPECT_NO_THROW( ValidateMeshOptimizerLodSource( sphere.mesh ) );
 	// A skeleton without bone bindings or bone elements is rigid
 	sphere.mesh.skeleton = 0;
@@ -158,14 +163,14 @@ TEST( LodMeshOptimizer, RejectsSkinnedMeshes )
 	EXPECT_THROW( ValidateMeshOptimizerLodSource( sphere.mesh ), std::runtime_error );
 	EXPECT_THROW( ExtractLodSource( sphere.mesh, sphere.buffers ), std::runtime_error );
 
-	SphereMesh weighted( 8, 4 );
+	SphereMesh weighted( SMALL_SEGMENTS, SMALL_RINGS );
 	weighted.mesh.decl[2].usage = cmf::Usage::BoneWeights;
 	EXPECT_THROW( ValidateMeshOptimizerLodSource( weighted.mesh ), std::runtime_error );
 }
 
 TEST( LodMeshOptimizer, RejectsMorphTargets )
 {
-	SphereMesh sphere( 8, 4 );
+	SphereMesh sphere( SMALL_SEGMENTS, SMALL_RINGS );
 	sphere.mesh.morphTargets.targets = sphere.allocator.AllocateSpan<cmf::MorphTarget>( 1 );
 	EXPECT_THROW( ValidateMeshOptimizerLodSource( sphere.mesh ), std::runtime_error );
 	EXPECT_THROW( ExtractLodSource( sphere.mesh, sphere.buffers ), std::runtime_error );
@@ -173,9 +178,9 @@ TEST( LodMeshOptimizer, RejectsMorphTargets )
 
 TEST( LodMeshOptimizer, ExtractsLodZero )
 {
-	SphereMesh const sphere( 8, 4, true );
+	const SphereMesh sphere( SMALL_SEGMENTS, SMALL_RINGS, true );
 	const auto source = ExtractLodSource( sphere.mesh, sphere.buffers );
-	EXPECT_EQ( source.positions.size(), 9u * 5u );
+	EXPECT_EQ( source.positions.size(), ( SMALL_SEGMENTS + 1 ) * ( SMALL_RINGS + 1 ) );
 	EXPECT_EQ( source.normals.size(), source.positions.size() );
 	ASSERT_EQ( source.uvSets.size(), 1u );
 	EXPECT_EQ( source.indices.size(), sphere.triangles * 3 );
@@ -185,9 +190,9 @@ TEST( LodMeshOptimizer, ExtractsLodZero )
 	EXPECT_EQ( source.locked.back(), 0 );
 }
 
-TEST( LodMeshOptimizer, ChainThresholdsFollowMeasuredError )
+TEST( LodMeshOptimizer, ChainThresholdsFollowMeasuredError ) // NOLINT(readability-function-cognitive-complexity): gtest assertion macros expand into branches
 {
-	SphereMesh const sphere;
+	const SphereMesh sphere;
 	const auto source = ExtractLodSource( sphere.mesh, sphere.buffers );
 	const auto& chain = SphereChain();
 	const float maxPixelError = ChainOptions().maxPixelError;
@@ -210,14 +215,14 @@ TEST( LodMeshOptimizer, ChainThresholdsFollowMeasuredError )
 		// The cuts lie inside the shape, so the cut LOD has the shape's error
 		const float shapeError = MeasureLodSurfaceError( source, lod.positions, lod.indices, static_cast<float>( lod.targetSize ) );
 		EXPECT_NEAR( shapeError, lod.surfaceError, lod.surfaceError * 0.1f + 0.02f );
-		target = std::max( 20u, lod.threshold / 2 );
+		target = std::max( MIN_TARGET, lod.threshold / 2 );
 	}
-	EXPECT_TRUE( chain.back().threshold <= 20 || chain.back().cutIndices.size() <= 3 * 10 );
+	EXPECT_TRUE( chain.back().threshold <= MIN_TARGET || chain.back().cutIndices.size() <= 3 * 10 );
 }
 
 TEST( LodMeshOptimizer, EveryLodRemovesAtLeastTenPercent )
 {
-	SphereMesh const sphere;
+	const SphereMesh sphere;
 	const auto& chain = SphereChain();
 	size_t previous = sphere.triangles;
 	for( const auto& lod : chain )
@@ -231,9 +236,9 @@ TEST( LodMeshOptimizer, EveryLodRemovesAtLeastTenPercent )
 	}
 }
 
-TEST( LodMeshOptimizer, ChainIsTrimmedToMaxLods )
+TEST( LodMeshOptimizer, ChainIsTrimmedToMaxLods ) // NOLINT(readability-function-cognitive-complexity): gtest assertion macros expand into branches
 {
-	SphereMesh const sphere;
+	const SphereMesh sphere;
 	const auto& full = SphereChain();
 	ASSERT_GE( full.size(), 3u );
 	std::vector<uint32_t> thresholds = { FIRST_TARGET };
@@ -257,7 +262,7 @@ TEST( LodMeshOptimizer, ChainIsTrimmedToMaxLods )
 
 TEST( LodMeshOptimizer, LockedVerticesStay )
 {
-	SphereMesh const sphere( 32, 16, true );
+	const SphereMesh sphere( 32, 16, true );
 	const auto source = ExtractLodSource( sphere.mesh, sphere.buffers );
 	const auto chain = GenerateLodShapes( source, ChainOptions( 2 ), FIRST_TARGET );
 	ASSERT_EQ( chain.size(), 1u );
@@ -275,7 +280,7 @@ TEST( LodMeshOptimizer, LockedVerticesStay )
 
 TEST( LodMeshOptimizer, EverythingLockedGivesNoLods )
 {
-	SphereMesh const sphere( 16, 8 );
+	const SphereMesh sphere( 16, 8 );
 	auto source = ExtractLodSource( sphere.mesh, sphere.buffers );
 	source.locked.assign( source.positions.size(), 1 );
 	EXPECT_TRUE( GenerateLodShapes( source, ChainOptions(), FIRST_TARGET ).empty() );

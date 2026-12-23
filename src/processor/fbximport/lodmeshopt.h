@@ -9,6 +9,9 @@
 #include "cmf/memallocator.h"
 #include "options.h"
 
+/** @brief Default target screen size of LOD1, in pixels (see GenerateLodShapes). */
+constexpr uint32_t LOD_DEFAULT_FIRST_TARGET_SIZE = 2048;
+
 /** @brief One tangent frame set of LOD0 (Tangent and Binormal elements with the same usage index). */
 struct LodTangentSet
 {
@@ -139,7 +142,7 @@ float MeasureLodSurfaceError( const LodSourceMesh& source, const std::vector<Vec
  * @param firstTargetSize Target screen size of LOD1.
  * @return LOD1 and up.
  */
-std::vector<LodShape> GenerateLodShapes( const LodSourceMesh& source, const MeshOptimizerLodOptions& options, uint32_t firstTargetSize = 2048 );
+std::vector<LodShape> GenerateLodShapes( const LodSourceMesh& source, const MeshOptimizerLodOptions& options, uint32_t firstTargetSize = LOD_DEFAULT_FIRST_TARGET_SIZE );
 
 /** @brief Generates LODs for a mesh with meshoptimizer.
  *

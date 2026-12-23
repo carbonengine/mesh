@@ -79,28 +79,39 @@ struct SimplygonAudioOcclusionMeshOptions
 void from_json( const nlohmann::json& j, SimplygonAudioOcclusionMeshOptions& p );
 void to_json( nlohmann::json& j, const SimplygonAudioOcclusionMeshOptions& p );
 
+// Defaults of MeshOptimizerRebuildOptions and MeshOptimizerLodOptions
+constexpr uint32_t DEFAULT_UV_REFIT_ITERATIONS = 20;
+constexpr float DEFAULT_NORMAL_REACH = 0.5f;
+constexpr float DEFAULT_NORMAL_SPLIT_ANGLE = 15.f;
+constexpr float DEFAULT_SPLIT_ALLOWANCE = 10.f;
+constexpr float DEFAULT_ALLOWANCE_FULL_SIZE = 160.f;
+constexpr float DEFAULT_ALLOWANCE_ZERO_SIZE = 20.f;
+constexpr uint32_t DEFAULT_MESHOPTIMIZER_MAX_LODS = 7;
+// Largest valid MeshOptimizerRebuildOptions::normalSplitAngle
+constexpr float MAX_NORMAL_SPLIT_DEGREES = 180;
+
 // How the meshoptimizer LOD method rebuilds vertex attributes (UVs, normals, tangents) of each LOD from LOD0.
 struct MeshOptimizerRebuildOptions
 {
 	// Look UVs up a hair inside the LOD triangles that share a vertex and chart, so a vertex on a chart border takes its own chart's side.
 	bool uvInsets = true;
 	// Damped least-squares steps that fit vertex UVs to LOD0's UVs sampled across each LOD triangle; 0 turns the refit off.
-	uint32_t uvRefitIterations = 20;
+	uint32_t uvRefitIterations = DEFAULT_UV_REFIT_ITERATIONS;
 	// Corner normal fix: a corner takes, of LOD0's normals within normalReach pixels in its smooth region, the one that fits its LOD triangle best,
 	// and splits the vertex where that differs from the shared normal by more than normalSplitAngle. Off: every corner takes the shared normal.
 	bool cornerNormals = true;
 	// How far (pixels at the LOD's threshold) the corner normal fix looks for a better-fitting LOD0 normal; 0 looks only inside the corner's own triangle.
-	float normalReach = 0.5f;
+	float normalReach = DEFAULT_NORMAL_REACH;
 	// Smallest angle (degrees) between a corner's normal and the shared normal that splits the vertex.
-	float normalSplitAngle = 15.f;
+	float normalSplitAngle = DEFAULT_NORMAL_SPLIT_ANGLE;
 	// Limit the vertices the corner normal splits add (largest angle first), by the LOD's threshold. Off: every split is taken.
 	bool limitNormalSplits = true;
 	// Corner normal splits may add at most this share (%) of the vertices the LOD has without them, at and above allowanceFullSize.
-	float splitAllowance = 10.f;
+	float splitAllowance = DEFAULT_SPLIT_ALLOWANCE;
 	// Screen size (px) at and above which the full splitAllowance applies; below it the allowance falls on log2 of the size.
-	float allowanceFullSize = 160.f;
+	float allowanceFullSize = DEFAULT_ALLOWANCE_FULL_SIZE;
 	// Screen size (px) at and below which no split that adds a vertex is allowed.
-	float allowanceZeroSize = 20.f;
+	float allowanceZeroSize = DEFAULT_ALLOWANCE_ZERO_SIZE;
 };
 
 void from_json( const nlohmann::json& j, MeshOptimizerRebuildOptions& p );
@@ -109,7 +120,7 @@ void to_json( nlohmann::json& j, const MeshOptimizerRebuildOptions& p );
 struct MeshOptimizerLodOptions
 {
 	// Maximum number of LODs for the mesh, including LOD0.
-	uint32_t maxLods = 7;
+	uint32_t maxLods = DEFAULT_MESHOPTIMIZER_MAX_LODS;
 	// Largest surface error in pixels a LOD may have on screen. A LOD's threshold is the screen size at which its measured error reaches this.
 	float maxPixelError = 1.f;
 	// Name of the vertex color channel containing "locked" vertex flags. If specified, vertices with a non-zero red value in this channel will be
