@@ -32,24 +32,25 @@ private:
 	mutable std::vector<std::unique_ptr<uint8_t[]>> m_decompressedSections;
 };
 
-/// Outcome of loading a cmf file
-enum class LoadResultCode : uint8_t
+/// Why a cmf file couldn't be used
+enum class LoadErrorCode : uint8_t
 {
-	Success,
 	OpenFailed,
 	ReadFailed,
 	InvalidFile,
+	// the file loaded, but can't be added as an animation source
+	HasMeshes,
+	NoAnimations,
+	ModelHasNoSkeleton,
 };
 
-/// The outcome of loading a cmf file
-struct LoadResult
+/// A cmf file that couldn't be used, and why
+struct LoadError
 {
-	LoadResultCode code{ LoadResultCode::Success };
+	LoadErrorCode code;
 	std::string filePath;
 	/// untranslated message from the OS or the cmf validation, may be empty
 	std::string detail;
-
-	[[nodiscard]] bool Succeeded() const;
 };
 
 namespace CmfContentLoader
@@ -57,8 +58,8 @@ namespace CmfContentLoader
 /**
  * @brief Loads and validates a cmf file.
  * @param filePath The file to load.
- * @param content Receives the loaded content, or nullptr on failure.
- * @return Success, or the reason loading failed.
+ * @param error Receives the reason loading failed. Only written on failure.
+ * @return The loaded content, or nullptr on failure.
  */
-LoadResult LoadContentFromFile( const std::string& filePath, std::shared_ptr<CmfContent>& content );
+std::shared_ptr<CmfContent> LoadContentFromFile( const std::string& filePath, LoadError& error );
 };

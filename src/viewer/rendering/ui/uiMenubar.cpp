@@ -20,25 +20,13 @@ void UiMenubar::Render( AppState& appState )
 					appState.cmfLoadRequest.SetValue( filePath );
 				}
 			}
-			if( appState.cmfContent.GetValue() == nullptr )
-			{
-				ImGui::BeginDisabled();
-			}
-			if( ImGui::MenuItem( "Load Animation Override" ) )
+			if( ImGui::MenuItem( "Add Animation Source...", nullptr, false, appState.CanAddAnimationSources() ) )
 			{
 				const auto* filePath = ImGui::OpenCmfFileDialog();
 				if( filePath != nullptr )
 				{
-					std::shared_ptr<CmfContent> data;
-					if( appState.LoadContent( filePath, data ).Succeeded() )
-					{
-						appState.modelState.animationOverrides.AddState( data );
-					}
+					appState.LoadAnimationSource( filePath );
 				}
-			}
-			if( appState.cmfContent.GetValue() == nullptr )
-			{
-				ImGui::EndDisabled();
 			}
 
 			ImGui::Separator();

@@ -169,6 +169,12 @@ void Application::Initialize()
 		}
 	} );
 
+	m_appState.openContentRequest.RegisterCallback( [this]( const std::vector<std::shared_ptr<CmfContent>>& contents, AppState& ) {
+		OpenAnimationFiles( contents );
+		// don't keep the files alive after they are opened
+		m_appState.openContentRequest.SetValueNoCallback( {} );
+	} );
+
 	// the menu fires this with ForceSetValue, so the value itself means nothing
 	m_appState.resetLayout.RegisterCallback( [this]( bool, AppState& ) {
 		glfwRestoreWindow( m_window );
@@ -292,41 +298,64 @@ void Application::LoadCmfFiles( const std::vector<std::string>& paths )
 	std::vector<std::shared_ptr<CmfContent>> loaded;
 	for( const auto& path : paths )
 	{
-		std::shared_ptr<CmfContent> data;
 		// failures are recorded in failedLoads, keep going with the other files
-		if( m_appState.LoadContent( path, data ).Succeeded() )
+		auto data = m_appState.LoadContent( path );
+		if( data != nullptr )
 		{
-			loaded.push_back( data );
+			loaded.push_back( std::move( data ) );
 		}
 	}
 
-	// apply models before animation/pose files so the animations have a model to attach to,
-	// whatever order the files were given in
-	std::stable_partition( loaded.begin(), loaded.end(), []( const std::shared_ptr<CmfContent>& data ) {
+	// apply models before animation files so the animations have a model to attach to, whatever order the files were given in
+	const auto firstAnimationFile = std::stable_partition( loaded.begin(), loaded.end(), []( const std::shared_ptr<CmfContent>& data ) {
 		return !data->m_cmfData->meshes.empty();
 	} );
-	for( const auto& data : loaded )
+	const std::vector<std::shared_ptr<CmfContent>> models( loaded.begin(), firstAnimationFile );
+	std::vector<std::shared_ptr<CmfContent>> animationFiles( firstAnimationFile, loaded.end() );
+
+	if( models.empty() )
 	{
-		ApplyCmfContent( data );
+		if( m_appState.cmfContent.GetValue() != nullptr && !animationFiles.empty() )
+		{
+			// only animation files while a model is loaded: the ui asks whether to add them to the model or replace it
+			m_appState.pendingAnimationFiles = std::move( animationFiles );
+		}
+		else
+		{
+			OpenAnimationFiles( animationFiles );
+		}
+		return;
+	}
+
+	for( const auto& model : models )
+	{
+		ApplyModel( model );
+	}
+	for( const auto& animationFile : animationFiles )
+	{
+		m_appState.AddAnimationSource( animationFile );
 	}
 }
 
-void Application::ApplyCmfContent( const std::shared_ptr<CmfContent>& data )
+void Application::ApplyModel( const std::shared_ptr<CmfContent>& data )
 {
-	const std::string& path = data->m_filePath;
+	Log::Info( "Applying model file %s", data->m_filePath.c_str() ); // NOLINT(cppcoreguidelines-pro-type-vararg) the log API is variadic
+	// release the old model before its state is reset, the callbacks of its renderables point into that state
+	m_sceneRenderer->ReleaseModel();
+	m_appState.InitializeState( data );
+	m_sceneRenderer->SetData( data, m_appState );
+}
 
-	// check if we are loading a full model or an animation/pose file
-	auto currentData = m_appState.cmfContent.GetValue();
-	if( currentData != nullptr && data->m_cmfData->meshes.empty() )
+void Application::OpenAnimationFiles( const std::vector<std::shared_ptr<CmfContent>>& animationFiles )
+{
+	if( animationFiles.empty() )
 	{
-		Log::Info( "Applying animation/pose file %s", path.c_str() );
-		m_appState.modelState.animationOverrides.AddState( data );
+		return;
 	}
-	else
+	ApplyModel( animationFiles.front() );
+	for( auto it = std::next( animationFiles.begin() ); it != animationFiles.end(); ++it )
 	{
-		Log::Info( "Applying model file %s", path.c_str() );
-		m_appState.modelState.activeAnimationOwner.SetValue( data );
-		m_sceneRenderer->SetData( data, m_appState );
+		m_appState.AddAnimationSource( *it );
 	}
 }
 

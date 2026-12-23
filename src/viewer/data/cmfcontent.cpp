@@ -21,17 +21,10 @@ inline errno_t fopen_s( FILE** stream, char const* fileName, char const* mode )
 }
 #endif
 
-
-bool LoadResult::Succeeded() const
-{
-	return code == LoadResultCode::Success;
-}
-
 namespace CmfContentLoader
 {
-LoadResult LoadContentFromFile( const std::string& filePath, std::shared_ptr<CmfContent>& content )
+std::shared_ptr<CmfContent> LoadContentFromFile( const std::string& filePath, LoadError& error )
 {
-	content.reset();
 	Log::Info( "Loading cmf file: %s", filePath.c_str() );
 
 	// read the file and create a CmfContent object
@@ -43,7 +36,8 @@ LoadResult LoadContentFromFile( const std::string& filePath, std::shared_ptr<Cmf
 
 	if( !file )
 	{
-		return { LoadResultCode::OpenFailed, filePath, std::generic_category().message( openError ) };
+		error = { LoadErrorCode::OpenFailed, filePath, std::generic_category().message( openError ) };
+		return nullptr;
 	}
 
 	fseek( file, 0, SEEK_END );
@@ -54,19 +48,20 @@ LoadResult LoadContentFromFile( const std::string& filePath, std::shared_ptr<Cmf
 	if( bytesRead != fileSize )
 	{
 		fclose( file );
-		return { LoadResultCode::ReadFailed, filePath, "" };
+		error = { LoadErrorCode::ReadFailed, filePath, "" };
+		return nullptr;
 	}
 	fclose( file );
 
 	auto validationResult = cmf::ValidateFile( fileData.data(), fileData.size(), { true, true, true } );
 	if( !validationResult )
 	{
-		return { LoadResultCode::InvalidFile, filePath, validationResult.error };
+		error = { LoadErrorCode::InvalidFile, filePath, validationResult.error };
+		return nullptr;
 	}
 
 	// cast the data to m_cmfModel
-	content = std::make_shared<CmfContent>( fileData, filePath );
-	return { LoadResultCode::Success, filePath, "" };
+	return std::make_shared<CmfContent>( fileData, filePath );
 }
 };
 

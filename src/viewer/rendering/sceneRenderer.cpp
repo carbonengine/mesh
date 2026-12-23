@@ -15,6 +15,9 @@ const std::vector<std::string> DEFAULT_SHADER_ORDER{
 	"Packed Normal Legacy",
 	"Face Normal"
 };
+
+/// grey level of the viewport background
+const float CLEAR_COLOR = 0.25f;
 }
 
 SceneRenderer::SceneRenderer( std::shared_ptr<Renderer> renderer ) :
@@ -55,7 +58,7 @@ VkResult SceneRenderer::Initialize( AppState& state )
 	m_graphicsCommandBuffer.SetRenderSize( width, height );
 	m_graphicsCommandBuffer.SetRenderOffset( 0, 0 );
 	m_graphicsCommandBuffer.SetClearDepth( 1.0f );
-	m_graphicsCommandBuffer.SetClearColor( 0.25f, 0.25f, 0.25f );
+	m_graphicsCommandBuffer.SetClearColor( CLEAR_COLOR, CLEAR_COLOR, CLEAR_COLOR );
 
 	// only clear depth so we can render bones inside of meshes etc.
 	m_depthLessDebugCommandBuffer.SetRenderSize( width, height );
@@ -118,7 +121,6 @@ void SceneRenderer::Render( const AppState& state, const Camera& camera )
 void SceneRenderer::SetData( std::shared_ptr<CmfContent> data, AppState& appState )
 {
 	ReleaseModel();
-	appState.InitializeState( data );
 
 	if( data == nullptr )
 	{
@@ -141,17 +143,10 @@ void SceneRenderer::SetData( std::shared_ptr<CmfContent> data, AppState& appStat
 	std::vector<std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>> shaders = ShaderCache::GetAvailableShaders( availableVertexElements );
 	if( !shaders.empty() )
 	{
-		// match on the shader name and the usages and usage indices it reads. Don't compare the whole declaration: the vertex layout
-		// (types, offsets, stride) differs between models, and the label differs too ("Color" when a model has one color set,
-		// "Color 0" when it has several). The new model must use its own declaration.
+		// the new model must use its own declaration of the shader
 		const auto& previousShader = viewState.activeShader.GetValue();
-		const auto& previousElements = previousShader.second.vertexDeclarations;
-		auto matchingShaderIt = std::find_if( shaders.begin(), shaders.end(), [&previousShader, &previousElements]( const auto& shaderNameAndDeclarations ) {
-			const auto& elements = shaderNameAndDeclarations.second.vertexDeclarations;
-			return shaderNameAndDeclarations.first == previousShader.first &&
-				std::equal( elements.begin(), elements.end(), previousElements.begin(), previousElements.end(), []( const cmf::VertexElement& a, const cmf::VertexElement& b ) {
-					   return a.usage == b.usage && a.usageIndex == b.usageIndex;
-				   } );
+		auto matchingShaderIt = std::find_if( shaders.begin(), shaders.end(), [&previousShader]( const auto& shader ) {
+			return ShaderCache::IsSameShader( shader, previousShader );
 		} );
 		if( matchingShaderIt == shaders.end() )
 		{

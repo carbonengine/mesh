@@ -19,7 +19,7 @@ private:
 	void RenderMorphList( const cmf::Mesh& mesh, MeshState& meshState );
 	void RenderAreaList( const cmf::Mesh& mesh, MeshState& meshState );
 	void RenderSkeletonList( AppState& appState );
-	void RenderAnimationOverrideList( AppState& appState );
+	static void RenderAnimationSourceList( AppState& appState );
 
 	ImGuiTextFilter m_morphFilter;
 	ImGuiCond m_layoutCond{ ImGuiCond_FirstUseEver };

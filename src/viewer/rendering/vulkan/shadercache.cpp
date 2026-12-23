@@ -330,6 +330,16 @@ std::vector<std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>>
 	return result;
 }
 
+bool ShaderCache::IsSameShader( const std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>& a, const std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>& b )
+{
+	const auto& elementsA = a.second.vertexDeclarations;
+	const auto& elementsB = b.second.vertexDeclarations;
+	return a.first == b.first &&
+		std::equal( elementsA.begin(), elementsA.end(), elementsB.begin(), elementsB.end(), []( const cmf::VertexElement& elementA, const cmf::VertexElement& elementB ) {
+			   return elementA.usage == elementB.usage && elementA.usageIndex == elementB.usageIndex;
+		   } );
+}
+
 void ShaderCache::GenerateVertexDescriptions( std::string shaderName, const std::vector<cmf::VertexElement>& availableVertexElements, std::vector<VkVertexInputAttributeDescription>* outAttributeDescriptions )
 {
 	outAttributeDescriptions->clear();

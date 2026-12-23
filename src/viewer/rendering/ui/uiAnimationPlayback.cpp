@@ -68,15 +68,15 @@ void UIAnimationPlayback::Render( AppState& appState )
 		// animation selection
 		std::vector<std::string> animationNames;
 		std::vector<float> animationDuration;
-		const auto& activeAnimationOwner = appState.modelState.activeAnimationOwner.GetValue();
+		const auto& activeAnimationSource = appState.modelState.activeAnimationSource.GetValue();
 		int32_t selectedAnimationIndex = -1;
 
-		if( activeAnimationOwner != nullptr && !activeAnimationOwner->m_cmfData->animations.empty() )
+		if( activeAnimationSource != nullptr && !activeAnimationSource->m_cmfData->animations.empty() )
 		{
 			// add the rest pose
 			animationNames.push_back( "Rest Pose" );
 			animationDuration.push_back( 0.0f );
-			const auto& animations = activeAnimationOwner->m_cmfData->animations;
+			const auto& animations = activeAnimationSource->m_cmfData->animations;
 			std::for_each( animations.begin(), animations.end(), [&animationNames, &animationDuration]( const cmf::Animation& animation ) {
 				animationDuration.push_back( animation.duration );
 				animationNames.push_back( cmf::ToStdString( animation.name ) );
@@ -133,9 +133,9 @@ void UIAnimationPlayback::Render( AppState& appState )
 
 		// the selected animation, nullptr for the rest pose
 		const cmf::Animation* selectedAnimation = nullptr;
-		if( activeAnimationOwner != nullptr && selectedAnimationIndex > 0 )
+		if( activeAnimationSource != nullptr && selectedAnimationIndex > 0 )
 		{
-			selectedAnimation = &activeAnimationOwner->m_cmfData->animations[selectedAnimationIndex - 1];
+			selectedAnimation = &activeAnimationSource->m_cmfData->animations[selectedAnimationIndex - 1];
 		}
 
 		// step to the previous keyframe, stepping pauses playback and holding the button keeps stepping

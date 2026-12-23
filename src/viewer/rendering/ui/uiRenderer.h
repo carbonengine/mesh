@@ -26,6 +26,9 @@ public:
 
 private:
 	void SetupPopupWindows( AppState& appState );
+	static void SetupFailedLoadsPopup( AppState& appState );
+	/// Asks whether animation files opened while a model is loaded are added to it or replace it
+	static void SetupAnimationFilesPopup( AppState& appState );
 	void UpdateInputs( AppState& state );
 	void ApplyUiScale( float scale );
 	/// Adds the default font with the Font Awesome icons merged in, once at their base size

@@ -57,6 +57,17 @@ public:
 	static VkResult CreateGraphicsPipeline( const Renderer* renderer, std::string shaderName, GraphicsEffectTypes::Config config, VkPipelineLayout pipelineLayout, VkPipeline* outPipeline );
 	static VkResult CreateComputePipeline( const Renderer* renderer, std::string shaderName, VkPipelineLayout pipelineLayout, VkPipeline* outPipeline );
 	static std::vector<std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>> GetAvailableShaders( const std::vector<cmf::VertexElement>& availableVertexElements );
+	/**
+	 * @brief Whether two shaders from GetAvailableShaders are the same visualization, even when they come from different models.
+	 *
+	 * Compares the shader name and the usage and usage index of each vertex element it reads. The rest of the declaration is not
+	 * compared: the vertex layout (types, offsets, stride) differs between models, and so does the name addition ("Color" when a
+	 * model has one color set, "Color 0" when it has several).
+	 * @param a A shader name and its input declaration.
+	 * @param b A shader name and its input declaration.
+	 * @return Whether a and b are the same visualization.
+	 */
+	static bool IsSameShader( const std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>& a, const std::pair<std::string, GraphicsEffectTypes::ShaderInputDeclaration>& b );
 
 private:
 	static void GenerateVertexDescriptions( std::string shaderName, const std::vector<cmf::VertexElement>& availableVertexElements, std::vector<VkVertexInputAttributeDescription>* outAttributeDescriptions );

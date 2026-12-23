@@ -145,7 +145,9 @@ struct MeshState
 /**
  * @brief View settings that are kept when a new model is loaded.
  *
- * ViewState is never reset. When a model is loaded, SceneRenderer::SetData overwrites the values that don't apply to the new model.
+ * ViewState is never reset. The General section writes the user's model wide choices here when they are made, and the meshes of a
+ * newly loaded model start from them. Per mesh toggles don't change it. When a model is loaded, SceneRenderer::SetData overwrites
+ * the values that don't apply to the new model.
  * Only objects that live as long as the AppState (such as SceneRenderer) may register callbacks here,
  * renderables of a model read the values instead.
  */
@@ -162,7 +164,7 @@ struct ViewState
 	bool wireframeOverlay{ false };
 	bool audioOcclusionMesh{ false };
 
-	/// usage indices of the normals, tangents and binormals that the General section turned on for all meshes
+	/// usage indices of the normals, tangents and binormals that the General section last turned on for all meshes
 	std::set<uint32_t> visibleNormals;
 	std::set<uint32_t> visibleTangents;
 	std::set<uint32_t> visibleBinormals;
@@ -187,8 +189,10 @@ struct ModelState
 	State<std::string> currentAnimation{ "" };
 	State<float> currentAnimationTime{ 0.0f };
 
-	State<std::shared_ptr<CmfContent>> activeAnimationOwner{ nullptr };
-	StateCollection<std::shared_ptr<CmfContent>> animationOverrides{ nullptr };
+	/// the file whose animations play: the model itself or one of the animation sources
+	State<std::shared_ptr<CmfContent>> activeAnimationSource{ nullptr };
+	/// animation files added to the model, see AppState::AddAnimationSource
+	StateCollection<std::shared_ptr<CmfContent>> animationSources{ nullptr };
 	StateCollection<uint32_t> selectedBones{ 0xFF };
 
 	void CallCallbacks( AppState& appState )
@@ -197,8 +201,8 @@ struct ModelState
 		availableShaders.CallCallbacks( appState );
 		currentAnimation.CallCallbacks( appState );
 		currentAnimationTime.CallCallbacks( appState );
-		activeAnimationOwner.CallCallbacks( appState );
-		animationOverrides.CallCallbacks( appState );
+		activeAnimationSource.CallCallbacks( appState );
+		animationSources.CallCallbacks( appState );
 		selectedBones.CallCallbacks( appState );
 	}
 };
@@ -227,7 +231,11 @@ struct AppState
 	// requests from ui to load cmf data
 	State<std::string> cmfLoadRequest{ "" };
 	/// failed loads that the user has not dismissed yet
-	std::vector<LoadResult> failedLoads;
+	std::vector<LoadError> failedLoads;
+	/// animation files opened while a model is loaded, waiting for the user to append them or replace the model with them
+	std::vector<std::shared_ptr<CmfContent>> pendingAnimationFiles;
+	/// already loaded files to open in place of the model, fired with ForceSetValue: the first is opened and the others are added to it as animation sources
+	State<std::vector<std::shared_ptr<CmfContent>>> openContentRequest{ {} };
 
 	State<bool> exitRequested{ false };
 	State<bool> showUi{ true };
@@ -245,19 +253,30 @@ struct AppState
 	/**
 	 * @brief Sets up the state for a newly loaded model.
 	 *
-	 * Remembers the display settings of the current model in the view state, resets the model state and sets data as the cmf content.
+	 * Resets the model state and sets data as the cmf content. The view state is kept.
 	 */
 	void InitializeState( std::shared_ptr<CmfContent> data );
 
-	/// Counts the meshes of the current model that have an audio occlusion mesh, only those that show it when visibleOnly is set.
-	[[nodiscard]] uint32_t CountAudioOcclusionMeshes( bool visibleOnly ) const;
+	/**
+	 * @brief Loads a cmf file without applying it.
+	 * @param filePath The file to load.
+	 * @return The loaded content, or nullptr when loading failed. Failures are added to failedLoads.
+	 */
+	std::shared_ptr<CmfContent> LoadContent( const std::string& filePath );
 
-	/// Loads a cmf file into content without applying it. On failure content is nullptr and the result is added to failedLoads.
-	LoadResult LoadContent( const std::string& filePath, std::shared_ptr<CmfContent>& content );
+	/// Whether animation sources can be added: a model is loaded and it has a skeleton.
+	[[nodiscard]] bool CanAddAnimationSources() const;
 
-private:
-	/// Remembers the per mesh display settings of the current model in the view state: a setting counts as on when every mesh it applies to has it on.
-	void StoreViewSettings();
+	/**
+	 * @brief Adds an animation file as an animation source and makes it the active one.
+	 *
+	 * A file that is already in the list is made active again. The file is rejected, and added to failedLoads, when the model has no
+	 * skeleton, or when the file has meshes or no animations.
+	 * @return Whether the file is now the active animation source.
+	 */
+	bool AddAnimationSource( const std::shared_ptr<CmfContent>& data );
+	/// Loads a cmf file and adds it with AddAnimationSource. Failures are added to failedLoads.
+	void LoadAnimationSource( const std::string& filePath );
 };
 
 

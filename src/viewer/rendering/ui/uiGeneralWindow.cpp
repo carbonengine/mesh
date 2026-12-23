@@ -8,14 +8,44 @@
 #include <filesystem>
 #include <iterator>
 #include <imgui.h>
+#include <set>
 
 #include "uiCustomWidgets.h"
+#include "../vulkan/shadercache.h"
 
 // ImGui is using a lot of variadic functions for text formatting, so we disable the cppcoreguidelines-pro-type-vararg lint for this file
 // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg)
 
 namespace
 {
+/// The button that adds an animation source from a cmf file, disabled when the model can't take one
+void RenderAddAnimationSourceButton( AppState& appState )
+{
+	const auto& data = appState.cmfContent.GetValue();
+	ImGui::BeginDisabled( !appState.CanAddAnimationSources() );
+	if( ImGui::Button( "+", ImVec2( ImGui::GetContentRegionAvail().x, UiConsts::ButtonHeight() ) ) )
+	{
+		const auto* path = ImGui::OpenCmfFileDialog();
+		if( path != nullptr )
+		{
+			appState.LoadAnimationSource( path );
+		}
+	}
+	ImGui::EndDisabled();
+	if( data == nullptr )
+	{
+		ImGui::SetItemTooltip( "Adds an animation source from a cmf file. Disabled because no data is loaded." );
+	}
+	else if( data->m_cmfData->skeletons.empty() )
+	{
+		ImGui::SetItemTooltip( "Adds an animation source from a cmf file. Disabled since model has no skeletons." );
+	}
+	else
+	{
+		ImGui::SetItemTooltip( "Adds an animation source from a cmf file." );
+	}
+}
+
 template <typename Callable>
 void SetupAttribute( const char* name, const char* tooltip, bool disabled, Callable constructor )
 {
@@ -227,6 +257,24 @@ void SetAxisStateForMeshes( StateCollection<MeshState>& meshStates, uint32_t ind
 		}
 	}
 }
+
+/**
+ * @brief Remembers whether the General section turned an axis usage index on or off, so the next model starts with it.
+ * @param visibleIndices The view state usage indices of the axis.
+ * @param index The usage index that was toggled.
+ * @param checked Whether it was turned on.
+ */
+void RememberAxisState( std::set<uint32_t>& visibleIndices, uint32_t index, bool checked )
+{
+	if( checked )
+	{
+		visibleIndices.insert( index );
+	}
+	else
+	{
+		visibleIndices.erase( index );
+	}
+}
 }
 
 void UIGeneralWindow::ResetLayout()
@@ -250,7 +298,7 @@ void UIGeneralWindow::Render( AppState& appState, float marginTop, float marginB
 	RenderGeneralInfo( appState );
 	RenderMeshList( appState );
 	RenderSkeletonList( appState );
-	RenderAnimationOverrideList( appState );
+	RenderAnimationSourceList( appState );
 	ImGui::End();
 }
 
@@ -262,6 +310,8 @@ void UIGeneralWindow::RenderGeneralInfo( AppState& appState )
 	uint32_t vertexCount = 0;
 	uint32_t indexCount = 0;
 	size_t maxLod = 0;
+	uint32_t audioOcclusionMeshCount = 0;
+	uint32_t visibleAudioOcclusionMeshCount = 0;
 	std::vector<std::string> lodNames{ "Auto" };
 	if( data )
 	{
@@ -279,6 +329,14 @@ void UIGeneralWindow::RenderGeneralInfo( AppState& appState )
 			vertexCount += cmf::GetStreamElementCount( lod.vb );
 			indexCount += cmf::GetStreamElementCount( lod.ib );
 			maxLod = std::max( maxLod, mesh.lods.size() );
+			if( !mesh.audioOcclusionMesh.vertices.empty() )
+			{
+				++audioOcclusionMeshCount;
+				if( meshState.audioOcclusionMesh.GetValue() )
+				{
+					++visibleAudioOcclusionMeshCount;
+				}
+			}
 		}
 
 		for( size_t i = 0; i < maxLod; ++i )
@@ -319,8 +377,8 @@ void UIGeneralWindow::RenderGeneralInfo( AppState& appState )
 
 			// find the index of the active shader in the available shaders list
 			const auto& activeShader = appState.viewState.activeShader.GetValue();
-			const auto& foundActiveShader = std::find_if( availableShaders.begin(), availableShaders.end(), [&activeShader]( const auto& pair ) {
-				return pair.first == activeShader.first && pair.second == activeShader.second;
+			const auto& foundActiveShader = std::find_if( availableShaders.begin(), availableShaders.end(), [&activeShader]( const auto& shader ) {
+				return ShaderCache::IsSameShader( shader, activeShader );
 			} );
 
 			int32_t activeShaderIndex = static_cast<int32_t>( std::distance( availableShaders.begin(), foundActiveShader ) );
@@ -362,19 +420,22 @@ void UIGeneralWindow::RenderGeneralInfo( AppState& appState )
 			ImGui::CheckBoxTriStateValue checkedState = ImGui::GetCheckedStatus( checkedCount, static_cast<uint32_t>( appState.modelState.meshes.size() ) );
 			if( ImGui::CheckBoxTristate( "##wireframecheckbox", &checkedState ) )
 			{
-				std::for_each( appState.modelState.meshes.begin(), appState.modelState.meshes.end(), [checkedState]( State<MeshState>& state ) {
-					state.GetValue().wireframeOverlay.SetValue( checkedState == ImGui::CheckBoxTriStateValue::CHECKED );
+				const bool enabled = checkedState == ImGui::CheckBoxTriStateValue::CHECKED;
+				appState.viewState.wireframeOverlay = enabled;
+				std::for_each( appState.modelState.meshes.begin(), appState.modelState.meshes.end(), [enabled]( State<MeshState>& state ) {
+					state.GetValue().wireframeOverlay.SetValue( enabled );
 				} );
 			}
 		} );
 
-		const uint32_t audioOcclusionMeshCount = appState.CountAudioOcclusionMeshes( false );
 		SetupAttribute( "Audio Occlusion Mesh", "Audio occlusion mesh for all meshes", audioOcclusionMeshCount == 0, [&]() {
-			ImGui::CheckBoxTriStateValue checkedState = ImGui::GetCheckedStatus( appState.CountAudioOcclusionMeshes( true ), audioOcclusionMeshCount );
+			ImGui::CheckBoxTriStateValue checkedState = ImGui::GetCheckedStatus( visibleAudioOcclusionMeshCount, audioOcclusionMeshCount );
 			if( ImGui::CheckBoxTristate( "##audioocclusioncheckbox", &checkedState ) )
 			{
-				std::for_each( appState.modelState.meshes.begin(), appState.modelState.meshes.end(), [checkedState]( State<MeshState>& state ) {
-					state.GetValue().audioOcclusionMesh.SetValue( checkedState == ImGui::CheckBoxTriStateValue::CHECKED );
+				const bool enabled = checkedState == ImGui::CheckBoxTriStateValue::CHECKED;
+				appState.viewState.audioOcclusionMesh = enabled;
+				std::for_each( appState.modelState.meshes.begin(), appState.modelState.meshes.end(), [enabled]( State<MeshState>& state ) {
+					state.GetValue().audioOcclusionMesh.SetValue( enabled );
 				} );
 			}
 		} );
@@ -390,18 +451,21 @@ void UIGeneralWindow::RenderGeneralInfo( AppState& appState )
 		} );
 
 		SetupModelAxisRow( normalCheckboxes, "Normals", [&appState]( bool checked, uint32_t index ) {
+			RememberAxisState( appState.viewState.visibleNormals, index, checked );
 			SetAxisStateForMeshes( appState.modelState.meshes, index, checked, []( MeshState& meshState ) -> auto& {
 				return meshState.showVertexNormals;
 			} );
 		} );
 
 		SetupModelAxisRow( tangentCheckboxes, "Tangents", [&appState]( bool checked, uint32_t index ) {
+			RememberAxisState( appState.viewState.visibleTangents, index, checked );
 			SetAxisStateForMeshes( appState.modelState.meshes, index, checked, []( MeshState& meshState ) -> auto& {
 				return meshState.showVertexTangents;
 			} );
 		} );
 
 		SetupModelAxisRow( binormalCheckboxes, "Binormals", [&appState]( bool checked, uint32_t index ) {
+			RememberAxisState( appState.viewState.visibleBinormals, index, checked );
 			SetAxisStateForMeshes( appState.modelState.meshes, index, checked, []( MeshState& meshState ) -> auto& {
 				return meshState.showVertexBinormals;
 			} );
@@ -447,10 +511,9 @@ void UIGeneralWindow::RenderMeshInfo( const cmf::Mesh& mesh, MeshState& meshStat
 			ImGui::TableSetupColumn( "", ImGuiTableColumnFlags_WidthFixed );
 			ImGui::TableSetupColumn( "", ImGuiTableColumnFlags_WidthStretch );
 			ImGui::TableNextRow();
-
 			SetupAttribute( "Lod", "The current lod", true, [&]() { ImGui::Text( "%u", meshState.activeLod.GetValue() ); } );
 			SetupAttribute( "Screen Size", "The current screen size", true, [&]() {
-				float screenSize = meshState.meshScreenSize.GetValue();
+				const float screenSize = meshState.meshScreenSize.GetValue();
 				if( screenSize == std::numeric_limits<float>::max() )
 				{
 					ImGui::Text( "inf px" );
@@ -711,63 +774,35 @@ void UIGeneralWindow::RenderSkeletonList( AppState& appState )
 	}
 }
 
-void UIGeneralWindow::RenderAnimationOverrideList( AppState& appState )
+void UIGeneralWindow::RenderAnimationSourceList( AppState& appState )
 {
-	ImGui::SeparatorText( "Animation Owners" );
+	ImGui::SeparatorText( "Animation Sources" );
+
+	RenderAddAnimationSourceButton( appState );
 
 	const auto& data = appState.cmfContent.GetValue();
-	bool disabled = data == nullptr || data->m_cmfData->skeletons.empty();
-	ImGui::BeginDisabled( disabled );
-
-	//  button to add an animation owner from a cmf file
-	if( ImGui::Button( "+", ImVec2( ImGui::GetContentRegionAvail().x, UiConsts::ButtonHeight() ) ) )
-	{
-		auto* path = ImGui::OpenCmfFileDialog();
-		if( path != nullptr )
-		{
-			std::shared_ptr<CmfContent> data;
-			if( appState.LoadContent( path, data ).Succeeded() )
-			{
-				appState.modelState.animationOverrides.AddState( data );
-				appState.modelState.activeAnimationOwner.SetValue( data );
-			}
-		}
-	}
-	if( data == nullptr )
-	{
-		ImGui::SetItemTooltip( "Adds an animation owner from a cmf file. Disabled because no data is loaded." );
-	}
-	else if( data->m_cmfData->skeletons.empty() )
-	{
-		ImGui::SetItemTooltip( "Adds an animation owner from a cmf file. Disabled since model has no skeletons." );
-	}
-	else
-	{
-		ImGui::SetItemTooltip( "Adds an animation owner from a cmf file." );
-	}
+	ImGui::BeginDisabled( !appState.CanAddAnimationSources() );
 
 	std::vector<std::shared_ptr<CmfContent>> allModels{};
 	if( data )
 	{
-		allModels.reserve( appState.modelState.animationOverrides.size() + 1 );
+		allModels.reserve( appState.modelState.animationSources.size() + 1 );
 		allModels.push_back( data );
 	}
-	std::transform( appState.modelState.animationOverrides.begin(), appState.modelState.animationOverrides.end(), std::back_inserter( allModels ), []( const auto& state ) { return state.GetValue(); } );
-
-	const auto& skeletonOwners = appState.modelState.animationOverrides;
+	std::transform( appState.modelState.animationSources.begin(), appState.modelState.animationSources.end(), std::back_inserter( allModels ), []( const auto& state ) { return state.GetValue(); } );
 
 	uint32_t index = 0;
-	for( auto& animationOwner : allModels )
+	for( auto& animationSource : allModels )
 	{
-		auto name = std::filesystem::path( animationOwner->m_filePath ).filename().string();
+		auto name = std::filesystem::path( animationSource->m_filePath ).filename().string();
 		if( index == 0 )
 		{
 			name += " (model)";
 		}
 
-		if( ImGui::RadioButton( name.c_str(), appState.modelState.activeAnimationOwner.GetValue() == animationOwner ) )
+		if( ImGui::RadioButton( name.c_str(), appState.modelState.activeAnimationSource.GetValue() == animationSource ) )
 		{
-			appState.modelState.activeAnimationOwner.SetValue( animationOwner );
+			appState.modelState.activeAnimationSource.SetValue( animationSource );
 		}
 
 		if( ImGui::BeginItemTooltip() )
@@ -778,10 +813,10 @@ void UIGeneralWindow::RenderAnimationOverrideList( AppState& appState )
 			}
 			else
 			{
-				ImGui::Text( "Animation owner from %s", animationOwner->m_filePath.c_str() );
+				ImGui::Text( "Animation source from %s", animationSource->m_filePath.c_str() );
 			}
 			ImGui::Text( "Skeletons" );
-			for( const auto& skeleton : animationOwner->m_cmfData->skeletons )
+			for( const auto& skeleton : animationSource->m_cmfData->skeletons )
 			{
 				ImGui::BulletText( "%s has %zu bones", cmf::ToStdString( skeleton.name ).c_str(), skeleton.bones.size() );
 			}
@@ -794,11 +829,11 @@ void UIGeneralWindow::RenderAnimationOverrideList( AppState& appState )
 			std::string label = "-##" + std::to_string( index );
 			if( ImGui::Button( label.c_str() ) )
 			{
-				appState.modelState.animationOverrides.RemoveAt( index - 1 );
+				appState.modelState.animationSources.RemoveAt( index - 1 );
 
-				if( appState.modelState.activeAnimationOwner.GetValue() == animationOwner )
+				if( appState.modelState.activeAnimationSource.GetValue() == animationSource )
 				{
-					appState.modelState.activeAnimationOwner.SetValue( appState.cmfContent.GetValue() );
+					appState.modelState.activeAnimationSource.SetValue( appState.cmfContent.GetValue() );
 				}
 			}
 			ImGui::SetItemTooltip( "Removes %s ", name.c_str() );

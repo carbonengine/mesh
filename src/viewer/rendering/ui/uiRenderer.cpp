@@ -3,6 +3,7 @@
 #include "uiRenderer.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <faBinary.h>
 #include <faLookup.h>
 #include <imgui_impl_glfw.h>
@@ -19,18 +20,22 @@
 
 namespace
 {
-const char* GetLoadResultText( LoadResultCode code )
+const char* GetLoadErrorText( LoadErrorCode code )
 {
 	switch( code )
 	{
-	case LoadResultCode::Success:
-		return "Loaded";
-	case LoadResultCode::OpenFailed:
+	case LoadErrorCode::OpenFailed:
 		return "Could not open the file";
-	case LoadResultCode::ReadFailed:
+	case LoadErrorCode::ReadFailed:
 		return "Could not read the file";
-	case LoadResultCode::InvalidFile:
+	case LoadErrorCode::InvalidFile:
 		return "Not a valid CMF file";
+	case LoadErrorCode::HasMeshes:
+		return "Has meshes, so it can't be added as an animation source";
+	case LoadErrorCode::NoAnimations:
+		return "Has no animations";
+	case LoadErrorCode::ModelHasNoSkeleton:
+		return "The loaded model has no skeleton to animate";
 	}
 	return "Unknown error";
 }
@@ -208,11 +213,19 @@ void UIRenderer::SetupUi( AppState& appState )
 
 void UIRenderer::SetupPopupWindows( AppState& appState )
 {
-	if( appState.failedLoads.empty() )
+	// one modal at a time: first the files that failed, then the question about the animation files that loaded
+	if( !appState.failedLoads.empty() )
 	{
-		return;
+		SetupFailedLoadsPopup( appState );
 	}
+	else if( !appState.pendingAnimationFiles.empty() )
+	{
+		SetupAnimationFilesPopup( appState );
+	}
+}
 
+void UIRenderer::SetupFailedLoadsPopup( AppState& appState )
+{
 	const char* const popupName = "Failed to load";
 	const ImVec2 centerPivot( 0.5f, 0.5f );
 	const float wrapWidth = UiConsts::Scaled( 500.0f );
@@ -233,7 +246,7 @@ void UIRenderer::SetupPopupWindows( AppState& appState )
 		for( const auto& failedLoad : appState.failedLoads )
 		{
 			ImGui::TextUnformatted( failedLoad.filePath.c_str() );
-			const char* errorText = GetLoadResultText( failedLoad.code );
+			const char* errorText = GetLoadErrorText( failedLoad.code );
 			if( failedLoad.detail.empty() )
 			{
 				ImGui::TextDisabled( "%s", errorText );
@@ -259,6 +272,71 @@ void UIRenderer::SetupPopupWindows( AppState& appState )
 	if( !open )
 	{
 		appState.failedLoads.clear();
+	}
+}
+
+void UIRenderer::SetupAnimationFilesPopup( AppState& appState )
+{
+	const char* const popupName = "Animation files";
+	const ImVec2 centerPivot( 0.5f, 0.5f );
+	if( !ImGui::IsPopupOpen( popupName ) )
+	{
+		ImGui::OpenPopup( popupName );
+	}
+
+	const ImGuiViewport* viewport = ImGui::GetMainViewport();
+	ImGui::SetNextWindowPos( viewport->GetCenter(), ImGuiCond_Appearing, centerPivot );
+
+	// set to false by ImGui when the close button is pressed, which cancels
+	bool open = true;
+	if( ImGui::BeginPopupModal( popupName, &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse ) )
+	{
+		const auto content = appState.cmfContent.GetValue();
+		const std::string modelName = content != nullptr ? std::filesystem::path( content->m_filePath ).filename().string() : "the model";
+		ImGui::Text( "Add these files to %s as animation sources, or open them in its place?", modelName.c_str() );
+		for( const auto& animationFile : appState.pendingAnimationFiles )
+		{
+			ImGui::BulletText( "%s", std::filesystem::path( animationFile->m_filePath ).filename().string().c_str() );
+		}
+		ImGui::Spacing();
+
+		const ImVec2 buttonSize( UiConsts::Scaled( 100.0f ), UiConsts::Scaled( 24.0f ) );
+		ImGui::BeginDisabled( !appState.CanAddAnimationSources() );
+		if( ImGui::Button( "Append", buttonSize ) )
+		{
+			for( const auto& animationFile : appState.pendingAnimationFiles )
+			{
+				appState.AddAnimationSource( animationFile );
+			}
+			open = false;
+		}
+		ImGui::EndDisabled();
+		ImGui::SetItemTooltip( appState.CanAddAnimationSources() ? "Adds the files to the model as animation sources" : "The model has no skeleton to animate" );
+		ImGui::SameLine();
+		if( ImGui::Button( "Replace", buttonSize ) )
+		{
+			// opening replaces the model, which needs the scene renderer, so the application does it
+			appState.openContentRequest.ForceSetValue( std::move( appState.pendingAnimationFiles ) );
+			open = false;
+		}
+		ImGui::SetItemTooltip( "Opens the first file in place of the model and adds the others to it" );
+		ImGui::SameLine();
+		if( ImGui::Button( "Cancel", buttonSize ) )
+		{
+			open = false;
+		}
+
+		if( !open )
+		{
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+	}
+
+	// the files were handled, or the prompt was cancelled
+	if( !open )
+	{
+		appState.pendingAnimationFiles.clear();
 	}
 }
 

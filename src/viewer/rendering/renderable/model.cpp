@@ -36,38 +36,38 @@ ModelRenderable::~ModelRenderable()
 
 VkResult ModelRenderable::Initialize( AppState& appState )
 {
-	// when the active animation owner changes, we need to update the animation state and meshes
-	appState.modelState.activeAnimationOwner.RegisterCallback( [&]( std::shared_ptr<CmfContent> activeAnimationOwner, AppState& appState ) {
+	// when the active animation source changes, we need to update the animation state and meshes
+	appState.modelState.activeAnimationSource.RegisterCallback( [&]( const std::shared_ptr<CmfContent>& activeAnimationSource, AppState& appState ) {
 		for( auto& mesh : m_meshes )
 		{
 			mesh.SetAnimation( nullptr );
 		}
 		for( auto& animationState : m_animationStates )
 		{
-			animationState.SetAnimationOwner( activeAnimationOwner );
+			animationState.SetAnimationOwner( activeAnimationSource );
 			animationState.SetAnimation( nullptr );
 		}
 		UpdateAnimation( 0.0f, appState );
 	} );
 
 	appState.modelState.currentAnimation.RegisterCallback( [&]( std::string animationName, AppState& appState ) {
-		const auto activeAnimationOwner = appState.modelState.activeAnimationOwner.GetValue();
+		const auto activeAnimationSource = appState.modelState.activeAnimationSource.GetValue();
 
-		if( activeAnimationOwner == nullptr )
+		if( activeAnimationSource == nullptr )
 		{
-			Log::Error( "No active animation owner found for animation change." );
+			Log::Error( "No active animation source found for animation change." ); // NOLINT(cppcoreguidelines-pro-type-vararg) the log API is variadic
 			return;
 		}
 
-		const auto& animationIt = std::find_if( activeAnimationOwner->m_cmfData->animations.begin(), activeAnimationOwner->m_cmfData->animations.end(), [animationName]( const cmf::Animation& anim ) {
+		const auto& animationIt = std::find_if( activeAnimationSource->m_cmfData->animations.begin(), activeAnimationSource->m_cmfData->animations.end(), [animationName]( const cmf::Animation& anim ) {
 			return cmf::ToStdString( anim.name ) == animationName;
 		} );
 
-		if( animationIt == activeAnimationOwner->m_cmfData->animations.end() )
+		if( animationIt == activeAnimationSource->m_cmfData->animations.end() )
 		{
 			if( !animationName.empty() )
 			{
-				Log::Error( "Animation %s not found in active animation owner.", animationName.c_str() );
+				Log::Error( "Animation %s not found in active animation source.", animationName.c_str() ); // NOLINT(cppcoreguidelines-pro-type-vararg) the log API is variadic
 			}
 			for( auto& mesh : m_meshes )
 			{
@@ -99,7 +99,7 @@ VkResult ModelRenderable::Initialize( AppState& appState )
 		UpdateAnimation( animationTime, appState );
 	} );
 
-	appState.modelState.activeAnimationOwner.SetValue( m_cmfContent );
+	appState.modelState.activeAnimationSource.SetValue( m_cmfContent );
 
 
 	for( auto& animationState : m_animationStates )
@@ -184,10 +184,10 @@ VkResult ModelRenderable::PrepareModel( ComputeCommandBuffer& computeCommandBuff
 
 void ModelRenderable::UpdateAnimation( float animationTime, AppState& appState )
 {
-	const auto owner = appState.modelState.activeAnimationOwner.GetValue();
+	const auto owner = appState.modelState.activeAnimationSource.GetValue();
 	if( owner == nullptr )
 	{
-		Log::Error( "No active animation owner found for animation update." );
+		Log::Error( "No active animation source found for animation update." ); // NOLINT(cppcoreguidelines-pro-type-vararg) the log API is variadic
 		return;
 	}
 

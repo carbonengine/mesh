@@ -153,7 +153,7 @@ void UIDetailWindow::Render( AppState& appState, float marginTop, float marginBo
 		return;
 	}
 	RenderFileHierarchy( *cmfContent );
-	for( auto& animSource : appState.modelState.animationOverrides )
+	for( auto& animSource : appState.modelState.animationSources )
 	{
 		RenderFileHierarchy( *animSource.GetValue() );
 	}
@@ -257,7 +257,7 @@ void UIDetailWindow::Render( AppState& appState, float marginTop, float marginBo
 	auto renderForDataSources = [&]( const void* context, const auto& render ) {
 		if( !render( context, *cmfContent ) )
 		{
-			for( const auto& animSource : appState.modelState.animationOverrides )
+			for( const auto& animSource : appState.modelState.animationSources )
 			{
 				if( render( context, *animSource.GetValue() ) )
 				{

@@ -20,11 +20,16 @@ public:
 	void Update( AppState& appState, const Camera& camera );
 	void PrePass();
 	void Render( const AppState& state, const Camera& camera );
+	/**
+	 * @brief Creates the renderable for data and fits the view state to it.
+	 *
+	 * Call AppState::InitializeState with the same data first.
+	 */
 	void SetData( std::shared_ptr<CmfContent> data, AppState& appState );
-
-private:
+	/// Waits for the device to go idle and destroys the current model renderable
 	void ReleaseModel();
 
+private:
 	GraphicsCommandBuffer m_depthLessDebugCommandBuffer;
 	GraphicsCommandBuffer m_graphicsCommandBuffer;
 	ComputeCommandBuffer m_computeCommandBuffer{};
