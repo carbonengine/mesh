@@ -7,6 +7,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <system_error>
 #include <imgui.h>
 #include <imgui_internal.h> // ImGuiSettingsHandler
 #include "log.h"
@@ -18,6 +22,43 @@ namespace
 {
 const char* const SETTINGS_TYPE_NAME = "CarbonMeshViewer"; // ini section is [CarbonMeshViewer][Settings]
 const char* const SETTINGS_ENTRY_NAME = "Settings";
+
+/// The per-user folder for application settings, empty when it can't be found
+std::filesystem::path GetUserConfigRoot()
+{
+#ifdef _WIN32
+	// MSVC deprecates getenv. _wdupenv_s returns a malloc'd copy, or nullptr when the variable isn't set
+	wchar_t* appData = nullptr;
+	_wdupenv_s( &appData, nullptr, L"APPDATA" );
+	const std::unique_ptr<wchar_t, decltype( &free )> owner( appData, &free );
+	return appData != nullptr ? std::filesystem::path( appData ) : std::filesystem::path();
+#else
+	const char* home = std::getenv( "HOME" ); // NOLINT(concurrency-mt-unsafe) read once at startup
+	return home != nullptr ? std::filesystem::path( home ) / "Library" / "Application Support" : std::filesystem::path();
+#endif
+}
+
+/// Points ImGui at imgui.ini in the per-user config folder. When that fails, settings are not saved at all rather than written to the working directory.
+void UseUserConfigIniFile()
+{
+	ImGui::GetIO().IniFilename = nullptr;
+	const std::filesystem::path root = GetUserConfigRoot();
+	if( root.empty() )
+	{
+		return;
+	}
+	const std::filesystem::path folder = root / "CarbonMeshViewer";
+	std::error_code error;
+	std::filesystem::create_directories( folder, error );
+	if( error )
+	{
+		return;
+	}
+	// io.IniFilename points into this, so it must outlive the ImGui context
+	static std::string iniFilePath;
+	iniFilePath = ( folder / "imgui.ini" ).u8string();
+	ImGui::GetIO().IniFilename = iniFilePath.c_str();
+}
 
 AppState& GetAppState( ImGuiSettingsHandler* handler )
 {
@@ -106,8 +147,15 @@ void Initialize( AppState& appState )
 	handler.UserData = &appState;
 	ImGui::AddSettingsHandler( &handler );
 
+	UseUserConfigIniFile();
+
 	// load now rather than lazily on the first frame
 	const char* iniFile = ImGui::GetIO().IniFilename;
+	if( iniFile == nullptr )
+	{
+		Log::Warning( "Could not find or create the user settings folder, settings are not saved" );
+		return;
+	}
 	Log::Info( "Using settings file %s", iniFile );
 	ImGui::LoadIniSettingsFromDisk( iniFile );
 }
@@ -119,7 +167,11 @@ void MarkDirty()
 
 void Save()
 {
-	ImGui::SaveIniSettingsToDisk( ImGui::GetIO().IniFilename );
+	const char* iniFile = ImGui::GetIO().IniFilename;
+	if( iniFile != nullptr )
+	{
+		ImGui::SaveIniSettingsToDisk( iniFile );
+	}
 }
 }
 
