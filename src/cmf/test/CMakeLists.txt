@@ -2,6 +2,7 @@
 
 set(CMF_TEST_SOURCES
     animation.cpp
+    compression.cpp
     main.cpp
     transforms.cpp
     writer.cpp

@@ -79,9 +79,53 @@ struct SimplygonAudioOcclusionMeshOptions
 void from_json( const nlohmann::json& j, SimplygonAudioOcclusionMeshOptions& p );
 void to_json( nlohmann::json& j, const SimplygonAudioOcclusionMeshOptions& p );
 
+// How the meshoptimizer LOD method rebuilds vertex attributes (UVs, normals, tangents) of each LOD from LOD0.
+struct MeshOptimizerRebuildOptions
+{
+	// Look UVs up a hair inside the LOD triangles that share a vertex and chart, so a vertex on a chart border takes its own chart's side.
+	bool uvInsets = true;
+	// Damped least-squares steps that fit vertex UVs to LOD0's UVs sampled across each LOD triangle; 0 turns the refit off.
+	uint32_t uvRefitIterations = 20;
+	// Corner normal fix: a corner takes, of LOD0's normals within normalReach pixels in its smooth region, the one that fits its LOD triangle best,
+	// and splits the vertex where that differs from the shared normal by more than normalSplitAngle. Off: every corner takes the shared normal.
+	bool cornerNormals = true;
+	// How far (pixels at the LOD's threshold) the corner normal fix looks for a better-fitting LOD0 normal; 0 looks only inside the corner's own triangle.
+	float normalReach = 0.5f;
+	// Smallest angle (degrees) between a corner's normal and the shared normal that splits the vertex.
+	float normalSplitAngle = 15.f;
+	// Limit the vertices the corner normal splits add (largest angle first), by the LOD's threshold. Off: every split is taken.
+	bool limitNormalSplits = true;
+	// Corner normal splits may add at most this share (%) of the vertices the LOD has without them, at and above allowanceFullSize.
+	float splitAllowance = 10.f;
+	// Screen size (px) at and above which the full splitAllowance applies; below it the allowance falls on log2 of the size.
+	float allowanceFullSize = 160.f;
+	// Screen size (px) at and below which no split that adds a vertex is allowed.
+	float allowanceZeroSize = 20.f;
+};
+
+void from_json( const nlohmann::json& j, MeshOptimizerRebuildOptions& p );
+void to_json( nlohmann::json& j, const MeshOptimizerRebuildOptions& p );
+
+struct MeshOptimizerLodOptions
+{
+	// Maximum number of LODs for the mesh, including LOD0.
+	uint32_t maxLods = 7;
+	// Largest surface error in pixels a LOD may have on screen. A LOD's threshold is the screen size at which its measured error reaches this.
+	float maxPixelError = 1.f;
+	// Name of the vertex color channel containing "locked" vertex flags. If specified, vertices with a non-zero red value in this channel will be
+	// locked and not moved during LOD generation.
+	std::string lockVertexChannel;
+	// Attribute rebuild settings.
+	MeshOptimizerRebuildOptions rebuild;
+};
+
+void from_json( const nlohmann::json& j, MeshOptimizerLodOptions& p );
+void to_json( nlohmann::json& j, const MeshOptimizerLodOptions& p );
+
 enum class LodGenerationMethod
 {
 	Simplygon,
+	MeshOptimizer,
 };
 
 void from_json( const nlohmann::json& j, LodGenerationMethod& p );
@@ -92,10 +136,17 @@ struct LodOptions
 	bool generate = true;
 	LodGenerationMethod method = LodGenerationMethod::Simplygon;
 	SimplygonLodOptions simplygon;
+	MeshOptimizerLodOptions meshOptimizer;
 };
 
 void from_json( const nlohmann::json& j, LodOptions& p );
 void to_json( nlohmann::json& j, const LodOptions& p );
+
+// Name of the vertex color channel with locked vertex flags for the selected LOD method, or empty
+const std::string& LockVertexChannel( const LodOptions& options );
+
+// Throws if the options of the selected LOD method are invalid
+void ValidateLodOptions( const LodOptions& options );
 
 enum class AudioOcclusionMeshGenerationMethod
 {

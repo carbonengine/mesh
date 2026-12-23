@@ -22,7 +22,7 @@ cmf::Span<cmf::Mesh> ImportMeshes( const ufbx_scene& scene, const MeshImportOpti
 
 /** @brief Generates LODs for a mesh based on the specified options.
  *
- * This function delegates LOD generation to the method specified in options (currently only Simplygon is supported).
+ * This function delegates LOD generation to the method specified in options (Simplygon or MeshOptimizer).
  *
  * @param mesh The mesh for which to generate LODs.
  * @param options The options for LOD generation, including the method and specific settings for each method.

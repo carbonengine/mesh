@@ -3,6 +3,8 @@
 #include "options.h"
 #include "lodsimplygon.h"
 
+#include <cmath>
+
 
 bool NamedFilter::operator()( const std::string& name ) const
 {
@@ -261,6 +263,72 @@ void to_json( nlohmann::json& j, const SimplygonAudioOcclusionMeshOptions& p )
 	};
 }
 
+void from_json( const nlohmann::json& j, MeshOptimizerRebuildOptions& p )
+{
+	p = {};
+	auto read = [&j]( const char* name, auto& value ) {
+		if( j.contains( name ) )
+		{
+			j.at( name ).get_to( value );
+		}
+	};
+	read( "uvInsets", p.uvInsets );
+	read( "uvRefitIterations", p.uvRefitIterations );
+	read( "cornerNormals", p.cornerNormals );
+	read( "normalReach", p.normalReach );
+	read( "normalSplitAngle", p.normalSplitAngle );
+	read( "limitNormalSplits", p.limitNormalSplits );
+	read( "splitAllowance", p.splitAllowance );
+	read( "allowanceFullSize", p.allowanceFullSize );
+	read( "allowanceZeroSize", p.allowanceZeroSize );
+}
+
+void to_json( nlohmann::json& j, const MeshOptimizerRebuildOptions& p )
+{
+	j = nlohmann::json{
+		{ "uvInsets", p.uvInsets },
+		{ "uvRefitIterations", p.uvRefitIterations },
+		{ "cornerNormals", p.cornerNormals },
+		{ "normalReach", p.normalReach },
+		{ "normalSplitAngle", p.normalSplitAngle },
+		{ "limitNormalSplits", p.limitNormalSplits },
+		{ "splitAllowance", p.splitAllowance },
+		{ "allowanceFullSize", p.allowanceFullSize },
+		{ "allowanceZeroSize", p.allowanceZeroSize }
+	};
+}
+
+void from_json( const nlohmann::json& j, MeshOptimizerLodOptions& p )
+{
+	p = {};
+	if( j.contains( "rebuild" ) )
+	{
+		j.at( "rebuild" ).get_to( p.rebuild );
+	}
+	if( j.contains( "maxLods" ) )
+	{
+		j.at( "maxLods" ).get_to( p.maxLods );
+	}
+	if( j.contains( "maxPixelError" ) )
+	{
+		j.at( "maxPixelError" ).get_to( p.maxPixelError );
+	}
+	if( j.contains( "lockVertexChannel" ) )
+	{
+		j.at( "lockVertexChannel" ).get_to( p.lockVertexChannel );
+	}
+}
+
+void to_json( nlohmann::json& j, const MeshOptimizerLodOptions& p )
+{
+	j = nlohmann::json{
+		{ "maxLods", p.maxLods },
+		{ "maxPixelError", p.maxPixelError },
+		{ "lockVertexChannel", p.lockVertexChannel },
+		{ "rebuild", p.rebuild }
+	};
+}
+
 void from_json( const nlohmann::json& j, LodGenerationMethod& p )
 {
 	p = LodGenerationMethod::Simplygon;
@@ -270,6 +338,10 @@ void from_json( const nlohmann::json& j, LodGenerationMethod& p )
 		if( str == "Simplygon" )
 		{
 			p = LodGenerationMethod::Simplygon;
+		}
+		else if( str == "MeshOptimizer" )
+		{
+			p = LodGenerationMethod::MeshOptimizer;
 		}
 		else
 		{
@@ -290,6 +362,9 @@ void to_json( nlohmann::json& j, const LodGenerationMethod& p )
 	case LodGenerationMethod::Simplygon:
 		str = "Simplygon";
 		break;
+	case LodGenerationMethod::MeshOptimizer:
+		str = "MeshOptimizer";
+		break;
 	}
 	j = str;
 }
@@ -309,6 +384,10 @@ void from_json( const nlohmann::json& j, LodOptions& p )
 	{
 		j.at( "simplygon" ).get_to( p.simplygon );
 	}
+	if( j.contains( "meshOptimizer" ) )
+	{
+		j.at( "meshOptimizer" ).get_to( p.meshOptimizer );
+	}
 }
 
 void to_json( nlohmann::json& j, const LodOptions& p )
@@ -316,8 +395,54 @@ void to_json( nlohmann::json& j, const LodOptions& p )
 	j = nlohmann::json{
 		{ "generate", p.generate },
 		{ "method", p.method },
-		{ "simplygon", p.simplygon }
+		{ "simplygon", p.simplygon },
+		{ "meshOptimizer", p.meshOptimizer }
 	};
+}
+
+const std::string& LockVertexChannel( const LodOptions& options )
+{
+	switch( options.method )
+	{
+	case LodGenerationMethod::MeshOptimizer:
+		return options.meshOptimizer.lockVertexChannel;
+	case LodGenerationMethod::Simplygon:
+	default:
+		return options.simplygon.lockVertexChannel;
+	}
+}
+
+void ValidateLodOptions( const LodOptions& options )
+{
+	if( !options.generate || options.method != LodGenerationMethod::MeshOptimizer )
+	{
+		return;
+	}
+	if( options.meshOptimizer.maxLods < 1 )
+	{
+		throw std::runtime_error( "meshOptimizer.maxLods must be at least 1" );
+	}
+	if( !( options.meshOptimizer.maxPixelError > 0 ) || !std::isfinite( options.meshOptimizer.maxPixelError ) )
+	{
+		throw std::runtime_error( "meshOptimizer.maxPixelError must be a positive number" );
+	}
+	const MeshOptimizerRebuildOptions& rebuild = options.meshOptimizer.rebuild;
+	if( !( rebuild.normalReach >= 0 ) || !std::isfinite( rebuild.normalReach ) )
+	{
+		throw std::runtime_error( "meshOptimizer.rebuild.normalReach must be a number of pixels, 0 or more" );
+	}
+	if( !( rebuild.normalSplitAngle >= 0 && rebuild.normalSplitAngle <= 180 ) )
+	{
+		throw std::runtime_error( "meshOptimizer.rebuild.normalSplitAngle must be between 0 and 180 degrees" );
+	}
+	if( !( rebuild.splitAllowance >= 0 ) || !std::isfinite( rebuild.splitAllowance ) )
+	{
+		throw std::runtime_error( "meshOptimizer.rebuild.splitAllowance must be a percentage, 0 or more" );
+	}
+	if( !( rebuild.allowanceZeroSize > 0 ) || !( rebuild.allowanceFullSize >= rebuild.allowanceZeroSize ) || !std::isfinite( rebuild.allowanceFullSize ) )
+	{
+		throw std::runtime_error( "meshOptimizer.rebuild.allowanceZeroSize must be positive and allowanceFullSize at least as large" );
+	}
 }
 
 void from_json( const nlohmann::json& j, AudioOcclusionMeshGenerationMethod& p )
@@ -616,4 +741,5 @@ void ValidateOptions( const ImportOptions& options )
 	{
 		throw std::runtime_error( "boneIndexType must be either UInt8 or UInt16" );
 	}
+	ValidateLodOptions( options.meshOptions.lods );
 }

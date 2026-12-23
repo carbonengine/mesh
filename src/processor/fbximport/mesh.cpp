@@ -2,6 +2,7 @@
 
 #include "mesh.h"
 #include "lodsimplygon.h"
+#include "lodmeshopt.h"
 #include "cmf/declutils.h"
 #include "cmf/bufferstreams.h"
 #include "cmf/bounds.h"
@@ -194,7 +195,7 @@ cmf::BufferView FillVertexBuffer( const ufbx_mesh& geom, const cmf::Span<cmf::Ve
 		colors.push_back( found->vertex_color );
 	}
 	auto lockedVertices = std::find_if( geom.color_sets.begin(), geom.color_sets.end(), [&options]( const ufbx_color_set& cs ) {
-		return ToString( cs.name ) == options.lods.simplygon.lockVertexChannel;
+		return ToString( cs.name ) == LockVertexChannel( options.lods );
 	} );
 
 	uint32_t stride = std::accumulate( decl.begin(), decl.end(), 0u, []( uint32_t acc, const cmf::VertexElement& element ) {
@@ -381,14 +382,14 @@ cmf::Span<cmf::VertexElement> CreateVertexDeclaration( const ufbx_mesh& geom, co
 			offset += sizeof( Vector4 );
 		}
 	}
-	if( !options.lods.simplygon.lockVertexChannel.empty() )
+	if( !LockVertexChannel( options.lods ).empty() )
 	{
 		auto found = std::find_if( geom.color_sets.begin(), geom.color_sets.end(), [&options]( const ufbx_color_set& cs ) {
-			return ToString( cs.name ) == options.lods.simplygon.lockVertexChannel;
+			return ToString( cs.name ) == LockVertexChannel( options.lods );
 		} );
 		if( found == geom.color_sets.end() || !found->vertex_color.exists )
 		{
-			throw std::runtime_error( "mesh is missing simplygon lock vertex color set " + options.lods.simplygon.lockVertexChannel );
+			throw std::runtime_error( "mesh is missing LOD lock vertex color set " + LockVertexChannel( options.lods ) );
 		}
 		cmf::Modify( decl, allocator ).emplace_back( cmf::VertexElement{ cmf::Usage::Color, LOCKED_VERTEX_USAGE_INDEX, cmf::ElementType::Float32, 4, offset } );
 		offset += sizeof( Vector4 );
@@ -1012,6 +1013,9 @@ void GenerateLods( cmf::Mesh& mesh, const LodOptions& options, cmf::MemoryAlloca
 	{
 	case LodGenerationMethod::Simplygon:
 		SimplygonGenerateLods( mesh, options.simplygon, allocator, bufferAllocator );
+		break;
+	case LodGenerationMethod::MeshOptimizer:
+		MeshOptimizerGenerateLods( mesh, options.meshOptimizer, allocator, bufferAllocator );
 		break;
 	}
 }

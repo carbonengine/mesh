@@ -145,7 +145,16 @@ Mesh settings
   Type ``boolean``, default ``true``. Whether the program needs to generate LODs for meshes. Set to ``false`` to skip LOD generation.
 
 ``mesh.lods.method``
-  Type ``string``, default ``Simplygon``. Method/library used to generate LODs. Currently, the only method supported is Simplygon.
+  Type ``string``, default ``Simplygon``. Method/library used to generate LODs: ``Simplygon`` or ``MeshOptimizer``.
+  ``MeshOptimizer`` supports static meshes only: no bone bindings, bone indices or bone weights, and no morph targets (a skeleton reference alone is fine).
+
+  How ``MeshOptimizer`` makes a LOD: the shape is simplified until its measured surface error is about ``maxPixelError`` at the LOD's target screen size.
+  Triangles that cover more than one UV chart visibly are then cut along the chart borders. Each LOD has at most 90% of the triangles of the LOD
+  before it: when the shape and its cuts are over that, the cuts are made coarser first, but never coarser than 128 square pixels of wrong UV
+  chart, and if they are still over, the shape is simplified past ``maxPixelError`` until both fit. Last, the vertex attributes are rebuilt from LOD0
+  (see ``mesh.lods.meshOptimizer.rebuild``): UVs from each triangle's own chart, normals from its smooth normal region (with extra vertices where a
+  crease ends inside a triangle), tangents and binormals from LOD0's frame at the same point, made orthogonal to the new normal. Every other vertex
+  element, such as vertex colors, is copied from the closest LOD0 vertex in the same mesh area. LODs keep LOD0's vertex declaration and mesh areas.
 
 ``mesh.lods.simplygon``
   Type ``object``, default ``{}``. Options for Simplygon LOD generation.
@@ -179,6 +188,60 @@ Mesh settings
 ``mesh.lods.simplygon.lockVertexChannel``
   Type ``string``, default ``""``. The name of the vertex color set used as a "locked" vertex mask. Locked vertices are preserved by Simplygon when generating LODs.
   The program will set the locked flag based on the contents of the red channel in the vertex color: the vertex is locked if the red channel is not black.
+
+``mesh.lods.meshOptimizer``
+  Type ``object``, default ``{}``. Options for meshoptimizer LOD generation. Each LOD is simplified for a target screen size, which starts at 2048 px and
+  halves from each LOD's threshold, down to 20 px. A LOD has at most 90% of the triangles of the LOD before it. Its threshold is the screen size (bounding
+  sphere diameter in pixels) at which its measured surface error equals ``maxPixelError``.
+
+``mesh.lods.meshOptimizer.maxLods``
+  Type ``number``, default ``7``. Maximum number of LODs (including LOD0) for the mesh. At least 1. If more LODs are generated, LODs are removed one at a time
+  to keep the remaining thresholds as evenly spread as possible in log scale: the LOD whose removal leaves the smallest ratio between its neighbours' thresholds goes
+  (2048 px stands in for LOD0's threshold). LOD0 and the last LOD are kept.
+
+``mesh.lods.meshOptimizer.maxPixelError``
+  Type ``number``, default ``1``. Largest surface error, in pixels on screen, a LOD may have at its threshold. Larger values give more aggressive LODs. Must be greater than zero.
+
+``mesh.lods.meshOptimizer.lockVertexChannel``
+  Type ``string``, default ``""``. The name of the vertex color set used as a "locked" vertex mask, as ``mesh.lods.simplygon.lockVertexChannel``.
+  Locked vertices are not moved or removed. In the LODs, the channel is set only on vertices at the position of a locked LOD0 vertex.
+
+``mesh.lods.meshOptimizer.rebuild``
+  Type ``object``, default ``{}``. How vertex attributes of each LOD are rebuilt from LOD0. Pixels are at the LOD's threshold.
+
+``mesh.lods.meshOptimizer.rebuild.uvInsets``
+  Type ``boolean``, default ``true``. Look UVs up a hair inside the LOD triangles that share a vertex and UV chart, so a vertex on a chart border takes
+  its own chart's side of the border.
+
+``mesh.lods.meshOptimizer.rebuild.uvRefitIterations``
+  Type ``number``, default ``20``. Steps of a damped least-squares fit of the vertex UVs to LOD0's UVs, sampled across each LOD triangle within its chart.
+  ``0`` turns the refit off.
+
+``mesh.lods.meshOptimizer.rebuild.cornerNormals``
+  Type ``boolean``, default ``true``. Corner normal fix: a corner looks its normal up a hair inside its own triangle and, within ``normalReach``, takes the LOD0
+  normal that fits its triangle best. Where that differs from the normal its vertex shares by more than ``normalSplitAngle``, the vertex is split.
+  With ``false``, every corner takes the shared normal.
+
+``mesh.lods.meshOptimizer.rebuild.normalReach``
+  Type ``number``, default ``0.5``. How far, in pixels, the corner normal fix looks for a better-fitting LOD0 normal. ``0`` looks only inside the corner's own triangle.
+
+``mesh.lods.meshOptimizer.rebuild.normalSplitAngle``
+  Type ``number``, default ``15``. Smallest angle in degrees between a corner's normal and the shared normal that splits the vertex. Between 0 and 180.
+
+``mesh.lods.meshOptimizer.rebuild.limitNormalSplits``
+  Type ``boolean``, default ``true``. Limit the vertices that corner normal splits add. The splits are taken by angle, largest first, until the allowance is used up.
+  With ``false``, every split is taken.
+
+``mesh.lods.meshOptimizer.rebuild.splitAllowance``
+  Type ``number``, default ``10``. The most vertices corner normal splits may add, as a percentage of the vertices the LOD has without them,
+  for LODs with a threshold of ``allowanceFullSize`` or more.
+
+``mesh.lods.meshOptimizer.rebuild.allowanceFullSize``
+  Type ``number``, default ``160``. Threshold in pixels at and above which the full ``splitAllowance`` applies. Below it, the allowance falls linearly in
+  log2 of the threshold, to 0 at ``allowanceZeroSize``.
+
+``mesh.lods.meshOptimizer.rebuild.allowanceZeroSize``
+  Type ``number``, default ``20``. Threshold in pixels at and below which corner normal splits may not add vertices. Must be positive and at most ``allowanceFullSize``.
 
 ``mesh.audioOcclusionMesh.generate``
   Type ``boolean``, default ``true``. Whether to generate an audio occlusion mesh for the mesh. The audio occlusion mesh is a simplified version of the original mesh 

@@ -25,12 +25,23 @@ set(FBXIMPORT_SOURCES
     fbximport/lodsimplygon.cpp
     fbximport/mesh.h
     fbximport/mesh.cpp
-    fbximport/options.h
-    fbximport/options.cpp
     fbximport/skeleton.h
     fbximport/skeleton.cpp
     fbximport/transform.h
     fbximport/transform.cpp
+)
+
+# LOD options and the meshoptimizer LOD method, shared by cmfprocessor and its unit tests
+set(LOD_LIBRARY_SOURCES
+    fbximport/lodgeometry.h
+    fbximport/lodgeometry.cpp
+    fbximport/lodmeshopt.h
+    fbximport/lodmeshopt.cpp
+    fbximport/lodrebuild.h
+    fbximport/lodrebuild.cpp
+    fbximport/lodsimplygon.h
+    fbximport/options.h
+    fbximport/options.cpp
 )
 
 set(UFBX_SOURCES
@@ -51,9 +62,17 @@ if(WITH_SIMPLYGON)
     find_package(Simplygon CONFIG REQUIRED)
 endif()
 
+add_library(cmflod STATIC ${LOD_LIBRARY_SOURCES})
+set_build_flavor(cmflod)
+target_link_libraries(cmflod PUBLIC CarbonMesh)
+target_include_directories(cmflod PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/fbximport)
+source_group(lod FILES ${LOD_LIBRARY_SOURCES})
+set_property(TARGET cmflod PROPERTY COMPILE_WARNING_AS_ERROR ON)
+ccp_enable_vs_analizers(cmflod)
+
 add_executable(cmfprocessor ${PROCESSOR_SOURCES} ${UFBX_SOURCES} ${FBXIMPORT_SOURCES})
 set_build_flavor(cmfprocessor)
-target_link_libraries(cmfprocessor PRIVATE CarbonMesh CLI11::CLI11 unofficial::hash-library)
+target_link_libraries(cmfprocessor PRIVATE cmflod CarbonMesh CLI11::CLI11 unofficial::hash-library)
 if(WITH_SIMPLYGON)
     target_compile_definitions(cmfprocessor PRIVATE WITH_SIMPLYGON)
     target_link_libraries(cmfprocessor PRIVATE Simplygon)
@@ -64,6 +83,8 @@ source_group(UFBX FILES ${UFBX_SOURCES})
 source_group(fbximport FILES ${FBXIMPORT_SOURCES})
 set_property(TARGET cmfprocessor PROPERTY COMPILE_WARNING_AS_ERROR ON)
 ccp_enable_vs_analizers(cmfprocessor)
+
+add_subdirectory(test)
 
 if (INSTALL_TO_MONOLITH)
     install(

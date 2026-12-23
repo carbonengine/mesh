@@ -47,6 +47,32 @@ The ``--config`` option accepts a JSON file with the following structure:
        "skinningImportance": 1.0,
        "vertexColorImportance": 1.0,
        "screenSizeFactor": 2.0,
+       "lockVertexChannel": "",
+       "rebuild": {
+         "uvInsets": true,
+         "uvRefitIterations": 20,
+         "cornerNormals": true,
+         "normalReach": 0.5,
+         "normalSplitAngle": 15,
+         "limitNormalSplits": true,
+         "splitAllowance": 10,
+         "allowanceFullSize": 160,
+         "allowanceZeroSize": 20
+       }
+     }
+   }
+
+The MeshOptimizer method prints a timing line per LOD target and, per LOD it writes, its threshold, triangle and vertex counts to stderr.
+
+To use meshoptimizer instead of Simplygon (static meshes only), with its default settings written out:
+
+.. code-block:: json
+
+   {
+     "method": "MeshOptimizer",
+     "meshOptimizer": {
+       "maxLods": 7,
+       "maxPixelError": 1.0,
        "lockVertexChannel": ""
      }
    }

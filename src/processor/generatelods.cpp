@@ -7,6 +7,8 @@
 #include "cmf/tangents.h"
 #include "cmf/bufferutils.h"
 
+#include <algorithm>
+
 namespace
 {
 
@@ -69,6 +71,7 @@ void GenerateLods( CLI::App& app, GenerateLodsArguments& arguments )
 			{
 				return;
 			}
+			ValidateLodOptions( options );
 		}
 
 		bool modified = false;
@@ -105,7 +108,18 @@ void GenerateLods( CLI::App& app, GenerateLodsArguments& arguments )
 		}
 		if( modified )
 		{
-			cmf::Modify( file.GetMetadata().entries, allocator ).emplace_back( cmf::MetadataEntry{ allocator.AllocateString( "options" ), allocator.AllocateString( nlohmann::json( options ).dump() ) } );
+			// Replace the options of an earlier run (fbximport or generatelods): metadata keys must be unique
+			const cmf::String value = allocator.AllocateString( nlohmann::json( options ).dump() );
+			auto& entries = file.GetMetadata().entries;
+			auto existing = std::find_if( entries.begin(), entries.end(), []( const cmf::MetadataEntry& entry ) { return cmf::ToStdStringView( entry.key ) == "options"; } );
+			if( existing != entries.end() )
+			{
+				existing->value = value;
+			}
+			else
+			{
+				cmf::Modify( entries, allocator ).emplace_back( cmf::MetadataEntry{ allocator.AllocateString( "options" ), value } );
+			}
 			file.Save( arguments.path );
 		}
 	} );
