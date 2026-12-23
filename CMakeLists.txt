@@ -192,8 +192,32 @@ if(CMAKE_PROJECT_NAME STREQUAL CarbonMesh)
 endif()
 
 if(BUILD_TOOLS)
+	if(APPLE)
+		# Set here rather than in one tool's CMakeLists, so every tool gets it: dylibs are found next to the
+		# executable, or in ../lib for the plain (non-monolith) layout.
+		set(CMAKE_INSTALL_RPATH "@executable_path" "@executable_path/../lib")
+        # Collects the tools' dylibs: each tool's install(TARGETS) adds to this set, and it is installed below
+		set(TOOLS_RUNTIME_DEPENDENCY_ARGS RUNTIME_DEPENDENCY_SET CarbonMeshToolsDependencies)
+	endif()
+
 	add_subdirectory( src/viewer )
 	add_subdirectory( src/processor )
+
+	if(APPLE)
+		# $<TARGET_RUNTIME_DLLS> is always empty on macOS, so install the shared vcpkg dependencies explicitly
+		if(INSTALL_TO_MONOLITH)
+			set(TOOLS_RUNTIME_DESTINATION bin/${CCP_PLATFORM}/${CCP_ARCHITECTURE}/${CCP_TOOLSET})
+			# this layout keeps the library in lib/<platform>/<arch>/<toolset>, out of reach of the tools' rpath
+			install(FILES $<TARGET_FILE:CarbonMesh> DESTINATION ${TOOLS_RUNTIME_DESTINATION})
+		else()
+			set(TOOLS_RUNTIME_DESTINATION bin)
+		endif()
+		install(RUNTIME_DEPENDENCY_SET CarbonMeshToolsDependencies
+			PRE_EXCLUDE_REGEXES "^/usr/lib/" "^/System/" "libCarbonMesh[^/]*\\.dylib$"
+			LIBRARY DESTINATION ${TOOLS_RUNTIME_DESTINATION}
+			FRAMEWORK DESTINATION ${TOOLS_RUNTIME_DESTINATION}
+		)
+	endif()
 endif()
 
 add_subdirectory (src/cmf/test) 

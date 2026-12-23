@@ -77,6 +77,9 @@ class UniversalBuild() : BuildType({
                 mkdir -p   %universal-output-dir%/%universal-bin-path%
                 cp %system.teamcity.build.workingDir%/lib/* %universal-output-dir%/%universal-lib-path%
                 cp %system.teamcity.build.workingDir%/bin/* %universal-output-dir%/%universal-bin-path%
+                # the tools load their dylibs and the MoltenVK manifest from their own folder
+                cp %system.teamcity.build.workingDir%/lib/*.dylib %universal-output-dir%/%universal-bin-path%
+                cp %universal-output-dir%/%arm64-bin-path%/AppleClang/MoltenVK_icd.json %universal-output-dir%/%universal-bin-path%
                 rm -r %universal-output-dir%/%x64-lib-path%
                 rm -r %universal-output-dir%/%arm64-lib-path%
                 rm -r %universal-output-dir%/%x64-bin-path%

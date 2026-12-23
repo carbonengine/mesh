@@ -19,6 +19,11 @@ Application::~Application()
 
 void Application::Initialize()
 {
+#ifdef __APPLE__
+	// Use the loader we link against. By default GLFW dlopens "libvulkan.1.dylib", which is not deployed, and a
+	// second copy of the loader would not know our VkInstance.
+	glfwInitVulkanLoader( vkGetInstanceProcAddr );
+#endif
 	// Initialize GLFW
 	if( !glfwInit() )
 	{

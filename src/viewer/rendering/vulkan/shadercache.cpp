@@ -121,7 +121,7 @@ VkResult ShaderCache::CreateGraphicsPipeline( const Renderer* renderer, std::str
 	rasterizationState.polygonMode = config.polygonMode;
 	rasterizationState.cullMode = config.cullMode;
 	rasterizationState.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-	rasterizationState.lineWidth = config.lineWidth;
+	rasterizationState.lineWidth = renderer->GetDevice()->GetSupportedLineWidth( config.lineWidth );
 
 	VkPipelineColorBlendAttachmentState blendAttachmentState{};
 	blendAttachmentState.colorWriteMask = 0xf;
